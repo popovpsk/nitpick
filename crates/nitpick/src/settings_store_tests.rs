@@ -114,6 +114,30 @@ fn settings_without_the_agent_field_get_its_defaults() {
     assert!(settings.agent.custom.is_empty());
     assert!(settings.agent.instructions.is_empty());
     assert_eq!(settings.agent.panel_width, 480.);
+    assert!(settings.agent.disabled_overview_modules.is_empty());
+}
+
+#[test]
+fn settings_without_the_overview_fields_turn_everything_on_and_blocks_off() {
+    let settings: Settings =
+        serde_json::from_str(r#"{ "tree_mode": "list", "agent": { "instructions": "Short." } }"#)
+            .unwrap();
+    assert!(!settings.tree_blocks);
+    assert_eq!(settings.tree_mode, super::TreeMode::List);
+    assert!(settings.agent.disabled_overview_modules.is_empty());
+    assert_eq!(
+        review_core::overview::Module::enabled(&settings.agent.disabled_overview_modules),
+        review_core::overview::Module::ALL.to_vec()
+    );
+    let back: Settings = serde_json::from_str(
+        &serde_json::to_string(&Settings {
+            tree_blocks: true,
+            ..settings
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(back.tree_blocks);
 }
 
 #[test]
@@ -141,6 +165,7 @@ fn the_agent_section_round_trips() {
             }],
             api_key: "sk-test".to_string(),
             instructions: "Be terse.\nAnswer in two sentences.".to_string(),
+            disabled_overview_modules: vec!["hidden".to_string()],
             panel_width: 620.,
         },
         ..Settings::default()

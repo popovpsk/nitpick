@@ -1,0 +1,929 @@
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use app_db::StoredOverview;
+use gpui::{App, AppContext as _, Context, SharedString, Task, Window};
+use review_core::overview::{
+    self, Depth, FileInput, HiddenCheck, Layout, Module, Overview, PlacedBlock, Placement,
+    check_hidden,
+};
+use review_core::{FileTree, Progress, section_entries};
+
+use super::model::ReviewFile;
+use super::scope::ViewedState;
+use super::{ReviewEvent, ReviewView, agent, model};
+use crate::localization::tr;
+use crate::recent::now;
+use crate::settings_store::settings;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::review) struct StoredContext {
+    pub head: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::review) struct CardBlock {
+    pub block: usize,
+    pub number: usize,
+    pub depth: Depth,
+    pub title: Option<String>,
+    pub why: String,
+    pub files: usize,
+    pub added: u32,
+    pub removed: u32,
+    pub over: bool,
+    pub viewed: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::review) struct CardRest {
+    pub files: usize,
+    pub viewed: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::review) struct CardHidden {
+    pub path: String,
+    pub evidence: String,
+    pub pattern: String,
+    pub check: HiddenCheck,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(in crate::review) struct OverviewCard {
+    pub gist: Option<String>,
+    pub blocks: Vec<CardBlock>,
+    pub rest: Option<CardRest>,
+    pub hidden: Vec<CardHidden>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum SectionKey {
+    Block(usize),
+    Rest,
+}
+
+pub(super) struct Section {
+    pub key: SectionKey,
+    pub depth: Option<Depth>,
+    pub number: usize,
+    pub title: Option<String>,
+    pub why: String,
+    pub added: u32,
+    pub removed: u32,
+    pub files: usize,
+    pub over: bool,
+    pub tree: Arc<FileTree>,
+    pub runs: HashMap<usize, Vec<usize>>,
+}
+
+impl Section {
+    pub(super) fn contains(&self, file: usize) -> bool {
+        self.tree.file_node(file).is_some()
+    }
+}
+
+#[derive(Clone)]
+pub struct BlockHeading {
+    pub number: Option<SharedString>,
+    pub title: SharedString,
+    pub tooltip: SharedString,
+    pub files: SharedString,
+    pub added: Option<SharedString>,
+    pub removed: Option<SharedString>,
+    pub over: bool,
+    pub quiet: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BlocksAvailable {
+    Yes,
+    CommitView,
+    OneBlock,
+    NoOverview,
+}
+
+#[derive(Default)]
+pub(super) struct ReviewOverview {
+    pub loaded: bool,
+    pub stored: Option<Rc<StoredContext>>,
+    pub stored_at: i64,
+    pub blocks: bool,
+    pub outdated: bool,
+    pub parsed: Option<Rc<Overview>>,
+    pub layout: Option<Rc<Layout>>,
+    pub disabled: Vec<String>,
+    pub generation: u64,
+    pub fresh: bool,
+    pub sections: Vec<Section>,
+    pub entries: Vec<(usize, usize)>,
+    pub collapsed: HashSet<SectionKey>,
+    pub folded: HashMap<SectionKey, HashSet<String>>,
+    pub current: Option<SectionKey>,
+    pub pending: Option<usize>,
+    pub load: Option<Task<()>>,
+    pub resolve: Option<Task<()>>,
+    pub resolving: bool,
+    pub hidden_checks: Vec<HiddenCheck>,
+}
+
+pub(super) fn depth_label(depth: Option<Depth>) -> SharedString {
+    let s = tr();
+    match depth {
+        Some(Depth::Careful) => s.overview_careful.clone(),
+        Some(Depth::Skim) => s.overview_skim.clone(),
+        Some(Depth::Glance) => s.overview_glance.clone(),
+        None => s.overview_rest.clone(),
+    }
+}
+
+pub(super) fn changed_labels(
+    added: u32,
+    removed: u32,
+) -> (Option<SharedString>, Option<SharedString>) {
+    (
+        (added > 0).then(|| format!("+{added}").into()),
+        (removed > 0).then(|| format!("\u{2212}{removed}").into()),
+    )
+}
+
+pub(super) fn heading_tooltip(depth: Option<Depth>, title: &str, why: &str) -> SharedString {
+    let mut text = format!("{}\n{title}", depth_label(depth));
+    if !why.is_empty() {
+        text.push_str("\n\n");
+        text.push_str(why);
+    }
+    text.into()
+}
+
+pub(super) fn block_title(number: usize, title: Option<&str>) -> String {
+    match title {
+        Some(title) => title.to_owned(),
+        None => tr().overview_block(number),
+    }
+}
+
+pub(super) fn remap_layout(layout: &Layout, old: &[ReviewFile], new: &[ReviewFile]) -> Layout {
+    let index: HashMap<&str, usize> = new
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(ix, file)| (file.path.as_ref(), ix))
+        .collect();
+    let moved = |file: usize| index.get(old.get(file)?.path.as_ref()).copied();
+    let remap = |placement: &Placement| {
+        let file = moved(placement.file)?;
+        let count = new[file].changes.len();
+        let runs: Vec<usize> = placement
+            .runs
+            .iter()
+            .copied()
+            .filter(|&run| run < count)
+            .collect();
+        (placement.runs.is_empty() || !runs.is_empty()).then_some(Placement {
+            file,
+            runs,
+            added: placement.added,
+            removed: placement.removed,
+        })
+    };
+    Layout {
+        blocks: layout
+            .blocks
+            .iter()
+            .filter_map(|block| {
+                let files: Vec<Placement> = block.files.iter().filter_map(remap).collect();
+                (!files.is_empty()).then(|| PlacedBlock {
+                    files,
+                    ..block.clone()
+                })
+            })
+            .collect(),
+        rest: layout.rest.iter().filter_map(remap).collect(),
+        hidden: layout
+            .hidden
+            .iter()
+            .filter_map(|&file| moved(file))
+            .collect(),
+    }
+}
+
+impl ReviewView {
+    pub(super) fn load_overview(&mut self, cx: &mut Context<Self>) {
+        let Some(db) = crate::db::db(cx) else {
+            self.overview.loaded = true;
+            return;
+        };
+        let repo = self.repo.root().to_string_lossy().into_owned();
+        let key = agent::review_key(&self.source);
+        let load = db.overview(&repo, &key);
+        self.overview.load = Some(cx.spawn(async move |this, cx| {
+            let stored = load.await.unwrap_or_else(|err| {
+                log::warn!("loading the review's overview: {err}");
+                None
+            });
+            let _ = this.update(cx, |this, cx| {
+                let first = !std::mem::replace(&mut this.overview.loaded, true);
+                match stored {
+                    Some(stored)
+                        if this.overview.stored.is_none()
+                            || stored.created_at > this.overview.stored_at =>
+                    {
+                        this.overview.stored_at = stored.created_at;
+                        this.set_stored(stored.head, stored.text, stored.blocks, cx)
+                    }
+                    _ if first => this.sync_agent(cx),
+                    _ => {}
+                }
+            });
+        }));
+    }
+
+    fn set_stored(&mut self, head: String, text: String, blocks: bool, cx: &mut Context<Self>) {
+        let changed = self
+            .overview
+            .stored
+            .as_ref()
+            .is_none_or(|stored| stored.text != text);
+        self.overview.stored = Some(Rc::new(StoredContext { head, text }));
+        self.overview.blocks = blocks;
+        if changed {
+            self.overview.parsed = None;
+            self.overview.layout = None;
+            self.overview.collapsed.clear();
+            self.overview.folded.clear();
+            self.overview.current = None;
+            self.overview.fresh = true;
+            self.rebuild_sections(cx);
+            self.sync_scope(cx);
+            self.rebuild_rows();
+        }
+        self.request_layout(cx);
+        self.sync_agent(cx);
+        cx.notify();
+    }
+
+    pub(super) fn overview_written(
+        &mut self,
+        head: String,
+        text: String,
+        blocks: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let created_at = now().max(self.overview.stored_at + 1);
+        self.overview.stored_at = created_at;
+        if let Some(db) = crate::db::db(cx) {
+            let repo = self.repo.root().to_string_lossy().into_owned();
+            let key = agent::review_key(&self.source);
+            let write = db.put_overview(
+                &repo,
+                &key,
+                StoredOverview {
+                    head: head.clone(),
+                    created_at,
+                    blocks,
+                    text: text.clone(),
+                },
+            );
+            cx.background_spawn(async move {
+                if let Err(err) = write.await {
+                    log::warn!("saving the review's overview: {err}");
+                }
+            })
+            .detach();
+        }
+        self.set_stored(head, text, blocks, cx);
+    }
+
+    pub(super) fn request_layout(&mut self, cx: &mut Context<Self>) {
+        self.overview.generation += 1;
+        let generation = self.overview.generation;
+        self.overview.outdated = match (&self.overview.stored, agent::review_head(self)) {
+            (Some(stored), Some(head)) => stored.head != head,
+            _ => false,
+        };
+        self.overview.resolving = false;
+        let (Some(stored), Some(review)) = (self.overview.stored.clone(), self.review.clone())
+        else {
+            self.overview.resolve = None;
+            return;
+        };
+        if review.commit.is_some() {
+            self.overview.resolve = None;
+            self.overview.layout = None;
+            self.rebuild_sections(cx);
+            return;
+        }
+        let disabled = settings(cx).agent.disabled_overview_modules.clone();
+        let modules = Module::enabled(&disabled);
+        let files: Vec<FileInput> = review
+            .files
+            .iter()
+            .enumerate()
+            .map(|(ix, file)| FileInput {
+                path: file.path.to_string(),
+                old_path: (file.old_path != file.path).then(|| file.old_path.to_string()),
+                runs: file.changes.clone(),
+                added: file.additions,
+                removed: file.deletions,
+                hidden: !self.is_tracked(ix),
+            })
+            .collect();
+        let install = self.install_generation;
+        let text = stored.text.clone();
+        self.overview.resolving = true;
+        self.overview.resolve = Some(cx.spawn(async move |this, cx| {
+            let resolved = cx
+                .background_spawn(async move {
+                    let parsed = overview::parse(&text, &modules, true)?;
+                    let layout = overview::resolve(&parsed, &files);
+                    let paths: Vec<(&str, bool)> = files
+                        .iter()
+                        .map(|file| (file.path.as_str(), file.hidden))
+                        .collect();
+                    let checks = parsed
+                        .hidden
+                        .iter()
+                        .map(|candidate| check_hidden(candidate, &paths))
+                        .collect();
+                    Some((parsed, layout, checks))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.install_layout(generation, install, disabled, resolved, cx)
+            });
+        }));
+    }
+
+    fn install_layout(
+        &mut self,
+        generation: u64,
+        install: u64,
+        disabled: Vec<String>,
+        resolved: Option<(Overview, Layout, Vec<HiddenCheck>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let (parsed, layout, checks) = match resolved {
+            Some((parsed, layout, checks)) => (Some(parsed), Some(layout), checks),
+            None => (None, None, Vec::new()),
+        };
+        if generation != self.overview.generation || install != self.install_generation {
+            return;
+        }
+        self.overview.resolving = false;
+        if std::mem::take(&mut self.overview.fresh)
+            && let Some(parsed) = &parsed
+        {
+            self.overview.collapsed = parsed
+                .blocks
+                .iter()
+                .enumerate()
+                .filter(|(_, block)| block.depth == Depth::Glance)
+                .map(|(ix, _)| SectionKey::Block(ix))
+                .collect();
+        }
+        self.overview.disabled = disabled;
+        self.overview.parsed = parsed.map(Rc::new);
+        self.overview.layout = layout.map(Rc::new);
+        self.overview.hidden_checks = checks;
+        self.rebuild_sections(cx);
+        self.sync_scope(cx);
+        self.rebuild_rows();
+        if let Some(row) = self.selected_row {
+            self.reveal_tree_row(row, gpui::ScrollStrategy::Nearest, cx);
+        }
+        self.sync_agent(cx);
+        self.resume_pending_block(cx);
+        self.resume_pending_link(cx);
+        cx.emit(ReviewEvent::Changed);
+        cx.notify();
+    }
+
+    pub(super) fn sync_overview_modules(&mut self, cx: &mut Context<Self>) {
+        if settings(cx).agent.disabled_overview_modules != self.overview.disabled
+            && self.overview.stored.is_some()
+        {
+            self.request_layout(cx);
+        }
+    }
+
+    pub(super) fn blocks_available(&self) -> BlocksAvailable {
+        if self.overview.stored.is_none() {
+            return BlocksAvailable::NoOverview;
+        }
+        if self.commit.is_some() {
+            return BlocksAvailable::CommitView;
+        }
+        if self.overview.layout.is_none() {
+            return BlocksAvailable::NoOverview;
+        }
+        if !self.overview.blocks
+            || self
+                .overview
+                .layout
+                .as_ref()
+                .is_some_and(|layout| layout.blocks.is_empty())
+        {
+            return BlocksAvailable::OneBlock;
+        }
+        BlocksAvailable::Yes
+    }
+
+    pub(super) fn block_mode(&self) -> bool {
+        !self.overview.sections.is_empty()
+    }
+
+    pub(super) fn overview_outdated(&self) -> bool {
+        self.block_mode() && self.overview.outdated
+    }
+
+    pub(super) fn rebuild_sections(&mut self, cx: &App) {
+        self.overview.sections.clear();
+        self.overview.entries.clear();
+        self.nav_generation += 1;
+        if !settings(cx).tree_blocks || self.blocks_available() != BlocksAvailable::Yes {
+            return;
+        }
+        let (Some(review), Some(parsed), Some(layout)) = (
+            self.review.clone(),
+            self.overview.parsed.clone(),
+            self.overview.layout.clone(),
+        ) else {
+            return;
+        };
+        let shape = self.tree_view.shape;
+        let show_hidden = self.tree_view.show_hidden;
+        let files = model::tree_files(&review.files);
+        let mut sections = Vec::with_capacity(layout.blocks.len() + 1);
+        for (ix, placed) in layout.blocks.iter().enumerate() {
+            let Some(block) = parsed.blocks.get(placed.block) else {
+                continue;
+            };
+            let runs: HashMap<usize, Vec<usize>> = placed
+                .files
+                .iter()
+                .filter(|placement| self.is_tracked(placement.file))
+                .map(|placement| (placement.file, placement.runs.clone()))
+                .collect();
+            if runs.is_empty() {
+                continue;
+            }
+            let tree = FileTree::build_shaped(&files, |file| runs.contains_key(&file), shape);
+            sections.push(Section {
+                key: SectionKey::Block(placed.block),
+                depth: Some(block.depth),
+                number: ix + 1,
+                title: block.title.clone(),
+                why: block.why.clone(),
+                added: placed.added,
+                removed: placed.removed,
+                files: runs.len(),
+                over: placed.over,
+                tree: Arc::new(tree),
+                runs,
+            });
+        }
+        let mut runs: HashMap<usize, Vec<usize>> = layout
+            .rest
+            .iter()
+            .filter(|placement| self.is_tracked(placement.file))
+            .map(|placement| (placement.file, placement.runs.clone()))
+            .collect();
+        let tracked = runs.len();
+        if show_hidden {
+            runs.extend(layout.hidden.iter().map(|&file| (file, Vec::new())));
+        }
+        if !runs.is_empty() {
+            let tree = FileTree::build_shaped(&files, |file| runs.contains_key(&file), shape);
+            sections.push(Section {
+                key: SectionKey::Rest,
+                depth: None,
+                number: 0,
+                title: None,
+                why: String::new(),
+                added: layout.rest.iter().map(|placement| placement.added).sum(),
+                removed: layout.rest.iter().map(|placement| placement.removed).sum(),
+                files: tracked,
+                over: false,
+                tree: Arc::new(tree),
+                runs,
+            });
+        }
+        let trees: Vec<&FileTree> = sections.iter().map(|section| &*section.tree).collect();
+        self.overview.entries = section_entries(&trees)
+            .into_iter()
+            .filter(|&(_, file)| self.is_tracked(file))
+            .collect();
+        self.overview.sections = sections;
+        self.tree_list.remeasure();
+        if let Some(file) = self.current_file {
+            let holds = |key: SectionKey| {
+                self.overview
+                    .sections
+                    .iter()
+                    .any(|section| section.key == key && section.contains(file))
+            };
+            if !self.overview.current.is_some_and(holds) {
+                self.overview.current = self
+                    .overview
+                    .sections
+                    .iter()
+                    .find(|section| section.contains(file))
+                    .map(|section| section.key);
+            }
+        }
+    }
+
+    pub(super) fn current_section(&self) -> Option<usize> {
+        let key = self.overview.current?;
+        self.overview
+            .sections
+            .iter()
+            .position(|section| section.key == key)
+    }
+
+    pub(super) fn section_index(&self, key: SectionKey) -> Option<usize> {
+        self.overview
+            .sections
+            .iter()
+            .position(|section| section.key == key)
+    }
+
+    pub(super) fn section_tree(&self, section: usize) -> &FileTree {
+        match self.overview.sections.get(section) {
+            Some(section) => &section.tree,
+            None => &self.tree,
+        }
+    }
+
+    pub(super) fn section_folded(&self, section: usize, path: &str) -> bool {
+        match self.overview.sections.get(section) {
+            Some(section) => self
+                .overview
+                .folded
+                .get(&section.key)
+                .is_some_and(|set| set.contains(path)),
+            None => self.collapsed.contains(path),
+        }
+    }
+
+    pub(super) fn section_for(&self, file: usize, wanted: Option<usize>) -> Option<usize> {
+        let sections = &self.overview.sections;
+        let holds = |ix: &usize| sections.get(*ix).is_some_and(|s| s.contains(file));
+        wanted
+            .filter(holds)
+            .or_else(|| self.current_section().filter(holds))
+            .or_else(|| sections.iter().position(|s| s.contains(file)))
+    }
+
+    fn entry_position(&self) -> Option<usize> {
+        let file = self.current_file?;
+        let entries = &self.overview.entries;
+        let section = self.current_section();
+        entries
+            .iter()
+            .position(|&(s, f)| f == file && Some(s) == section)
+            .or_else(|| entries.iter().position(|&(_, f)| f == file))
+    }
+
+    pub(super) fn neighbour_entry(&self, forward: bool) -> Option<(usize, usize)> {
+        let entries = &self.overview.entries;
+        let nearest = || {
+            let next = self.visible_neighbour(self.current_file?, forward)?;
+            entries.iter().find(|&&(_, file)| file == next).copied()
+        };
+        match self.entry_position() {
+            Some(pos) if forward => entries.get(pos + 1).copied(),
+            Some(pos) => pos.checked_sub(1).map(|pos| entries[pos]),
+            None => nearest().or_else(|| {
+                if forward {
+                    entries.first().copied()
+                } else {
+                    entries.last().copied()
+                }
+            }),
+        }
+    }
+
+    pub(super) fn next_unviewed_entry(&self) -> Option<(usize, usize)> {
+        let entries = &self.overview.entries;
+        let unviewed =
+            |&&(section, file): &&(usize, usize)| !self.entry_viewed(Some(section), file);
+        match self.entry_position() {
+            Some(pos) => entries[pos + 1..]
+                .iter()
+                .find(unviewed)
+                .or_else(|| entries[..pos].iter().rev().find(unviewed))
+                .copied(),
+            None => entries.iter().find(unviewed).copied(),
+        }
+    }
+
+    pub(super) fn first_unviewed_entry(&self) -> Option<(usize, usize)> {
+        self.overview
+            .entries
+            .iter()
+            .find(|&&(section, file)| !self.entry_viewed(Some(section), file))
+            .copied()
+    }
+
+    pub(super) fn show_entry(&mut self, section: usize, file: usize, cx: &mut Context<Self>) {
+        self.show_file_in(file, Some(section), cx);
+        let run = self
+            .overview
+            .sections
+            .get(section)
+            .and_then(|section| section.runs.get(&file))
+            .and_then(|runs| runs.first().copied());
+        self.scroll_to_run(file, run, cx);
+    }
+
+    fn scroll_to_run(&mut self, file: usize, run: Option<usize>, cx: &mut Context<Self>) {
+        let Some(run) = run else {
+            return;
+        };
+        if self.markdown_active() || self.current_file != Some(file) {
+            return;
+        }
+        if let Some(change) = self.shown_index(file, run)
+            && change < self.shown_changes(file).len()
+        {
+            self.scroll_to_change(file, change, cx);
+        }
+    }
+
+    pub(super) fn section_files(&self, section: usize) -> Vec<usize> {
+        self.overview
+            .sections
+            .get(section)
+            .map(|section| {
+                section
+                    .tree
+                    .file_order()
+                    .iter()
+                    .copied()
+                    .filter(|&file| self.is_tracked(file))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn section_progress(&self, section: usize, progress: &[Progress]) -> Progress {
+        self.section_tree(section)
+            .roots()
+            .iter()
+            .fold(Progress::default(), |acc, &root| Progress {
+                viewed: acc.viewed + progress[root].viewed,
+                total: acc.total + progress[root].total,
+            })
+    }
+
+    pub(super) fn heading(&self, section: usize) -> Option<BlockHeading> {
+        let section = self.overview.sections.get(section)?;
+        let (number, title) = match section.key {
+            SectionKey::Block(_) => (
+                Some(SharedString::from(section.number.to_string())),
+                block_title(section.number, section.title.as_deref()),
+            ),
+            SectionKey::Rest => (None, tr().overview_rest.to_string()),
+        };
+        let (added, removed) = changed_labels(section.added, section.removed);
+        Some(BlockHeading {
+            number,
+            tooltip: heading_tooltip(section.depth, &title, &section.why),
+            title: title.into(),
+            files: tr().overview_files(section.files).into(),
+            added,
+            removed,
+            over: section.over,
+            quiet: matches!(section.depth, Some(Depth::Glance) | None),
+        })
+    }
+
+    pub(super) fn toggle_section(&mut self, section: usize, cx: &mut Context<Self>) {
+        let Some(key) = self.overview.sections.get(section).map(|s| s.key) else {
+            return;
+        };
+        if !self.overview.collapsed.remove(&key) {
+            self.overview.collapsed.insert(key);
+        }
+        self.rebuild_rows();
+        self.selected_row = self
+            .rows
+            .iter()
+            .position(|row| row.section == section && row.heading.is_some());
+        cx.notify();
+    }
+
+    pub(super) fn set_section_viewed(
+        &mut self,
+        section: usize,
+        viewed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let items: Vec<(usize, Option<Vec<usize>>)> = self
+            .section_files(section)
+            .into_iter()
+            .map(|file| {
+                let runs = self.entry_runs(Some(section), file).map(<[usize]>::to_vec);
+                (file, runs)
+            })
+            .collect();
+        if !items.is_empty() {
+            self.mark(&items, viewed, cx);
+        }
+    }
+
+    pub(super) fn section_viewed(&self, section: usize) -> Vec<bool> {
+        let count = self.viewed.len();
+        match self.overview.sections.get(section) {
+            Some(_) => (0..count)
+                .map(|file| self.entry_viewed(Some(section), file))
+                .collect(),
+            None => self.viewed.clone(),
+        }
+    }
+
+    pub(super) fn reveal_in_section(&mut self, section: usize, file: usize) -> bool {
+        let Some(key) = self.overview.sections.get(section).map(|s| s.key) else {
+            return false;
+        };
+        let mut changed = self.overview.collapsed.remove(&key);
+        let tree = self.overview.sections[section].tree.clone();
+        if let Some(node) = tree.file_node(file)
+            && let Some(folded) = self.overview.folded.get_mut(&key)
+        {
+            for ancestor in tree.ancestors(node) {
+                changed |= folded.remove(&ancestor.path);
+            }
+        }
+        changed
+    }
+
+    pub(super) fn fold_finished_sections(&mut self, files: &[usize]) -> bool {
+        let mask = &self.hidden_mask;
+        let tracked = |f: usize| !mask.get(f).copied().unwrap_or(false);
+        let mut folds: Vec<(SectionKey, Vec<String>, bool)> = Vec::new();
+        for (ix, section) in self.overview.sections.iter().enumerate() {
+            if !files.iter().any(|&file| section.contains(file)) {
+                continue;
+            }
+            let viewed = self.section_viewed(ix);
+            let progress = section.tree.progress_tracked(&viewed, tracked);
+            let folders = section.tree.completed_folders(files, &progress);
+            let complete = self.section_progress(ix, &progress).is_complete();
+            folds.push((section.key, folders, complete));
+        }
+        let mut folded = false;
+        for (key, folders, complete) in folds {
+            folded |= !folders.is_empty() || complete;
+            self.overview.folded.entry(key).or_default().extend(folders);
+            if complete {
+                self.overview.collapsed.insert(key);
+            }
+        }
+        folded
+    }
+
+    pub(super) fn collapse_sections(&mut self, collapse: bool) {
+        if collapse {
+            for section in &self.overview.sections {
+                self.overview.collapsed.insert(section.key);
+                self.overview.folded.insert(
+                    section.key,
+                    section.tree.dir_paths().map(str::to_string).collect(),
+                );
+            }
+        } else {
+            self.overview.collapsed.clear();
+            self.overview.folded.clear();
+        }
+    }
+
+    pub(super) fn open_block(&mut self, block: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.review.is_none() {
+            return;
+        }
+        if self.commit.is_some() {
+            self.overview.pending = Some(block);
+            self.show_all_changes(cx);
+            return;
+        }
+        let Some(layout) = self.overview.layout.clone() else {
+            self.overview.pending = Some(block);
+            return;
+        };
+        let Some(placed) = layout.blocks.iter().find(|placed| placed.block == block) else {
+            return;
+        };
+        if let Some(section) = self.section_index(SectionKey::Block(block)) {
+            let files = self.section_files(section);
+            let file = files
+                .iter()
+                .copied()
+                .find(|&file| !self.entry_viewed(Some(section), file))
+                .or_else(|| files.first().copied());
+            if let Some(file) = file {
+                self.show_entry(section, file, cx);
+            }
+        } else {
+            let order = self.tree.file_order();
+            let mut files: Vec<(usize, Option<usize>, bool)> = placed
+                .files
+                .iter()
+                .filter(|placement| self.is_tracked(placement.file))
+                .map(|placement| {
+                    let runs = (!placement.runs.is_empty()).then_some(placement.runs.as_slice());
+                    let done = self.scope_state(placement.file, runs) == ViewedState::Viewed;
+                    (placement.file, placement.runs.first().copied(), done)
+                })
+                .collect();
+            files.sort_by_key(|(file, _, _)| order.iter().position(|f| f == file));
+            let target = files
+                .iter()
+                .find(|(_, _, done)| !done)
+                .or_else(|| files.first())
+                .map(|&(file, run, _)| (file, run));
+            if let Some((file, run)) = target {
+                self.show_file(file, cx);
+                self.scroll_to_run(file, run, cx);
+            }
+            self.overview.current = Some(SectionKey::Block(block));
+        }
+        self.focus_diff(window, cx);
+        cx.notify();
+    }
+
+    fn resume_pending_block(&mut self, cx: &mut Context<Self>) {
+        if self.commit.is_some() || self.overview.layout.is_none() {
+            return;
+        }
+        let Some(block) = self.overview.pending.take() else {
+            return;
+        };
+        let view = cx.entity();
+        let handle = self.window_handle;
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                view.update(cx, |this, cx| this.open_block(block, window, cx))
+            });
+        });
+    }
+
+    pub(in crate::review) fn overview_card(&self) -> Option<OverviewCard> {
+        let parsed = self.overview.parsed.as_ref()?;
+        let layout = self.overview.layout.as_ref()?;
+        let viewed = |placement: &Placement| {
+            let runs = (!placement.runs.is_empty()).then_some(placement.runs.as_slice());
+            self.scope_state(placement.file, runs) == ViewedState::Viewed
+        };
+        let (blocks, rest) = if self.overview.blocks && !layout.blocks.is_empty() {
+            let blocks = layout
+                .blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(ix, placed)| {
+                    let block = parsed.blocks.get(placed.block)?;
+                    Some(CardBlock {
+                        block: placed.block,
+                        number: ix + 1,
+                        depth: block.depth,
+                        title: block.title.clone(),
+                        why: block.why.clone(),
+                        files: placed.files.len(),
+                        added: placed.added,
+                        removed: placed.removed,
+                        over: placed.over,
+                        viewed: placed.files.iter().filter(|p| viewed(p)).count(),
+                    })
+                })
+                .collect();
+            let rest = (!layout.rest.is_empty()).then(|| CardRest {
+                files: layout.rest.len(),
+                viewed: layout.rest.iter().filter(|p| viewed(p)).count(),
+            });
+            (blocks, rest)
+        } else {
+            (Vec::new(), None)
+        };
+        let hidden = parsed
+            .hidden
+            .iter()
+            .zip(&self.overview.hidden_checks)
+            .map(|(candidate, &check)| CardHidden {
+                path: candidate.path.clone(),
+                evidence: candidate.evidence.clone(),
+                pattern: candidate.pattern.clone(),
+                check,
+            })
+            .collect();
+        Some(OverviewCard {
+            gist: parsed.gist.clone(),
+            blocks,
+            rest,
+            hidden,
+        })
+    }
+}

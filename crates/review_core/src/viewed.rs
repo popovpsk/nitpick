@@ -16,6 +16,10 @@ pub fn fingerprint_blobs(fingerprint: &str) -> Option<(&str, &str)> {
     fingerprint.split_once("..")
 }
 
+pub fn run_fingerprint(key: &str) -> String {
+    format!("run:{key}")
+}
+
 impl ViewedStore {
     pub fn new() -> Self {
         Self::default()
@@ -109,17 +113,8 @@ impl ViewedStore {
             .is_some_and(|marks| marks.contains_key(fingerprint))
     }
 
-    pub fn viewed_versions_except(&self, path: &str, fingerprint: &str) -> Vec<&str> {
-        let mut versions: Vec<(&str, i64)> = self
-            .viewed
-            .get(path)
-            .into_iter()
-            .flatten()
-            .filter(|(mark, _)| mark.as_str() != fingerprint)
-            .map(|(mark, at)| (mark.as_str(), *at))
-            .collect();
-        versions.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        versions.into_iter().map(|(mark, _)| mark).collect()
+    pub fn is_run_viewed(&self, path: &str, key: &str) -> bool {
+        self.is_viewed_exactly(path, &run_fingerprint(key))
     }
 
     pub fn set_viewed(&mut self, path: &str, fingerprint: &str, viewed: bool, now: i64) {

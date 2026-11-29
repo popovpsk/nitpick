@@ -750,8 +750,8 @@ impl ReviewView {
         .detach();
     }
 
-    fn menu_target(&self, node: usize) -> Option<MenuTarget> {
-        let node = self.tree_node(node)?;
+    fn menu_target(&self, section: usize, node: usize) -> Option<MenuTarget> {
+        let node = self.tree_node(section, node)?;
         let file = node.file();
         let shown = file.and_then(|f| self.review.as_ref()?.files.get(f));
         Some(MenuTarget {
@@ -835,10 +835,11 @@ fn file_items(
 pub(super) fn row_menu(
     menu: PopupMenu,
     view: &Entity<ReviewView>,
+    section: usize,
     node: usize,
     cx: &App,
 ) -> PopupMenu {
-    match view.read(cx).menu_target(node) {
+    match view.read(cx).menu_target(section, node) {
         Some(target) => file_items(menu, view, target, cx).separator(),
         None => menu,
     }

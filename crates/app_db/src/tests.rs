@@ -145,7 +145,7 @@ fn a_version_one_database_upgrades_without_losing_viewed_marks() {
         })
         .unwrap();
     assert_eq!(version, MIGRATIONS.len() as i64);
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 }
 
 #[test]
@@ -323,4 +323,98 @@ fn the_head_a_brief_was_delivered_for_is_stored_with_the_session() {
         block_on(db.agent_session("/a", "worktree", "claude")).unwrap(),
         Some(delivered)
     );
+}
+
+fn stored(head: &str, text: &str, at: i64) -> StoredOverview {
+    StoredOverview {
+        head: head.to_string(),
+        created_at: at,
+        blocks: true,
+        text: text.to_string(),
+    }
+}
+
+#[test]
+fn a_version_four_database_gets_the_overviews_and_keeps_everything_else() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("nitpick.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    for migration in &MIGRATIONS[..4] {
+        conn.execute_batch(migration).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 4).unwrap();
+    conn.execute(
+        "INSERT INTO viewed (repo, path, fingerprint, viewed_at) VALUES ('/a', 'x.rs', '1..2', ?1)",
+        [NOW],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO agent_sessions
+         (repo, review, agent, session_id, updated_at, brief_delivered, instructions, brief_head)
+         VALUES ('/a', 'worktree', 'claude', 's1', ?1, 1, 'fp', 'h')",
+        [NOW],
+    )
+    .unwrap();
+    drop(conn);
+
+    let db = Db::open(&path).unwrap();
+    assert_eq!(loaded(&db, "/a", NOW), marks(&[("x.rs", "1..2")]));
+    assert!(
+        block_on(db.agent_session("/a", "worktree", "claude"))
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(block_on(db.overview("/a", "worktree")).unwrap(), None);
+    block_on(db.put_overview("/a", "worktree", stored("h", "@gist G.", NOW))).unwrap();
+    assert_eq!(
+        block_on(db.overview("/a", "worktree")).unwrap(),
+        Some(stored("h", "@gist G.", NOW))
+    );
+}
+
+#[test]
+fn one_overview_is_kept_per_review() {
+    let db = Db::open_in_memory().unwrap();
+    drop(db.put_overview("/a", "mr:1", stored("h1", "first", NOW)));
+    drop(db.put_overview("/a", "mr:2", stored("h1", "other", NOW)));
+    let newer = StoredOverview {
+        blocks: false,
+        ..stored("h2", "second", NOW + 1)
+    };
+    drop(db.put_overview("/a", "mr:1", newer.clone()));
+    assert_eq!(block_on(db.overview("/a", "mr:1")).unwrap(), Some(newer));
+    assert_eq!(
+        block_on(db.overview("/a", "mr:2")).unwrap(),
+        Some(stored("h1", "other", NOW))
+    );
+    assert_eq!(block_on(db.overview("/b", "mr:1")).unwrap(), None);
+}
+
+#[test]
+fn pruning_drops_only_old_overviews_and_never_touches_viewed_marks() {
+    let db = Db::open_in_memory().unwrap();
+    drop(db.set_viewed("/a", marks(&[("x.rs", "1..2")]), true, NOW));
+    let old = NOW - OVERVIEW_RETENTION_SECS - 1;
+    drop(db.put_overview("/a", "old", stored("h", "old", old)));
+    drop(db.put_overview("/a", "new", stored("h", "new", NOW)));
+    assert_eq!(block_on(db.prune_overviews(NOW)).unwrap(), 1);
+    assert_eq!(block_on(db.overview("/a", "old")).unwrap(), None);
+    assert!(block_on(db.overview("/a", "new")).unwrap().is_some());
+    assert_eq!(loaded(&db, "/a", NOW), marks(&[("x.rs", "1..2")]));
+}
+
+#[test]
+fn deleting_every_overview_leaves_the_viewed_marks() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("nitpick.db");
+    let db = Db::open(&path).unwrap();
+    block_on(db.set_viewed("/a", marks(&[("x.rs", "1..2")]), true, NOW)).unwrap();
+    block_on(db.put_overview("/a", "worktree", stored("h", "t", NOW))).unwrap();
+    drop(db);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute("DELETE FROM overviews", []).unwrap();
+    drop(conn);
+    let db = Db::open(&path).unwrap();
+    assert_eq!(loaded(&db, "/a", NOW), marks(&[("x.rs", "1..2")]));
+    assert_eq!(block_on(db.overview("/a", "worktree")).unwrap(), None);
 }

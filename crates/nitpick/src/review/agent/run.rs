@@ -6,15 +6,17 @@ use std::time::{Duration, SystemTime};
 use ::agent::{Error, Event, Launch, Outcome, Session, brief, prompt};
 use app_db::AgentSession;
 use gpui::{App, AppContext as _, AsyncApp, Context, SharedString, Task, WeakEntity, Window};
+use review_core::overview;
 
 use super::claims::{self, Claim};
 use super::context::{self, ReviewContext, Workdir};
 use super::links;
 use super::logic::{self, OverviewState, Request, Resume};
 use super::messages::{Kind, Message, Role};
-use super::{Activity, AgentPanel, Bound, Live, Lookup, Phase, Turn};
+use super::{Activity, AgentEvent, AgentPanel, Bound, Live, Lookup, Phase, Turn};
 use crate::localization::{self, tr};
 use crate::recent::now;
+use crate::review::overview::StoredContext;
 use crate::settings_store::{app_dir, settings};
 
 const FLUSH: Duration = Duration::from_millis(16);
@@ -40,9 +42,13 @@ pub(in crate::review) fn init(cx: &mut App) {
     ::agent::process::prewarm();
     if let Some(db) = crate::db::db(cx) {
         let pruned = db.prune_agent(now());
+        let overviews = db.prune_overviews(now());
         cx.background_spawn(async move {
             if let Err(err) = pruned.await {
                 log::debug!("assistant history: {err}");
+            }
+            if let Err(err) = overviews.await {
+                log::debug!("stored overviews: {err}");
             }
         })
         .detach();
@@ -141,19 +147,31 @@ impl AgentPanel {
             .context
             .as_ref()
             .is_some_and(|old| old.head != context.head);
+        let stored_changed = self
+            .context
+            .as_ref()
+            .is_some_and(|old| old.stored != context.stored);
         if !same {
             self.end_process(cx);
             self.settings_used = false;
             self.settings_notice = None;
         }
+        let settled = context.stored.is_some() && context.card.is_some();
+        if settled && (stored_changed || self.written.is_some()) && !self.overview_running() {
+            self.draft = None;
+            self.written = None;
+        }
+        if stored_changed {
+            self.forget_card_state();
+        }
         self.context = Some(context);
+        self.rebuild_card();
         if !same {
             self.reset_conversation(cx);
-            cx.notify();
-        } else if head_changed {
+        } else if head_changed || stored_changed {
             self.evaluate(cx);
-            cx.notify();
         }
+        cx.notify();
     }
 
     fn retire_live(&mut self) {
@@ -169,6 +187,7 @@ impl AgentPanel {
         }
         self._dispatch = Task::ready(());
         if let Some(turn) = self.turn.take() {
+            self.finish_overview(&turn, false, cx);
             self.finish_assistant(turn.assistant, cx);
         }
         self.retire_live();
@@ -190,6 +209,12 @@ impl AgentPanel {
         self.resumable = false;
         self.settings_notice = None;
         self.pending = None;
+        self.draft = None;
+        self.written = None;
+        self.card_collapsed = false;
+        self.card_hidden = false;
+        self.forget_card_state();
+        self.rebuild_card();
         self.load_stored(true, cx);
     }
 
@@ -264,7 +289,31 @@ impl AgentPanel {
             .rev()
             .find(|message| message.role == Role::Assistant && message.kind == Kind::Overview)
             .map(|message| message.head.as_str());
-        self.overview = logic::overview_state(latest, &context.head);
+        let stored = self
+            .written
+            .as_ref()
+            .or(context.stored.as_ref())
+            .map(|stored| stored.head.as_str());
+        self.overview = logic::overview_state(stored, latest, &context.head);
+    }
+
+    fn previous_overview(&self) -> Option<String> {
+        if let Some(stored) = self
+            .written
+            .as_ref()
+            .or_else(|| self.context.as_ref()?.stored.as_ref())
+        {
+            return Some(stored.text.clone());
+        }
+        self.messages
+            .iter()
+            .rev()
+            .find(|message| {
+                message.role == Role::Assistant
+                    && message.kind == Kind::Overview
+                    && message.marker.is_some()
+            })
+            .map(|message| message.text.clone())
     }
 
     fn evaluate(&mut self, cx: &mut Context<Self>) {
@@ -288,7 +337,9 @@ impl AgentPanel {
         let request = match logic::load_action(&self.overview, auto, context.local, resumable) {
             logic::LoadAction::Nothing => return,
             logic::LoadAction::Overview => Request::Overview,
-            logic::LoadAction::Update => Request::for_overview_button(&self.overview),
+            logic::LoadAction::Update => {
+                Request::for_overview_button(&self.overview, self.previous_overview().as_deref())
+            }
         };
         self.auto_attempted = Some(context.head.clone());
         if self.lookup != Lookup::Missing {
@@ -300,8 +351,16 @@ impl AgentPanel {
         if !self.can_request_overview() {
             return;
         }
-        let request = Request::for_overview_button(&self.overview);
+        let previous = self.previous_overview();
+        let request = Request::for_overview_button(&self.overview, previous.as_deref());
         self.dispatch(request, false, cx);
+    }
+
+    pub(super) fn rebuild_overview(&mut self, cx: &mut Context<Self>) {
+        if !self.can_request_overview() {
+            return;
+        }
+        self.dispatch(Request::Overview, false, cx);
     }
 
     pub(super) fn submit_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -401,6 +460,9 @@ impl AgentPanel {
         self.settings_notice = None;
         self.stale = false;
         self.pending = None;
+        self.draft = None;
+        self.rebuild_card();
+        self.refresh_overview();
         cx.notify();
     }
 
@@ -434,6 +496,7 @@ impl AgentPanel {
         let profile_id = self.profile.id.clone();
         let language = context::language_name(localization::resolve(cx));
         let user_instructions = self.instructions.clone();
+        let modules = self.modules.clone();
         let owner = self.owner;
         let own = self.bound.as_ref().map(|bound| Resume {
             id: bound.claim.id().to_owned(),
@@ -502,8 +565,12 @@ impl AgentPanel {
                     let _ = this.update(cx, |this, cx| this.restore_unavailable(operation, cx));
                     return;
                 }
-                let instructions =
-                    prompt::instructions(language, workdir.disk_matches_head, &user_instructions);
+                let instructions = prompt::instructions(
+                    language,
+                    workdir.disk_matches_head,
+                    &user_instructions,
+                    &modules,
+                );
                 let launch = Launch {
                     kind,
                     command,
@@ -673,8 +740,16 @@ impl AgentPanel {
         if let Some(live) = self.live.as_ref() {
             live.session.prompt(text);
         }
+        let no_blocks =
+            !matches!(request, Request::Chat { .. }) && logic::no_blocks(&context.brief);
+        if request.kind() == Kind::Overview {
+            self.draft = None;
+            self.forget_card_state();
+            self.rebuild_card();
+        }
         self.turn = Some(Turn {
             request,
+            no_blocks,
             retried,
             carried_brief: needs_brief,
             carried_instructions: due.is_some(),
@@ -824,13 +899,13 @@ impl AgentPanel {
             for message in restored {
                 let id = self.next_message;
                 self.next_message += 1;
-                self.messages.push(Message::new(
-                    id,
-                    message.role,
-                    message.kind,
-                    message.head,
-                    message.text,
-                ));
+                let marker = message
+                    .blocks
+                    .map(|blocks| SharedString::from(tr().overview_marker(blocks)));
+                self.messages.push(
+                    Message::new(id, message.role, message.kind, message.head, message.text)
+                        .with_marker(marker),
+                );
             }
             let count = self.messages.len() - start;
             if count > 0 {
@@ -920,6 +995,9 @@ impl AgentPanel {
             None => {
                 let (kind, head) = (turn.request.kind(), turn.head.clone());
                 let ix = self.push_message(Role::Assistant, kind, head, String::new(), cx);
+                if kind == Kind::Overview {
+                    self.messages[ix].marker = Some(tr().overview_writing.clone());
+                }
                 let id = self.messages[ix].id;
                 if let Some(turn) = self.turn.as_mut() {
                     turn.assistant = Some(id);
@@ -928,6 +1006,47 @@ impl AgentPanel {
             }
         };
         self.messages[ix].append(&text, cx);
+        if self.messages[ix].kind == Kind::Overview && self.messages[ix].role == Role::Assistant {
+            let parsed = overview::parse(&self.messages[ix].text, &self.modules, false);
+            if parsed.as_ref() != self.draft.as_deref() {
+                self.draft = parsed.map(Rc::new);
+                self.rebuild_card();
+            }
+        }
+        self.scroll
+            .update(cx, |scroll, cx| scroll.remeasure_items(ix..ix + 1, cx));
+    }
+
+    fn finish_overview(&mut self, turn: &Turn, completed: bool, cx: &mut Context<Self>) {
+        if turn.request.kind() != Kind::Overview {
+            return;
+        }
+        let Some(ix) = turn.assistant.and_then(|id| self.index_of(id)) else {
+            return;
+        };
+        let text = self.messages[ix].text.clone();
+        match logic::written_blocks(&text, turn.no_blocks) {
+            Some((blocks, count)) => {
+                self.messages[ix].marker = Some(tr().overview_marker(count).into());
+                self.draft = overview::parse(&text, &self.modules, true).map(Rc::new);
+                if completed {
+                    self.written = Some(Rc::new(StoredContext {
+                        head: turn.head.clone(),
+                        text: text.clone(),
+                    }));
+                    cx.emit(AgentEvent::OverviewWritten {
+                        head: turn.head.clone(),
+                        text,
+                        blocks,
+                    });
+                }
+            }
+            None => {
+                self.messages[ix].marker = None;
+                self.draft = None;
+            }
+        }
+        self.rebuild_card();
         self.scroll
             .update(cx, |scroll, cx| scroll.remeasure_items(ix..ix + 1, cx));
     }
@@ -948,6 +1067,7 @@ impl AgentPanel {
         }
         let turn = self.turn.take();
         if let Some(turn) = &turn {
+            self.finish_overview(turn, matches!(outcome, Outcome::Completed), cx);
             self.finish_assistant(turn.assistant, cx);
             if logic::answered(&outcome) {
                 self.seen = turn.sent.clone();
@@ -1071,6 +1191,7 @@ impl AgentPanel {
         }
         let turn = self.turn.take();
         if let Some(turn) = turn {
+            self.finish_overview(&turn, false, cx);
             self.finish_assistant(turn.assistant, cx);
             log::warn!("the assistant stopped during a turn: {reason:?}");
             let text = logic::exit_text(reason.as_deref(), tr());

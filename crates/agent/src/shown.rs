@@ -1,6 +1,7 @@
 use crate::brief;
 use crate::prompt::{
-    COMMENTS_HEADING, INSTRUCTIONS_END, LOCAL_UPDATE, OVERVIEW, UPDATED_INSTRUCTIONS, USER_HEADING,
+    COMMENTS_HEADING, INSTRUCTIONS_END, LEGACY_LOCAL_UPDATE, LEGACY_OVERVIEW, OVERVIEW_MARKER,
+    OVERVIEW_NO_BLOCKS_MARKER, UPDATE_MARKER, UPDATED_INSTRUCTIONS, USER_HEADING,
 };
 
 const BRIEF_START: &str = "# Review context\n\n";
@@ -48,7 +49,7 @@ pub fn shown(prompt: &str) -> Shown {
     } else if let Some(after) = strip_new_comments(rest) {
         rest = after;
     }
-    let kind = if rest.trim_end() == OVERVIEW.trim_end() {
+    let kind = if is_overview_task(rest) {
         ShownKind::Overview
     } else if is_update_task(rest) {
         ShownKind::Update
@@ -205,9 +206,25 @@ fn strip_head_moved(text: &str) -> &str {
     }
 }
 
+fn first_line(text: &str) -> &str {
+    text.split_once('\n')
+        .map_or(text, |(line, _)| line)
+        .trim_end()
+}
+
+fn is_overview_task(text: &str) -> bool {
+    let first = first_line(text);
+    first == OVERVIEW_MARKER
+        || first == OVERVIEW_NO_BLOCKS_MARKER
+        || text.trim_end() == LEGACY_OVERVIEW.trim_end()
+}
+
 fn is_update_task(text: &str) -> bool {
+    if first_line(text) == UPDATE_MARKER {
+        return true;
+    }
     let text = text.trim_end();
-    if text == LOCAL_UPDATE || text == UPDATE_GENERIC {
+    if text == LEGACY_LOCAL_UPDATE || text == UPDATE_GENERIC {
         return true;
     }
     text.strip_prefix(MOVED_PREFIX)

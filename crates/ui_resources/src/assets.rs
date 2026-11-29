@@ -61,6 +61,8 @@ gpui_kit_assets::icon_assets!(
         List,
         ListOrdered,
         BookOpen,
+        SquareMinus,
+        Contrast,
     ]
 );
 

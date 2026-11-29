@@ -3,21 +3,25 @@ use std::rc::Rc;
 use gpui::{
     Anchor, AnyElement, Context, Entity, HighlightStyle, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledText, Window, div, prelude::FluentBuilder as _, px, relative, rems, uniform_list,
+    StyledText, Window, div, list, prelude::FluentBuilder as _, px, relative, rems, uniform_list,
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+    StyledExt as _,
     button::{Button, ButtonGroup, ButtonVariants as _},
     h_flex,
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     popover::{Popover, PopoverState},
     switch::Switch,
+    tooltip::Tooltip,
     v_flex,
 };
 use review_core::{FileStatus, hidden};
 use ui_resources::Icons;
 
 use super::diff_panel::{ProgressFit, TOOLBAR_HEIGHT_REMS};
+use super::overview::BlockHeading;
+use super::overview::BlocksAvailable;
 use super::{
     CollapseSelected, ExpandSelected, FindFile, HiddenFile, NextFile, OpenSelected, PreviousFile,
     ReviewEvent, ReviewView, SelectNext, SelectPrevious, ToggleViewed, TreeRow, file_actions,
@@ -42,6 +46,14 @@ fn view_options_panel(
     let compact = current.compact_folders;
     let comments = current.tree_comments;
     let strike = current.strike_viewed;
+    let blocks_on = current.tree_blocks;
+    let available = view.read(cx).blocks_available();
+    let blocks_hint = match available {
+        BlocksAvailable::Yes => None,
+        BlocksAvailable::CommitView => Some(s.tree_blocks_commit.clone()),
+        BlocksAvailable::OneBlock => Some(s.tree_blocks_one.clone()),
+        BlocksAvailable::NoOverview => Some(s.tree_blocks_none.clone()),
+    };
     let theme = cx.theme();
     let popover = cx.entity();
     let rows = hidden.len();
@@ -87,6 +99,28 @@ fn view_options_panel(
                 })
                 .into_any_element(),
         ))
+        .child(
+            v_flex()
+                .gap_1()
+                .child(option(
+                    s.tree_blocks.clone(),
+                    Switch::new("tree-blocks")
+                        .small()
+                        .checked(blocks_on && available == BlocksAvailable::Yes)
+                        .disabled(available != BlocksAvailable::Yes)
+                        .on_click(|checked, _, cx| {
+                            let checked = *checked;
+                            update_settings(cx, move |s| s.tree_blocks = checked)
+                        })
+                        .into_any_element(),
+                ))
+                .children(blocks_hint.map(|hint| {
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(hint)
+                })),
+        )
         .child(div().h(px(1.)).w_full().bg(theme.border))
         .child(option(
             s.compact_folders.clone(),
@@ -216,17 +250,47 @@ fn view_options_panel(
         .into_any_element()
 }
 
+fn block_menu(
+    menu: PopupMenu,
+    view: &Entity<ReviewView>,
+    section: usize,
+    complete: bool,
+) -> PopupMenu {
+    let s = tr();
+    let (mark, collapse, expand) = (view.clone(), view.clone(), view.clone());
+    let label = if complete {
+        s.mark_block_unviewed.clone()
+    } else {
+        s.mark_block_viewed.clone()
+    };
+    menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+        mark.update(cx, |this, cx| {
+            this.set_section_viewed(section, !complete, cx)
+        })
+    }))
+    .separator()
+    .item(
+        PopupMenuItem::new(s.collapse_all.clone())
+            .on_click(move |_, _, cx| collapse.update(cx, |this, cx| this.collapse_all(cx))),
+    )
+    .item(
+        PopupMenuItem::new(s.expand_all.clone())
+            .on_click(move |_, _, cx| expand.update(cx, |this, cx| this.expand_all(cx))),
+    )
+}
+
 fn hide_menu(
     menu: PopupMenu,
     view: &Entity<ReviewView>,
+    section: usize,
     node: usize,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let menu = file_actions::row_menu(menu, view, node, cx);
+    let menu = file_actions::row_menu(menu, view, section, node, cx);
     let s = tr();
     let review = view.read(cx);
     let root = review.repo_root().to_path_buf();
-    let Some(node) = review.tree_node(node) else {
+    let Some(node) = review.tree_node(section, node) else {
         return menu;
     };
     let here = HideScope::Repository(root);
@@ -327,6 +391,15 @@ impl ReviewView {
                             .overflow_hidden()
                             .children(progress),
                     )
+                    .when(self.overview_outdated(), |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(s.tree_blocks_outdated.clone()),
+                        )
+                    })
                     .child(
                         Button::new("tree-find-file")
                             .ghost()
@@ -338,7 +411,7 @@ impl ReviewView {
                                 this.toggle_file_search(window, cx)
                             })),
                     )
-                    .when(!flat, |el| {
+                    .when(!flat || self.block_mode(), |el| {
                         el.child(
                             Button::new("tree-expand-all")
                                 .ghost()
@@ -366,20 +439,40 @@ impl ReviewView {
                 let rows = self.rows.clone();
                 let selected = self.selected_row;
                 let current = self.current_file;
-                uniform_list(
-                    "review-tree",
-                    rows.len(),
-                    cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                        range
-                            .map(|ix| {
-                                this.render_row(ix, &rows[ix], selected == Some(ix), current, cx)
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.tree_scroll)
-                .size_full()
-                .into_any_element()
+                if self.block_mode() {
+                    list(
+                        self.tree_list.clone(),
+                        cx.processor(move |this, ix: usize, _window, cx| match rows.get(ix) {
+                            Some(row) => {
+                                this.render_row(ix, row, selected == Some(ix), current, cx)
+                            }
+                            None => div().into_any_element(),
+                        }),
+                    )
+                    .size_full()
+                    .into_any_element()
+                } else {
+                    uniform_list(
+                        "review-tree",
+                        rows.len(),
+                        cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                            range
+                                .map(|ix| {
+                                    this.render_row(
+                                        ix,
+                                        &rows[ix],
+                                        selected == Some(ix),
+                                        current,
+                                        cx,
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                        }),
+                    )
+                    .track_scroll(&self.tree_scroll)
+                    .size_full()
+                    .into_any_element()
+                }
             }
         };
         let body = div()
@@ -417,6 +510,154 @@ impl ReviewView {
             .into_any_element()
     }
 
+    fn render_heading(
+        &self,
+        ix: usize,
+        row: &TreeRow,
+        heading: &BlockHeading,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let complete = row.progress.is_complete();
+        let partial = row.progress.is_partial();
+        let mark = if complete {
+            Some(
+                Icon::new(IconName::Check)
+                    .xsmall()
+                    .text_color(theme.success)
+                    .into_any_element(),
+            )
+        } else if partial {
+            Some(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{}/{}", row.progress.viewed, row.progress.total))
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+        let comments = (row.comments > 0 && settings(cx).tree_comments).then(|| {
+            h_flex()
+                .gap_0p5()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(Icon::new(Icons::MessageSquare).xsmall())
+                .child(row.comments.to_string())
+        });
+        let background = if selected {
+            Some(theme.list_active)
+        } else if row.found {
+            Some(theme.yellow.opacity(0.12))
+        } else {
+            None
+        };
+        let hover = theme.list_hover;
+        let view = cx.entity();
+        let section = row.section;
+        let tooltip = heading.tooltip.clone();
+        let title_color = if complete || heading.quiet {
+            theme.muted_foreground
+        } else {
+            theme.sidebar_foreground
+        };
+        let meta_color = if heading.over {
+            theme.warning
+        } else {
+            theme.muted_foreground
+        };
+        let over = heading.over;
+        let badge = match &heading.number {
+            Some(number) => div()
+                .flex_none()
+                .min_w(rems(1.25))
+                .h(rems(1.25))
+                .px_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme.radius)
+                .bg(theme.secondary)
+                .text_xs()
+                .text_color(theme.secondary_foreground)
+                .child(number.clone()),
+            None => div().flex_none().w(rems(1.25)),
+        };
+        h_flex()
+            .id(("tree-row", ix))
+            .group("tree-row")
+            .w_full()
+            .items_start()
+            .pl(px(6.))
+            .pr_1()
+            .pt_1p5()
+            .pb_1()
+            .gap_1p5()
+            .when(ix > 0, |el| el.border_t_1().border_color(theme.border))
+            .cursor_pointer()
+            .when_some(background, |el, bg| el.bg(bg))
+            .hover(move |style| style.bg(hover))
+            .child(
+                div().flex_none().h(rems(1.25)).flex().items_center().child(
+                    Icon::new(if row.expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .xsmall()
+                    .text_color(theme.muted_foreground),
+                ),
+            )
+            .child(badge)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_medium()
+                            .text_color(title_color)
+                            .line_clamp(2)
+                            .child(heading.title.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .id(("tree-row-meta", ix))
+                            .gap_1p5()
+                            .text_xs()
+                            .text_color(meta_color)
+                            .child(heading.files.clone())
+                            .children(
+                                heading
+                                    .added
+                                    .clone()
+                                    .map(|added| div().text_color(theme.success).child(added)),
+                            )
+                            .children(
+                                heading
+                                    .removed
+                                    .clone()
+                                    .map(|removed| div().text_color(theme.danger).child(removed)),
+                            )
+                            .when(over, |el| {
+                                el.tooltip(|window, cx| {
+                                    Tooltip::new(tr().overview_over.clone()).build(window, cx)
+                                })
+                            }),
+                    ),
+            )
+            .children(comments)
+            .children(mark)
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.click_row(ix, cx)))
+            .context_menu(move |menu, _, _| block_menu(menu, &view, section, complete))
+            .into_any_element()
+    }
+
     fn render_row(
         &self,
         ix: usize,
@@ -424,11 +665,16 @@ impl ReviewView {
         selected: bool,
         current: Option<usize>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> AnyElement {
+        if let Some(heading) = &row.heading {
+            return self.render_heading(ix, row, heading, selected, cx);
+        }
         let theme = cx.theme();
         let complete = row.progress.is_complete();
         let partial = row.progress.is_partial();
-        let is_current = row.file.is_some() && row.file == current;
+        let is_current = row.file.is_some()
+            && row.file == current
+            && (!self.block_mode() || self.current_section() == Some(row.section));
         let text_color = if row.muted {
             theme.muted_foreground.opacity(0.6)
         } else if complete {
@@ -510,6 +756,7 @@ impl ReviewView {
         let hover = theme.list_hover;
         let view = cx.entity();
         let node = row.node;
+        let section = row.section;
         let toggle_tooltip = if complete {
             tr().mark_unviewed.clone()
         } else {
@@ -560,8 +807,8 @@ impl ReviewView {
                     .text_color(theme.muted_foreground)
                     .child(detail)
             }))
-            .when(row.seen_before, |el| {
-                el.child(self.render_seen_badge(ix, cx))
+            .when(row.partial, |el| {
+                el.child(self.render_partial_badge(ix, cx))
             })
             .children(comments)
             .children(mark)
@@ -586,7 +833,8 @@ impl ReviewView {
                     ),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.click_row(ix, cx)))
-            .context_menu(move |menu, _, cx| hide_menu(menu, &view, node, cx))
+            .context_menu(move |menu, _, cx| hide_menu(menu, &view, section, node, cx))
+            .into_any_element()
     }
 
     fn collapse_selected(&mut self, cx: &mut Context<Self>) {
@@ -596,17 +844,16 @@ impl ReviewView {
         let Some(row) = self.rows.get(ix).cloned() else {
             return;
         };
-        if row.is_dir && row.expanded {
+        if (row.is_dir || row.heading.is_some()) && row.expanded {
             self.toggle_dir(ix, cx);
             return;
         }
         if let Some(parent) = self.rows[..ix]
             .iter()
-            .rposition(|r| r.is_dir && r.depth < row.depth)
+            .rposition(|r| (r.is_dir || r.heading.is_some()) && r.depth < row.depth)
         {
             self.selected_row = Some(parent);
-            self.tree_scroll
-                .scroll_to_item(parent, gpui::ScrollStrategy::Nearest);
+            self.reveal_tree_row(parent, gpui::ScrollStrategy::Nearest, cx);
             cx.notify();
         }
     }
@@ -615,7 +862,11 @@ impl ReviewView {
         let Some(ix) = self.selected_row else {
             return;
         };
-        match self.rows.get(ix).map(|r| (r.is_dir, r.expanded)) {
+        match self
+            .rows
+            .get(ix)
+            .map(|r| (r.is_dir || r.heading.is_some(), r.expanded))
+        {
             Some((true, false)) => self.toggle_dir(ix, cx),
             Some((true, true)) => self.move_selection(1, cx),
             _ => {}
@@ -626,10 +877,14 @@ impl ReviewView {
         let Some(ix) = self.selected_row else {
             return;
         };
-        match self.rows.get(ix).map(|r| (r.is_dir, r.file)) {
-            Some((true, _)) => self.toggle_dir(ix, cx),
-            Some((false, Some(file))) => {
-                self.show_file(file, cx);
+        match self
+            .rows
+            .get(ix)
+            .map(|r| (r.is_dir || r.heading.is_some(), r.file, r.section))
+        {
+            Some((true, _, _)) => self.toggle_dir(ix, cx),
+            Some((false, Some(file), section)) => {
+                self.open_row_file(section, file, cx);
                 self.focus_diff(window, cx);
             }
             _ => {}

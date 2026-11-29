@@ -5,7 +5,6 @@ use gpui::SharedString;
 use review_core::{LineKind, Side};
 
 use super::image_preview::read_regular_file;
-use super::since_viewed::is_blob;
 
 pub(super) const TEXT_LIMIT: usize = 16 * 1024 * 1024;
 
@@ -233,6 +232,10 @@ pub(super) fn start_hit(rows: &[LineKind], hits: &[usize], anchor: Option<(Side,
     });
     at.and_then(|at| hits.iter().position(|&hit| hit >= at))
         .unwrap_or(0)
+}
+
+pub(super) fn is_blob(id: &str) -> bool {
+    id.len() >= 7 && id.bytes().all(|b| b.is_ascii_hexdigit()) && !id.bytes().all(|b| b == b'0')
 }
 
 #[cfg(test)]

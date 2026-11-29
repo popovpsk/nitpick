@@ -132,6 +132,8 @@ pub struct Settings {
     #[serde(default)]
     pub tree_mode: TreeMode,
     #[serde(default)]
+    pub tree_blocks: bool,
+    #[serde(default)]
     pub show_hidden_files: bool,
     #[serde(default = "default_true")]
     pub compact_folders: bool,
@@ -191,6 +193,8 @@ pub struct AgentSettings {
     pub api_key: String,
     #[serde(default)]
     pub instructions: String,
+    #[serde(default)]
+    pub disabled_overview_modules: Vec<String>,
     #[serde(
         default = "default_agent_panel_width",
         deserialize_with = "deserialize_agent_panel_width"
@@ -233,6 +237,7 @@ impl Default for AgentSettings {
             custom: Vec::new(),
             api_key: String::new(),
             instructions: String::new(),
+            disabled_overview_modules: Vec::new(),
             panel_width: default_agent_panel_width(),
         }
     }
@@ -295,6 +300,7 @@ impl Default for Settings {
             repo_hidden_files: BTreeMap::new(),
             keybindings: BTreeMap::new(),
             tree_mode: TreeMode::Tree,
+            tree_blocks: false,
             show_hidden_files: false,
             compact_folders: true,
             ui_scale: default_ui_scale(),

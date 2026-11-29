@@ -218,8 +218,6 @@ pub struct Strings {
     pub since_viewed_label: SharedString,
     pub since_viewed_on: SharedString,
     pub since_viewed_off: SharedString,
-    pub since_viewed_failed: SharedString,
-    pub seen_before_tooltip: SharedString,
     pub no_changes_since_viewed: SharedString,
     pub advance_on_viewed: SharedString,
     pub auto_mark_viewed: SharedString,
@@ -460,6 +458,39 @@ pub struct Strings {
     pub ask_assistant: SharedString,
     pub assistant_ask_commit_view: SharedString,
     pub assistant_link_missing_t: SharedString,
+    pub tree_blocks: SharedString,
+    pub tree_blocks_commit: SharedString,
+    pub tree_blocks_one: SharedString,
+    pub tree_blocks_none: SharedString,
+    pub tree_blocks_outdated: SharedString,
+    pub overview_rest: SharedString,
+    pub overview_block_t: SharedString,
+    pub overview_files_t: SharedString,
+    pub overview_over: SharedString,
+    pub overview_careful: SharedString,
+    pub overview_skim: SharedString,
+    pub overview_glance: SharedString,
+    pub mark_block_viewed: SharedString,
+    pub mark_block_unviewed: SharedString,
+    pub overview_rebuild: SharedString,
+    pub overview_actions: SharedString,
+    pub overview_hidden_t: SharedString,
+    pub overview_hide_t: SharedString,
+    pub overview_hidden_done: SharedString,
+    pub overview_hidden_refused: SharedString,
+    pub overview_writing: SharedString,
+    pub overview_marker_t: SharedString,
+    pub overview_marker_plain: SharedString,
+    pub overview_why: SharedString,
+    pub overview_collapse: SharedString,
+    pub overview_expand: SharedString,
+    pub assistant_overview_parts: SharedString,
+    pub assistant_module_hidden: SharedString,
+    pub assistant_module_hidden_desc: SharedString,
+    pub whole_file_label: SharedString,
+    pub whole_file_on: SharedString,
+    pub whole_file_off: SharedString,
+    pub partial_tooltip: SharedString,
 }
 
 fn fill(template: &str, args: &[&str]) -> String {
@@ -663,6 +694,30 @@ impl Strings {
 
     pub fn md_comments(&self, count: usize) -> String {
         plural(&self.md_comments_t, count as u64)
+    }
+
+    pub fn overview_block(&self, number: usize) -> String {
+        fill(&self.overview_block_t, &[&number.to_string()])
+    }
+
+    pub fn overview_hidden(&self, count: usize) -> String {
+        fill(&self.overview_hidden_t, &[&count.to_string()])
+    }
+
+    pub fn overview_files(&self, count: usize) -> String {
+        plural(&self.overview_files_t, count as u64)
+    }
+
+    pub fn overview_hide(&self, count: usize) -> String {
+        plural(&self.overview_hide_t, count as u64)
+    }
+
+    pub fn overview_marker(&self, blocks: usize) -> String {
+        if blocks == 0 {
+            self.overview_marker_plain.to_string()
+        } else {
+            plural(&self.overview_marker_t, blocks as u64)
+        }
     }
 }
 
@@ -868,6 +923,8 @@ mod tests {
                 &s.assistant_exited_t,
                 &s.assistant_start_failed_t,
                 &s.assistant_link_missing_t,
+                &s.overview_block_t,
+                &s.overview_hidden_t,
             ] {
                 assert_eq!(template.matches("{}").count(), 1, "{lang:?}: {template}");
             }
@@ -878,6 +935,9 @@ mod tests {
                 &s.days_ago_t,
                 &s.months_ago_t,
                 &s.years_ago_t,
+                &s.overview_files_t,
+                &s.overview_hide_t,
+                &s.overview_marker_t,
             ] {
                 let forms: Vec<&str> = template.split('|').collect();
                 assert!(matches!(forms.len(), 2 | 3), "{lang:?}: {template}");

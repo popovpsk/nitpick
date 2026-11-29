@@ -157,12 +157,6 @@ fn push_lines(
 
 impl ReviewView {
     pub(super) fn find_source(&self) -> Option<FindSource> {
-        if let Some(source) = self.since_viewed_find_source() {
-            return Some(source);
-        }
-        if self.content_pending() {
-            return None;
-        }
         let review = self.review.as_ref()?;
         let file = review.files.get(self.current_file?)?;
         if file.binary {
@@ -546,12 +540,19 @@ impl ReviewView {
             self.reveal_markdown_find(cx);
             return;
         }
-        let Some((path, row)) = find_jump_target(self) else {
+        let Some((path, hit, lead)) = find_jump_target(self) else {
             return;
         };
-        self.diff.update(cx, |state, cx| {
-            state.scroll_to_line(position(&path, row), cx)
-        });
+        let hit = position(&path, hit);
+        self.widen_for(&hit, cx);
+        let lead = position(&path, lead);
+        let target = if self.diff.read(cx).has_line(&lead) {
+            lead
+        } else {
+            hit
+        };
+        self.diff
+            .update(cx, |state, cx| state.scroll_to_line(target, cx));
         self.note_manual_scroll(cx);
     }
 
@@ -726,7 +727,7 @@ impl ReviewView {
     }
 }
 
-fn find_jump_target(view: &ReviewView) -> Option<(SharedString, LineKind)> {
+fn find_jump_target(view: &ReviewView) -> Option<(SharedString, LineKind, LineKind)> {
     let find = view.find.as_ref()?;
     let text = find.text.as_ref()?;
     let ix = find.hits.get(find.current?)?.first();
@@ -737,5 +738,5 @@ fn find_jump_target(view: &ReviewView) -> Option<(SharedString, LineKind)> {
             anchor -= 1;
         }
     }
-    Some((text.path.clone(), text.rows[anchor]))
+    Some((text.path.clone(), row, text.rows[anchor]))
 }

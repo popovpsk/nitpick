@@ -3,11 +3,13 @@ use gpui::{
     ParentElement as _, SharedString, Styled as _, Subscription, div,
 };
 use gpui_component::{
-    ActiveTheme as _, Sizable as _, h_flex,
+    ActiveTheme as _, Icon, Sizable as _, h_flex,
     spinner::Spinner,
     text::{TextView, TextViewState},
     v_flex,
 };
+
+use ui_resources::Icons;
 
 use super::links::{LinkKind, classify};
 use super::{Activity, AgentPanel};
@@ -33,6 +35,7 @@ pub(super) struct Message {
     pub kind: Kind,
     pub head: String,
     pub text: String,
+    pub marker: Option<SharedString>,
     notice: Option<SharedString>,
     view: Option<Entity<TextViewState>>,
     _observe: Option<Subscription>,
@@ -47,10 +50,16 @@ impl Message {
             kind,
             head,
             text,
+            marker: None,
             notice,
             view: None,
             _observe: None,
         }
+    }
+
+    pub(super) fn with_marker(mut self, marker: Option<SharedString>) -> Self {
+        self.marker = marker;
+        self
     }
 
     pub(super) fn append(&mut self, delta: &str, cx: &mut gpui::App) {
@@ -80,7 +89,7 @@ pub(super) fn agent_markdown(view: &Entity<TextViewState>) -> TextView {
 
 impl AgentPanel {
     fn ensure_view(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if self.messages[ix].view.is_some() {
+        if self.messages[ix].view.is_some() || self.messages[ix].marker.is_some() {
             return;
         }
         let text = self.messages[ix].text.clone();
@@ -100,6 +109,18 @@ impl AgentPanel {
         let theme = cx.theme();
         let message = &self.messages[ix];
         let id = ElementId::NamedInteger("agent-message".into(), message.id);
+        if let Some(marker) = &message.marker {
+            return h_flex()
+                .id(id)
+                .w_full()
+                .gap_1p5()
+                .items_center()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(Icon::new(Icons::Sparkles).xsmall())
+                .child(marker.clone())
+                .into_any_element();
+        }
         match message.role {
             Role::Notice => div()
                 .id(id)

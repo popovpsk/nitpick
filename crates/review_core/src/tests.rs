@@ -95,23 +95,18 @@ fn viewed_marks_follow_the_fingerprint() {
 }
 
 #[test]
-fn other_viewed_versions_come_newest_first() {
+fn run_marks_live_beside_file_marks_and_never_chain() {
     let mut store = ViewedStore::new();
-    let (a, b, c) = (
-        fingerprint("o", "a"),
-        fingerprint("o", "b"),
-        fingerprint("o", "c"),
-    );
-    assert!(store.viewed_versions_except("f", &c).is_empty());
-    store.set_viewed("f", &a, true, 10);
-    store.set_viewed("f", &b, true, 20);
-    store.set_viewed("g", &c, true, 30);
-    assert_eq!(
-        store.viewed_versions_except("f", &c),
-        vec![b.as_str(), a.as_str()]
-    );
-    assert_eq!(store.viewed_versions_except("f", &b), vec![a.as_str()]);
-    assert_eq!(fingerprint_blobs(&b), Some(("o", "b")));
+    let run = run_fingerprint("00ff-0");
+    store.set_viewed("f", &run, true, 10);
+    assert!(store.is_run_viewed("f", "00ff-0"));
+    assert!(!store.is_run_viewed("g", "00ff-0"));
+    assert!(!store.is_viewed("f", &fingerprint("o", "a")));
+    assert!(store.covering_marks("f", &fingerprint("o", "a")).is_empty());
+    assert_eq!(fingerprint_blobs(&fingerprint("o", "b")), Some(("o", "b")));
+    assert_eq!(fingerprint_blobs(&run), None);
+    store.set_viewed("f", &run, false, 20);
+    assert!(!store.is_run_viewed("f", "00ff-0"));
 }
 
 #[test]
@@ -331,31 +326,99 @@ fn changes_are_runs_of_changed_lines_with_context_above_as_anchor() {
     assert_eq!(
         changes,
         &[
-            Change {
-                first: LineKind::Removed { old: 1 },
-                anchor: LineKind::Removed { old: 1 },
-            },
-            Change {
-                first: LineKind::Removed { old: 6 },
-                anchor: LineKind::Context { old: 4, new: 4 },
-            },
-            Change {
-                first: LineKind::Added { new: 8 },
-                anchor: LineKind::Context { old: 8, new: 7 },
-            },
-            Change {
-                first: LineKind::Removed { old: 12 },
-                anchor: LineKind::Context { old: 10, new: 10 },
-            },
+            change(
+                LineKind::Removed { old: 1 },
+                LineKind::Removed { old: 1 },
+                (1, 1),
+                (1, 1),
+            ),
+            change(
+                LineKind::Removed { old: 6 },
+                LineKind::Context { old: 4, new: 4 },
+                (6, 2),
+                (6, 1),
+            ),
+            change(
+                LineKind::Added { new: 8 },
+                LineKind::Context { old: 8, new: 7 },
+                (9, 0),
+                (8, 1),
+            ),
+            change(
+                LineKind::Removed { old: 12 },
+                LineKind::Context { old: 10, new: 10 },
+                (12, 1),
+                (12, 0),
+            ),
         ]
     );
     assert_eq!(
         maps[1].changes(),
-        &[Change {
-            first: LineKind::Added { new: 1 },
-            anchor: LineKind::Added { new: 1 },
-        }]
+        &[change(
+            LineKind::Added { new: 1 },
+            LineKind::Added { new: 1 },
+            (1, 0),
+            (1, 2),
+        )]
     );
+}
+
+fn change(first: LineKind, anchor: LineKind, old: (u32, u32), new: (u32, u32)) -> Change {
+    Change {
+        first,
+        anchor,
+        old: Span {
+            start: old.0,
+            len: old.1,
+        },
+        new: Span {
+            start: new.0,
+            len: new.1,
+        },
+    }
+}
+
+type Extent = ((u32, u32), (u32, u32), u32);
+
+#[rstest]
+#[case::pure_addition(".++.", &[((2, 0), (2, 2), 2)])]
+#[case::pure_removal(".--.", &[((2, 2), (2, 0), 2)])]
+#[case::replacement(".-+.", &[((2, 1), (2, 1), 2)])]
+#[case::two_runs("-.+", &[((1, 1), (1, 0), 1), ((3, 0), (2, 1), 1)])]
+#[case::removal_at_the_end("..-", &[((3, 1), (3, 0), 1)])]
+fn changes_know_their_extent_on_both_sides(#[case] ops: &str, #[case] expected: &[Extent]) {
+    let maps = line_maps(&whole_file_patch(ops));
+    let got: Vec<Extent> = maps[0]
+        .changes()
+        .iter()
+        .map(|c| {
+            (
+                (c.old.start, c.old.len),
+                (c.new.start, c.new.len),
+                c.lines(),
+            )
+        })
+        .collect();
+    assert_eq!(got, expected);
+}
+
+#[rstest]
+#[case::inside(Span { start: 5, len: 3 }, 6, 6, true)]
+#[case::overlaps_the_start(Span { start: 5, len: 3 }, 1, 5, true)]
+#[case::overlaps_the_end(Span { start: 5, len: 3 }, 7, 9, true)]
+#[case::before(Span { start: 5, len: 3 }, 1, 4, false)]
+#[case::after(Span { start: 5, len: 3 }, 8, 9, false)]
+#[case::point_at_the_first_line(Span { start: 5, len: 0 }, 5, 7, true)]
+#[case::point_right_after_the_range(Span { start: 5, len: 0 }, 2, 4, true)]
+#[case::point_before_the_range(Span { start: 5, len: 0 }, 6, 9, false)]
+#[case::point_after_the_range(Span { start: 5, len: 0 }, 1, 3, false)]
+fn a_range_touches_a_span(
+    #[case] span: Span,
+    #[case] first: u32,
+    #[case] last: u32,
+    #[case] touches: bool,
+) {
+    assert_eq!(span.touches(first, last), touches);
 }
 
 fn whole_file_patch(ops: &str) -> String {
@@ -632,4 +695,161 @@ fn new_side_lines_are_read_from_a_file_section(
 ) {
     let section = &PATCH[file_spans(PATCH)[file].clone()];
     assert_eq!(new_side_line(section, line), expected);
+}
+
+fn section_labels(sections: &[&FileTree], rows: &[SectionRow]) -> Vec<String> {
+    rows.iter()
+        .map(|row| match *row {
+            SectionRow::Header { section, expanded } => {
+                format!("#{section}{}", if expanded { "" } else { " +" })
+            }
+            SectionRow::Node { section, row } => format!(
+                "{section}:{}{}",
+                "  ".repeat(row.depth),
+                sections[section].node(row.node).name
+            ),
+        })
+        .collect()
+}
+
+#[test]
+fn sections_list_a_header_then_their_own_tree() {
+    let files = vec![
+        file("src/auth/token.rs"),
+        file("src/auth/claims.rs"),
+        file("tests/token.rs"),
+        file("README.md"),
+    ];
+    let first = FileTree::build_with(&files, |ix| ix == 0 || ix == 1);
+    let second = FileTree::build_with(&files, |ix| ix == 1 || ix == 2);
+    let rest = FileTree::build_with(&files, |ix| ix == 3);
+    let sections = [&first, &second, &rest];
+    let rows = section_rows(&sections, |_| false, |_, _| false);
+    assert_eq!(
+        section_labels(&sections, &rows),
+        vec![
+            "#0",
+            "0:src/auth",
+            "0:  claims.rs",
+            "0:  token.rs",
+            "#1",
+            "1:src/auth",
+            "1:  claims.rs",
+            "1:tests",
+            "1:  token.rs",
+            "#2",
+            "2:README.md",
+        ]
+    );
+    let folded = section_rows(
+        &sections,
+        |section| section == 1,
+        |section, path| section == 0 && path == "src/auth",
+    );
+    assert_eq!(
+        section_labels(&sections, &folded),
+        vec!["#0", "0:src/auth", "#1 +", "#2", "2:README.md"]
+    );
+    assert_eq!(
+        section_entries(&sections),
+        vec![(0, 1), (0, 0), (1, 1), (1, 2), (2, 3)]
+    );
+}
+
+fn text_patch(lines: &[&str]) -> String {
+    let old = lines.iter().filter(|l| !l.starts_with('+')).count();
+    let new = lines.iter().filter(|l| !l.starts_with('-')).count();
+    let mut patch = format!("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,{old} +1,{new} @@\n");
+    for line in lines {
+        patch.push_str(line);
+        patch.push('\n');
+    }
+    patch
+}
+
+#[test]
+fn run_keys_follow_the_content_and_number_repeats() {
+    let first = line_maps(&text_patch(&[" a", "+b", " c", "-d", " e", "+f", " g"]));
+    let moved = line_maps(&text_patch(&[
+        " x", " y", " a", "+b", " c", "-d", " e", "+f", " g",
+    ]));
+    assert_eq!(first[0].run_keys().len(), 3);
+    assert_eq!(first[0].run_keys(), moved[0].run_keys());
+    let keys = first[0].run_keys();
+    assert!(keys[0].ends_with("-0"));
+    assert_ne!(keys[0], keys[1]);
+    let repeated = line_maps(&text_patch(&["+}", " a", " b", "+}"]));
+    let keys = repeated[0].run_keys();
+    assert_ne!(keys[0], keys[1]);
+    assert_eq!(keys[0].split('-').next(), keys[1].split('-').next());
+    assert!(keys[1].ends_with("-1"));
+}
+
+const SUB_PATCH: &str = "\
+diff --git a/f b/f
+index 1..2 100644
+--- a/f
++++ b/f
+@@ -1,12 +1,12 @@
+ a
+-b
++B
+ c
+ d
+ e
+ f
+ g
+-h
++H
+ i
++new
+ j
+-k
+";
+
+#[rstest]
+#[case::first_run(&[0], 1, "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n")]
+#[case::first_run_with_more_context(&[0], 2, "@@ -1,4 +1,4 @@\n a\n-b\n+B\n c\n d\n")]
+#[case::middle_run_stops_at_the_next_run(&[1], 1, "@@ -7,3 +7,3 @@\n g\n-h\n+H\n i\n")]
+#[case::adjacent_runs_merge(&[1, 2], 1, "@@ -7,4 +7,5 @@\n g\n-h\n+H\n i\n+new\n j\n")]
+#[case::pure_addition_between_kept_neighbours_is_cut(&[2], 0, "@@ -9,0 +10,1 @@\n+new\n")]
+#[case::removal_at_the_end_stops_at_another_run(&[3], 2, "@@ -10,2 +11,1 @@\n j\n-k\n")]
+#[case::nothing(&[], 3, "")]
+fn a_sub_patch_keeps_only_the_chosen_runs(
+    #[case] keep: &[usize],
+    #[case] context: u32,
+    #[case] hunks: &str,
+) {
+    let header = "diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n";
+    let out = sub_patch(SUB_PATCH, keep, context);
+    assert_eq!(out, format!("{header}{hunks}"));
+}
+
+#[test]
+fn a_sub_patch_keeps_line_numbers_and_parses_back() {
+    let out = sub_patch(SUB_PATCH, &[0, 3], 3);
+    let full = &line_maps(SUB_PATCH)[0];
+    let cut = &line_maps(&out)[0];
+    assert_eq!(cut.changes().len(), 2);
+    assert_eq!(cut.changes()[0], full.changes()[0]);
+    assert_eq!(cut.changes()[1].old, full.changes()[3].old);
+    assert_eq!(cut.changes()[1].new, full.changes()[3].new);
+    assert_eq!(cut.locate(Side::New, 2), Some(LineKind::Added { new: 2 }));
+    assert_eq!(cut.locate(Side::New, 7), None);
+}
+
+#[test]
+fn a_sub_patch_keeps_the_no_newline_marker_of_a_kept_line() {
+    let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n";
+    assert_eq!(sub_patch(patch, &[0], 3), patch);
+}
+
+#[test]
+fn a_sub_patch_numbers_runs_across_short_context_hunks() {
+    let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n@@ -20,2 +20,3 @@\n t\n+u\n v\n";
+    let out = sub_patch(patch, &[1], 3);
+    assert_eq!(
+        out,
+        "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -20,2 +20,3 @@\n t\n+u\n v\n"
+    );
 }

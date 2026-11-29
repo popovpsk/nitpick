@@ -6,7 +6,8 @@ old/new line pair GitLab positions need, where blame chips go, the `diff:` links
 assistant writes and the app follows, the fuzzy matcher every picker filters with, the syntax
 language of paths the diff component does not recognise, the check an SVG passes before
 the image preview renders it, the text edits behind the comment editor's formatting buttons,
-and the block diff of a Markdown file's rendered view. GPUI-free and git-free; only the store
+the block diff of a Markdown file's rendered view, and the assistant overview's line grammar
+with its layout over the patch's runs of changed lines. GPUI-free and git-free; only the store
 does file I/O.
 
 Not here: producing the file list or the patch (`git_repo`), talking to GitLab or GitHub (`forge`),
@@ -18,20 +19,31 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
 - `tree.rs` — `FileTree::build` from `TreeFile`s (`build_with` leaves out files a filter
   rejects and keeps the others' indices; `build_shaped` with a `TreeShape` builds a flat
   list sorted by path or a tree without folder compression; `progress_tracked` counts only
-  the files a filter tracks), `rows` (the visible rows for a set of
+  the files a filter tracks), `rows` / `rows_with` (the visible rows for a set of
   collapsed folder paths), `progress` (viewed/total per node), `file_order`, `ancestors`,
-  `completed_folders` (the ancestor folders of some files whose progress is complete).
+  `completed_folders` (the ancestor folders of some files whose progress is complete);
+  `section_rows` (the tree's block mode: for several trees, each one's header then its rows,
+  `SectionRow`) and `section_entries` (every (section, file) in display order).
 - `viewed.rs` — `ViewedStore`, the in-memory viewed map (`from_marks`, `is_viewed`,
   `set_viewed`, `covering_marks`: the marks that make a file count as viewed,
-  `viewed_versions_except`: the other versions of a path marked viewed, newest
-  first; persistence is `app_db`'s), `fingerprint`, `fingerprint_blobs`, `write_atomic` (owner-only on Unix from the first byte; the
+  `is_run_viewed`: a run's mark; persistence is `app_db`'s), `fingerprint`,
+  `fingerprint_blobs`, `run_fingerprint` (a run mark is a mark whose fingerprint is
+  `run:<key>`; it has no `..`, so the blob chains never see it), `write_atomic` (owner-only on Unix from the first byte; the
   temp-file-and-rename write the JSON settings use).
 - `line_map.rs` — `file_spans(patch)`: the byte range of each `diff --git` file section, in
   patch order; `line_maps(patch)`: one `LineMap` per `diff --git` file in patch order;
   `LineMap::locate(side, line)` → `LineKind` (context with both numbers, added, removed);
   `new_line_for_old(old)` → the new number of an unchanged old line (none for a removed one);
-  `LineMap::changes()` → each run of changed lines (`Change`: its first line, and an anchor
-  up to two context lines above it within the hunk, else the first line);
+  `LineMap::run_keys()` → each run's content key (FNV-1a of its `-`/`+` lines without a
+  trailing `\r`, so CRLF and LF versions share it, plus
+  `-n`, the count of earlier runs with the same content, so repeats differ); `sub_patch(section,
+  runs, context)` → the section cut down to some runs with up to `context` unchanged lines
+  around each, never crossing into another run, hunk headers rewritten with the real line
+  numbers; linear in the section: context grows only from a kept run's edges;
+  `LineMap::changes()` → each run of changed lines (`Change`: its first line, an anchor
+  up to two context lines above it within the hunk, else the first line, and its extent on
+  each side as a `Span`: the removed and the added lines, a zero-length span being the point
+  where the other side's lines go; `Span::touches` a line range, `Change::lines` counts both);
   `LineMap::rows()` → the patch's rows in display order (removed lines before the added
   lines of a change); `LineMap::shown_lines(side, context, min_folded)` → which lines of a
   side the diff shows with unchanged lines folded, and `shown_block_starts` → the first
@@ -53,8 +65,10 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
 - `language.rs` — `language_override(path)`: the highlighter language for a path by file
   name, extension, or a `Makefile.*` / `GNUmakefile.*` prefix (unless the extension names
   another language, as in cargo-make's `Makefile.toml`).
-- `tests.rs` — tree shape and order, collapse, roll-up, store round trip and expiry,
-  line-map cases including a removed line that looks like a `---` header, language cases.
+- `tests.rs` — tree shape and order, collapse, roll-up, section rows, store round trip and
+  expiry, run marks beside file marks, line-map cases including a removed line that looks like
+  a `---` header, run extents and content keys, cut patches (context, neighbouring runs, the
+  no-newline marker, short-context hunks), language cases.
 - `fuzzy_tests.rs` — match positions, ranking order, highlight ranges.
 - `hidden.rs` — `HideRules`: gitignore-style patterns (the `ignore` crate's matcher, rooted
   at the repository, global then repository lines so a repository `!pattern` re-shows a
@@ -91,6 +105,17 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   `inject_marks`.
 - `md_diff_tests.rs` — block splitting, definitions and front matter, alignment, list
   renumbering, where word marks may go.
+- `overview.rs` — the assistant's overview: `Module` (the switchable parts: `id` for settings,
+  `tag` for the grammar, `enabled` from the disabled list), `Depth`, `parse` (text →
+  `Overview`: `gist`, `Block`s with their `Link`s, `HiddenCandidate`s), `resolve` (an
+  `Overview` over `FileInput`s → `Layout`: `PlacedBlock`s and the rest as `Placement`s),
+  `match_files` (the path rule `diff:` links and blocks share), `fits_one_block` (the
+  no-blocks threshold), `check_hidden` (whether a candidate's pattern may be offered), `clip`,
+  and the size limits.
+- `overview_tests.rs` — the example, introductions and fences, lenient headers and `diff:`
+  lines, streaming, Russian text, clipping, modules, the markdown fallback; precedence,
+  touching runs from both sides, old paths, folders, hidden files, sizes, every run placed
+  once on several patches, the threshold, hidden-pattern checks.
 
 ## Spec
 
@@ -208,7 +233,53 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   imagesize 0.14, as usvg reads it; a picture whose size it cannot read usvg skips before
   decoding, so it passes.
 
+- Overview grammar (`parse`): an entry starts at a line whose first word is `@gist`,
+  `@block` or a module tag (`@hidden`), after optional `#`, `*`, `>` or `-` decoration and with
+  the tag case-folded; every tag the parser knows closes the entry before it, an enabled
+  module's or not, so a disabled module's lines never leak into a block. Any other `@word`
+  (`@Override`) is text. Text before the first tag, fence lines and a block's non-`diff:` lines
+  after its first `diff:` line are dropped. A `diff:` line loses list markers and backticks;
+  it is the first Markdown link to `diff:` (through `diff_link::extract`) or else the first
+  token starting with `diff:` (surrounding brackets and trailing punctuation cut; a bare
+  `diff:` takes the next token, only as the line's first token, so "the diff: it adds…" in a
+  reason stays text), parsed by
+  `diff_link::parse`; a line whose link does not parse is text. A path ending in `/` is a
+  folder and drops its range. A block's first header word is its depth when it is one
+  (bracketed, bold or capitalised forms too), else the depth is `skim` and the whole header is
+  the title; an empty title is `None` (the UI writes "Block N"). The first non-empty `@gist`
+  wins; a gist continues on the next lines up to a blank line. A `@hidden` entry takes its
+  header's Markdown link target, else its first token, as the path (a `diff:` token is decoded),
+  its first other line as the evidence (later ones, such as a closing remark, are dropped), a
+  `pattern:` line as the pattern, else `hidden::file_pattern` of the path. A disabled module's
+  entries are dropped at parse, so a stored overview needs no regeneration. While streaming
+  (`complete` false) the text after the last line break is not read. No `@gist` and no
+  `@block` means the answer is Markdown (`None`). Nothing is clipped here: `clip` (chars, `…`)
+  is for the renderer, with `GIST_CHARS`, `TITLE_CHARS`, `WHY_CHARS`.
+- Overview layout (`resolve`): the atoms are the runs of `FileInput::runs` (the displayed
+  patch's `changes`), or the whole file when it has none. A link finds files by
+  `match_files` (current path, else old path; every entry of a repeated path); a folder link,
+  or a path that matches no file, takes the files under it by current or old path. A range
+  claims the runs whose side's `Span` it touches (a zero-length span is touched from `[a, b+1]`)
+  and a whole-file atom as a file link would; a file link claims every run, a folder every run
+  below it. Each atom goes to the most precise claim (range, then file, then folder), ties to
+  the earlier block; atoms nobody claims are the rest; hidden files are not laid out (listed in
+  `Layout::hidden`). A block keeps only files it got atoms of, a block without atoms is left
+  out, so every run of every tracked file is in exactly one block or in the rest. A
+  `PlacedBlock`'s `added` and `removed` count its atoms' lines (a run's added and removed
+  lines; a whole-file atom: the file's `+`/`-`), and
+  `over` marks a careful or skim block above `BLOCK_LINES_LIMIT` lines or
+  `BLOCK_FILES_LIMIT` files (the 180 / 6 target plus 25%); glance has no limit.
+- `fits_one_block`: at most `BLOCK_FILES_LIMIT` files and `BLOCK_LINES_LIMIT` changed lines;
+  `Overview::has_blocks` needs two careful or skim blocks.
+- `check_hidden` refuses a pattern that starts with `!`, does not parse, does not hide its
+  own path, names a path outside the review, or would hide every tracked file; a path already
+  hidden reports `Hidden`; otherwise it counts the tracked files the pattern would hide.
+
 ## Decisions
 
 - Viewed state is local only: GitLab keeps its "viewed" checkboxes in the browser and has
   no API for them.
+- The overview is a line grammar, not JSON or Markdown: a model writes it reliably, a partial
+  answer parses line by line while it streams, and a broken line costs one line.
+- Overview limits and the threshold are constants (180 lines and 6 files, 25% over allowed):
+  an MVP choice, from the research on review size.

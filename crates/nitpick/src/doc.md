@@ -35,16 +35,20 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   gpui-component's defaults until the bundled themes are registered); syntax colors: `SyntaxPalettes`, `apply_syntax_colors` and the `Theme`
   observer that keeps it applied, hover previews, `syntax_palette_names`; hidden-file
   patterns (`hidden_files` for every repository, `repo_hidden_files` keyed by the work
-  tree's path), `HideScope`, `add_hide_pattern`; `collapse_viewed_folders`, `tree_comments`, `strike_viewed`; diff display (`show_whole_file`,
+  tree's path), `HideScope`, `add_hide_pattern`; `collapse_viewed_folders`, `tree_comments`, `strike_viewed`,
+  `tree_blocks` (the tree's block mode, beside `tree_mode`); diff display (`show_whole_file`,
   `WrapLines`, `markdown_rendered`); the comments sheet's order (`CommentSort`, newest first by default); the diff's `split_ratio` and
   `fit_split_ratio` (each column at least `SPLIT_MIN_COLUMN`, 50/50 when the area is
   narrower); `AgentSettings` (the assistant: `enabled`, `auto_overview`, `active`, per-profile
   `commands` and `models`, `custom` agents, `instructions` (the user's own text for every
-  session), `panel_width`, read through `clamp_agent_panel_width` into 320–900) and `CustomAgent`.
+  session), `disabled_overview_modules` (ids of `review_core::overview::Module`s turned off; empty
+  means every module is on), `panel_width`, read through `clamp_agent_panel_width` into 320–900)
+  and `CustomAgent`.
 - `settings_store_tests.rs` — `settings.json` without the newer fields (GitHub and `agent`
   included) still loads; the GitHub host default and override; syntax
   palettes per appearance; fitting the split ratio to a width; the `agent` section round-trips
-  and its panel width is clamped.
+  and its panel width is clamped; without `tree_blocks` and `disabled_overview_modules` blocks
+  are off and every overview module is on.
 - `agent_models.rs` — the model picker's data, GPUI-free apart from the cache's `Global`:
   `choices` (the harness-default entry first, named after the default model when the harness
   marks one, then every fetched model as "name (id)" with its description, then the stored id as
@@ -168,8 +172,10 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   also bound by gpui-component itself (the diff's arrows, `tab`) is flagged, since the deeper
   built-in binding wins where that control has focus.
 
-- Assistant page, three groups (they expand in the sidebar like the other pages' groups):
-  General (the enabled and auto-overview switches), Agents (the profile dropdown, command,
+- Assistant page, four groups (they expand in the sidebar like the other pages' groups):
+  General (the enabled and auto-overview switches), Overview parts (a switch per overview
+  module, today "Hidden-file candidates", written to `agent.disabled_overview_modules`; the gist
+  and the blocks are not modules and are not listed), Agents (the profile dropdown, command,
   model, "Check", the no-sandbox warning, custom agents) and Instructions. The dropdown sets
   `agent.active`; the command and model fields
   always show the stored override of the profile `active_profile` resolves (an empty field

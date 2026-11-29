@@ -96,8 +96,7 @@ impl ReviewView {
     pub(super) fn close_file_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_search.take().is_some() {
             if let Some(row) = self.selected_row {
-                self.tree_scroll
-                    .scroll_to_item(row, gpui::ScrollStrategy::Center);
+                self.reveal_tree_row(row, gpui::ScrollStrategy::Center, cx);
             }
             self.focus_main(window, cx);
             cx.notify();

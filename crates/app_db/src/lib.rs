@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 pub const VIEWED_RETENTION_SECS: i64 = 180 * 24 * 60 * 60;
 pub const AGENT_RETENTION_SECS: i64 = 180 * 24 * 60 * 60;
 pub const AVATAR_RETENTION_SECS: i64 = 90 * 24 * 60 * 60;
+pub const OVERVIEW_RETENTION_SECS: i64 = 180 * 24 * 60 * 60;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const THREAD_NAME: &str = "nitpick-db";
@@ -60,6 +61,18 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE agent_sessions ADD COLUMN brief_head TEXT NOT NULL DEFAULT '';
 ",
+    "
+    CREATE TABLE overviews (
+        repo TEXT NOT NULL,
+        review TEXT NOT NULL,
+        head TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        blocks INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        PRIMARY KEY (repo, review)
+    );
+    CREATE INDEX overviews_age ON overviews (created_at);
+",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -89,6 +102,14 @@ pub struct AgentSession {
     pub brief_delivered: bool,
     pub brief_head: String,
     pub instructions: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredOverview {
+    pub head: String,
+    pub created_at: i64,
+    pub blocks: bool,
+    pub text: String,
 }
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
@@ -331,6 +352,67 @@ impl Db {
             Ok(conn.execute(
                 "DELETE FROM agent_sessions WHERE updated_at < ?1",
                 [now - AGENT_RETENTION_SECS],
+            )?)
+        })
+    }
+
+    pub fn put_overview(
+        &self,
+        repo: &str,
+        review: &str,
+        overview: StoredOverview,
+    ) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        let (repo, review) = (repo.to_string(), review.to_string());
+        self.call(move |conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO overviews (repo, review, head, created_at, blocks, text)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    repo,
+                    review,
+                    overview.head,
+                    overview.created_at,
+                    i64::from(overview.blocks),
+                    overview.text
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn overview(
+        &self,
+        repo: &str,
+        review: &str,
+    ) -> impl Future<Output = Result<Option<StoredOverview>>> + Send + 'static + use<> {
+        let (repo, review) = (repo.to_string(), review.to_string());
+        self.call(move |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT head, created_at, blocks, text FROM overviews
+                     WHERE repo = ?1 AND review = ?2",
+                    params![repo, review],
+                    |row| {
+                        Ok(StoredOverview {
+                            head: row.get(0)?,
+                            created_at: row.get(1)?,
+                            blocks: row.get::<_, i64>(2)? != 0,
+                            text: row.get(3)?,
+                        })
+                    },
+                )
+                .optional()?)
+        })
+    }
+
+    pub fn prune_overviews(
+        &self,
+        now: i64,
+    ) -> impl Future<Output = Result<usize>> + Send + 'static + use<> {
+        self.call(move |conn| {
+            Ok(conn.execute(
+                "DELETE FROM overviews WHERE created_at < ?1",
+                [now - OVERVIEW_RETENTION_SECS],
             )?)
         })
     }

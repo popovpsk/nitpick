@@ -28,6 +28,8 @@ use gpui_component::{
 use review_core::{FileStatus, FileTree};
 use ui_resources::Icons;
 
+use super::overview::SectionKey;
+use super::scope::ViewedState;
 use super::{
     AddComment, AskAgent, Busy, COMMENT_LANE, COMMENT_MARKER, CrossHint, FindFile, FindInFile,
     FocusDiff, FocusTree, LoadState, LoadedReview, NextChange, NextFile, OpenDiffLink,
@@ -393,8 +395,10 @@ impl ReviewView {
             self.file_label = None;
             return;
         };
+        let section = self.overview.current.filter(|_| self.block_mode());
         if self.file_label.as_ref().is_some_and(|label| {
             label.file == file
+                && label.section == section
                 && Rc::ptr_eq(&label.review, review)
                 && Arc::ptr_eq(&label.tree, &self.tree)
                 && label.nav_generation == self.nav_generation
@@ -407,11 +411,23 @@ impl ReviewView {
         };
         let order = &self.nav_order;
         let position = order.iter().position(|&f| f == file).map_or(0, |p| p + 1);
+        let (has_previous, has_next) = if self.block_mode() {
+            (
+                self.neighbour_entry(false).is_some(),
+                self.neighbour_entry(true).is_some(),
+            )
+        } else {
+            (
+                self.visible_neighbour(file, false).is_some(),
+                self.visible_neighbour(file, true).is_some(),
+            )
+        };
         let name_start = shown.path.rfind('/').map_or(0, |slash| slash + 1);
         self.file_label = Some(FileLabel {
             review: review.clone(),
             tree: self.tree.clone(),
             nav_generation: self.nav_generation,
+            section,
             file,
             path: shown.path.clone(),
             name_start,
@@ -421,8 +437,8 @@ impl ReviewView {
             position: format!("{position} / {}", order.len()).into(),
             renamed_from: (shown.status == FileStatus::Renamed && shown.old_path != shown.path)
                 .then(|| shown.old_path.clone()),
-            has_previous: self.visible_neighbour(file, false).is_some(),
-            has_next: self.visible_neighbour(file, true).is_some(),
+            has_previous,
+            has_next,
         });
     }
 
@@ -536,11 +552,9 @@ impl ReviewView {
             });
         let position = self.file_label.as_ref().map(|label| label.position.clone());
         let file_label = self.render_file_label(cx);
-        let since_toggle = self.render_since_toggle(cx);
-        let current_viewed = self
-            .current_file
-            .and_then(|f| self.viewed.get(f).copied())
-            .unwrap_or(false);
+        let since_toggle = self.render_scope_toggles(cx);
+        let state = self.current_state();
+        let current_viewed = state == ViewedState::Viewed;
         let tree_left = settings(cx).tree_side == TreeSide::Left;
         let toggle_tree = Button::new("toggle-tree")
             .ghost()
@@ -686,10 +700,10 @@ impl ReviewView {
                     .button(
                         Button::new("mark-viewed")
                             .disabled(self.current_file.is_none())
-                            .icon(Icon::new(if current_viewed {
-                                Icons::SquareCheck
-                            } else {
-                                Icons::Square
+                            .icon(Icon::new(match state {
+                                ViewedState::Viewed => Icons::SquareCheck,
+                                ViewedState::Partial => Icons::SquareMinus,
+                                ViewedState::Unviewed => Icons::Square,
                             }))
                             .label(s.viewed_short.clone())
                             .tooltip_with_action(
@@ -701,11 +715,7 @@ impl ReviewView {
                                 &ToggleViewed,
                                 Some("Review"),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(file) = this.current_file {
-                                    this.toggle_file_viewed(file, cx);
-                                }
-                            })),
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_current_viewed(cx))),
                     )
                     .menu_accessibility_label(s.viewed_options.clone())
                     .dropdown_menu(move |menu, _, cx| {
@@ -752,7 +762,7 @@ impl ReviewView {
         let placeholder =
             match self.render_image_preview(shown_file(&review, self.current_file), cx) {
                 Some(preview) => Some(preview),
-                None if self.interdiff.as_ref().is_some_and(|d| d.is_empty()) => {
+                None if self.nothing_unviewed() => {
                     Some(empty_state(tr().no_changes_since_viewed.clone(), cx))
                 }
                 None => None,
@@ -781,13 +791,10 @@ impl ReviewView {
         let can_ask = settings(cx).agent.enabled;
         let ask_view = view.clone();
         let viewed_bg = theme.success.opacity(0.08);
-        let current_viewed = self
-            .current_file
-            .and_then(|f| self.viewed.get(f).copied())
-            .unwrap_or(false);
+        let current_viewed = self.current_state() == ViewedState::Viewed;
         let shown = self.current_file.and_then(|f| review.files.get(f));
-        let whole_file = self.interdiff.is_none()
-            && shown.is_some_and(|f| matches!(f.status, FileStatus::Added | FileStatus::Deleted));
+        let whole_file =
+            shown.is_some_and(|f| matches!(f.status, FileStatus::Added | FileStatus::Deleted));
         let comment_lane = shown.filter(|_| can_comment).map(|file| {
             DiffGutterMarker::new(
                 COMMENT_LANE,
@@ -802,11 +809,7 @@ impl ReviewView {
         let divider_center = DIFF_BORDER + body_width * ratio - 0.5;
         let grip = theme.drag_border;
         let dragging = self.split_drag.is_some() && cx.has_active_drag();
-        let blame = if self.interdiff.is_some() {
-            None
-        } else {
-            self.blame_marks()
-        };
+        let blame = self.blame_marks();
         let find_decorations = self.find.as_ref().map(|find| find.decorations());
         let find_bar = self.render_find_bar(cx);
         let area = div()
@@ -1026,6 +1029,7 @@ pub(super) struct HeaderText {
 
 pub(super) struct FileLabel {
     nav_generation: u64,
+    section: Option<SectionKey>,
     review: Rc<LoadedReview>,
     tree: Arc<FileTree>,
     file: usize,
@@ -1292,8 +1296,8 @@ impl Render for ReviewView {
             .on_action(cx.listener(|this, _: &ToggleViewed, window, cx| {
                 if window.has_focused_input(cx) {
                     cx.propagate();
-                } else if let Some(file) = this.current_file {
-                    this.toggle_file_viewed(file, cx);
+                } else {
+                    this.toggle_current_viewed(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusTree, window, cx| {

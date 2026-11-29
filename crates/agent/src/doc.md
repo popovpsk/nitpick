@@ -9,7 +9,8 @@ DeepSeek, Hermes and any other, Pi), the in-process API session and the texts th
 (`prompt`, `brief`). GPUI-free.
 
 Not here: UI, settings and persistence (`nitpick`, `app_db`), filling a `Brief` from review data
-(`nitpick`), the `diff:` link format (`review_core`, which `prompt` calls).
+(`nitpick`), the `diff:` link format and the overview grammar (`review_core`, which `prompt`
+calls).
 
 ## Files
 
@@ -33,9 +34,10 @@ Not here: UI, settings and persistence (`nitpick`, `app_db`), filling a `Brief` 
 - `catalog.rs` — `models(kind, command)`, `api_models(url, key)` and the `Model` they return
   (`id`, `name`, `description`, `is_default`); the per-harness question and its parsers
   (`claude_models`, `acp_models`, `codex_models`, `pi_models`, `opencode_models`).
-- `prompt.rs` — system instructions (`instructions(language, disk_matches_head, user)`,
-  `is_instructions`), `updated_instructions` and `instructions_fingerprint` (what a resumed
-  session is told when its instructions changed), the overview and update tasks, `with_brief`,
+- `prompt.rs` — system instructions (`instructions(language, disk_matches_head, user, modules)`,
+  `overview_format`, `is_instructions`), `updated_instructions` and `instructions_fingerprint`
+  (what a resumed session is told when its instructions changed), the overview and update tasks
+  (`overview_task`, `update_task`, `local_update_task`, their first-line markers), `with_brief`,
   `with_new_comments`, `selection_link`, `selection_question` and `Selection`.
 - `shown.rs` — the inverse of `prompt`: `shown(prompt)` turns a prompt the app sent back into
   what the user saw (`Shown`, `ShownKind`), `after_instructions` cuts an instructions block off
@@ -234,13 +236,31 @@ sessions without the login shell.
   (not the truncated rendering), as compact JSON; the fingerprint is FNV-1a 64 of it, stable
   across runs and Rust versions so the app may persist it. `changed_since` compares by thread id.
 - `instructions` is the fixed text (read-only rules, the untrusted-data rule, the `diff:` link
-  format) with the disk rule and the answer language (a display name, empty means English),
+  format, then the overview format) with the disk rule and the answer language (a display name,
+  empty means English),
   then, when the user wrote any, their own text under "Additional instructions from the user
   (the rules above still apply)": trimmed, cut at `MAX_USER_INSTRUCTIONS` characters, nothing
   when blank, not fenced as untrusted. It cannot lift the read-only setup, which each driver
   enforces with launch flags and the harness's sandbox, never with this text. The head and base
   ids come from the brief, so after a head change the app sends a fresh brief along with
   `update_task`.
+- The overview format (`overview_format(modules)`) sits after the link rule and before the
+  `Answer in <language>. Be concise; use Markdown.` line, whose tail must stay as written:
+  `shown::after_instructions` and the older end of `strip_updated_instructions` look for it, so
+  the format text never contains it. It holds the grammar, the block rules (reading order, the
+  depths, the size target from `review_core::overview`'s limits, splitting a file by ranges,
+  no findings), each enabled module's grammar line, rules and part of the example (in
+  `Module::ALL` order), and the example. Keywords are English; titles and reasons are in the
+  answer language, which the language line already asks for. A disabled module is absent from
+  the text, so a toggle changes the fingerprint and reaches a resumed session as updated
+  instructions. Every profile gets the same text.
+- A request's task (after the brief and any prefix) starts with a fixed line:
+  `[nitpick:overview]`, `[nitpick:overview no-blocks]`
+  (adds "this change fits in one block: do not write @block entries") or `[nitpick:update]`
+  (a full new overview; the moved-head sentence names both ids when they are ids; with a
+  previous overview, its text follows inside an untrusted fence with the ask to keep unchanged
+  blocks, titles and order; `no_blocks` adds the same sentence). What changes from turn to turn
+  is in the request, never in the instructions.
 - `updated_instructions` puts the whole instruction text, marked as replacing the earlier one,
   in front of a message, closed by a fixed `--- end of the updated instructions ---` line (the
   user's own instructions may hold a `---` rule, and `shown` must find the end); the app uses it for a resumed session whose instruction fingerprint
@@ -260,8 +280,10 @@ sessions without the login shell.
   gives the head), the new-comments prefix and the moved-head note; the rest is the overview
   task, an update task, or the user's text, whose trailing selection block (`Selected:` line,
   fence, text, the same fence last; the opening fence is the last line equal to the closing one,
-  since no run in the text is as long) becomes the question and its link. Anything else is shown
-  as sent. Any change to the texts in `prompt` or `brief::render` must keep this inverse: the
+  since no run in the text is as long) becomes the question and its link. An overview or update
+  request is known by its first-line marker, whatever follows it, or by the earlier texts
+  (`LEGACY_OVERVIEW`, the old update and local-update sentences), which a restored session may
+  still hold. Anything else is shown as sent. Any change to the texts in `prompt` or `brief::render` must keep this inverse: the
   round-trip tests in `tests/shown.rs` compose with the real functions.
 
 ## Decisions
@@ -277,5 +299,7 @@ sessions without the login shell.
 - No `futures` crate: the shutdown futures join `JoinHandle`s and a `watch` channel.
 - Drivers sit on `AsyncRead` + `AsyncWrite`, not on `Child`, so recorded sessions replay over
   `duplex` the same on every OS.
-- `agent` depends on `review_core` only for `Side` and the `diff:` encoder, so the link a prompt
-  asks for and the one the app parses cannot drift apart.
+- `agent` depends on `review_core` only for `Side`, the `diff:` encoder and
+  `overview::Module` with the overview limits, so the link a prompt asks for and the one the
+  app parses cannot drift apart, nor the modules and sizes the prompt names and the ones the
+  parser and the layout use.

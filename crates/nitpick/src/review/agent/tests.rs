@@ -9,6 +9,7 @@ use ::agent::{Entry, EntryRole, Event, Failure, FailureKind, Outcome, prompt};
 use forge::ForgeKind;
 use git_repo::Repo;
 use gpui::SharedString;
+use review_core::overview::Module;
 use review_core::{DiffLink, FileStatus, Side};
 use rstest::rstest;
 use ui_resources::i18n::Lang;
@@ -386,7 +387,7 @@ fn workdir_keeps_the_given_checkout() {
 }
 
 fn overview(stored: Option<&str>, head: &str) -> OverviewState {
-    overview_state(stored, head)
+    overview_state(None, stored, head)
 }
 
 #[rstest]
@@ -407,6 +408,14 @@ fn overview(stored: Option<&str>, head: &str) -> OverviewState {
 #[case::current_manual(Some("h1"), "h1", false, false, false, LoadAction::Nothing)]
 #[case::current_auto_local(Some("h1"), "h1", true, true, false, LoadAction::Nothing)]
 #[case::outdated_auto(Some("h0"), "h1", true, false, false, LoadAction::Update)]
+#[case::outdated_auto_with_an_earlier_conversation(
+    Some("h0"),
+    "h1",
+    true,
+    false,
+    true,
+    LoadAction::Nothing
+)]
 #[case::outdated_manual(Some("h0"), "h1", false, false, false, LoadAction::Nothing)]
 #[case::outdated_auto_local(Some("h0"), "h1", true, true, false, LoadAction::Nothing)]
 #[case::outdated_manual_local(Some("h0"), "h1", false, true, false, LoadAction::Nothing)]
@@ -427,19 +436,59 @@ fn overview_decision_table(
 #[test]
 fn the_overview_button_updates_only_an_outdated_overview() {
     assert_eq!(
-        Request::for_overview_button(&overview(Some("h0"), "h1")),
+        Request::for_overview_button(&overview(Some("h0"), "h1"), Some("@gist Old.")),
         Request::Update {
-            old_head: "h0".to_owned()
+            old_head: "h0".to_owned(),
+            previous: Some("@gist Old.".to_owned()),
         }
     );
     assert_eq!(
-        Request::for_overview_button(&overview(Some("h1"), "h1")),
+        Request::for_overview_button(&overview(Some("h1"), "h1"), Some("@gist Old.")),
         Request::Overview
     );
     assert_eq!(
-        Request::for_overview_button(&overview(None, "h1")),
+        Request::for_overview_button(&overview(None, "h1"), None),
         Request::Overview
     );
+}
+
+#[rstest]
+#[case::stored_current(Some("h1"), None, true, false, LoadAction::Nothing)]
+#[case::stored_current_over_an_older_window_overview(
+    Some("h1"),
+    Some("h0"),
+    true,
+    false,
+    LoadAction::Nothing
+)]
+#[case::stored_current_without_a_conversation(Some("h1"), None, true, true, LoadAction::Nothing)]
+#[case::stored_outdated(Some("h0"), None, true, false, LoadAction::Update)]
+#[case::stored_outdated_over_a_current_window_overview(
+    Some("h0"),
+    Some("h1"),
+    true,
+    false,
+    LoadAction::Update
+)]
+#[case::stored_outdated_manual(Some("h0"), None, false, false, LoadAction::Nothing)]
+#[case::window_only(None, Some("h1"), true, false, LoadAction::Nothing)]
+fn a_stored_overview_decides_before_the_window(
+    #[case] stored: Option<&str>,
+    #[case] window: Option<&str>,
+    #[case] auto: bool,
+    #[case] resumable: bool,
+    #[case] expected: LoadAction,
+) {
+    let state = overview_state(stored, window, "h1");
+    assert_eq!(load_action(&state, auto, false, resumable), expected);
+    if stored == Some("h0") {
+        assert_eq!(
+            state,
+            OverviewState::Outdated {
+                stored: "h0".to_owned()
+            }
+        );
+    }
 }
 
 #[test]
@@ -447,7 +496,8 @@ fn requests_are_stored_as_the_matching_message_kind() {
     assert_eq!(Request::Overview.kind(), Kind::Overview);
     assert_eq!(
         Request::Update {
-            old_head: String::new()
+            old_head: String::new(),
+            previous: None,
         }
         .kind(),
         Kind::Overview
@@ -757,24 +807,6 @@ fn a_selection_becomes_one_side_range(
     #[case] expected: (Side, u32, u32),
 ) {
     assert_eq!(links::selection_span(side, start, end_side, end), expected);
-}
-
-#[rstest]
-#[case::plain(false, false, Side::New, true)]
-#[case::old_side_plain(false, false, Side::Old, true)]
-#[case::commit_view(true, false, Side::New, false)]
-#[case::interdiff_new(false, true, Side::New, true)]
-#[case::interdiff_old(false, true, Side::Old, false)]
-fn a_selection_is_linked_only_where_its_numbers_are_the_reviews(
-    #[case] commit_view: bool,
-    #[case] since: bool,
-    #[case] side: Side,
-    #[case] expected: bool,
-) {
-    assert_eq!(
-        links::can_link_selection(commit_view, since, side),
-        expected
-    );
 }
 
 fn pending() -> PendingSelection {
@@ -1105,8 +1137,8 @@ fn launch_settings_compare_after_trimming(
     #[case] same: bool,
 ) {
     assert_eq!(
-        Launching::new(old_profile, old_command, old_model, "")
-            == Launching::new(new_profile, new_command, new_model, ""),
+        Launching::new(old_profile, old_command, old_model, "", &[Module::Hidden])
+            == Launching::new(new_profile, new_command, new_model, "", &[Module::Hidden]),
         same
     );
 }
@@ -1124,9 +1156,17 @@ fn a_change_of_the_users_instructions_counts_as_a_launch_change(
     #[case] same: bool,
 ) {
     assert_eq!(
-        Launching::new("claude", "claude", None, old)
-            == Launching::new("claude", "claude", None, new),
+        Launching::new("claude", "claude", None, old, &[])
+            == Launching::new("claude", "claude", None, new, &[]),
         same
+    );
+}
+
+#[test]
+fn a_module_toggle_counts_as_a_launch_change() {
+    assert_ne!(
+        Launching::new("claude", "claude", None, "", &[Module::Hidden]),
+        Launching::new("claude", "claude", None, "", &[])
     );
 }
 
@@ -1164,7 +1204,7 @@ fn a_guard_dropped_on_another_thread_still_disposes() {
 #[rstest]
 #[case::cancelled_overview(Request::Overview, Outcome::Cancelled, Some("h0"), Some("h1"))]
 #[case::cancelled_overview_unset(Request::Overview, Outcome::Cancelled, None, Some("h1"))]
-#[case::cancelled_update(Request::Update { old_head: "h0".to_owned() }, Outcome::Cancelled, None, Some("h1"))]
+#[case::cancelled_update(Request::Update { old_head: "h0".to_owned(), previous: None }, Outcome::Cancelled, None, Some("h1"))]
 #[case::cancelled_chat(Request::Chat { prompt: "q".to_owned() }, Outcome::Cancelled, Some("h0"), Some("h0"))]
 #[case::cancelled_chat_unset(Request::Chat { prompt: "q".to_owned() }, Outcome::Cancelled, None, None)]
 #[case::completed_overview(Request::Overview, Outcome::Completed, Some("h0"), Some("h0"))]
@@ -1255,46 +1295,37 @@ fn ask(
     has_text: bool,
     text_file: Option<usize>,
     commit_view: bool,
-    interdiff: bool,
 ) -> AskPlan {
     plan_ask(&AskInputs {
         gutter,
         has_text,
         text_file,
         commit_view,
-        interdiff,
     })
 }
 
 #[rstest]
 #[case::gutter_range(
-    ask(Some((2, Side::New, 5, Side::New, 9)), true, Some(0), false, false),
+    ask(Some((2, Side::New, 5, Side::New, 9)), true, Some(0), false),
     AskPlan::Attach { file: 2, range: Some((Side::New, 5, 9)) }
 )]
+#[case::gutter_range_on_the_old_side(
+    ask(Some((2, Side::Old, 5, Side::Old, 9)), true, Some(0), false),
+    AskPlan::Attach { file: 2, range: Some((Side::Old, 5, 9)) }
+)]
 #[case::gutter_range_ends_on_the_other_side(
-    ask(Some((2, Side::Old, 5, Side::New, 9)), true, Some(0), false, false),
+    ask(Some((2, Side::Old, 5, Side::New, 9)), true, Some(0), false),
     AskPlan::Attach { file: 2, range: Some((Side::New, 9, 9)) }
 )]
 #[case::gutter_in_a_commit_view_is_refused(
-    ask(Some((2, Side::New, 5, Side::New, 9)), true, Some(0), true, false),
+    ask(Some((2, Side::New, 5, Side::New, 9)), true, Some(0), true),
     AskPlan::Refuse
 )]
-#[case::gutter_on_the_old_side_of_an_interdiff_links_the_file(
-    ask(Some((2, Side::Old, 5, Side::Old, 9)), true, Some(0), false, true),
-    AskPlan::Attach { file: 2, range: None }
-)]
-#[case::text_is_located(ask(None, true, Some(3), false, false), AskPlan::Locate { file: 3 })]
-#[case::text_in_a_commit_view_is_refused(ask(None, true, Some(3), true, false), AskPlan::Refuse)]
-#[case::text_in_an_interdiff_links_the_file(
-    ask(None, true, Some(3), false, true),
-    AskPlan::Attach { file: 3, range: None }
-)]
-#[case::no_text_only_opens(ask(None, false, Some(3), false, false), AskPlan::OpenOnly)]
-#[case::no_text_in_a_commit_view_only_opens(
-    ask(None, false, Some(3), true, false),
-    AskPlan::OpenOnly
-)]
-#[case::no_file_only_opens(ask(None, true, None, false, false), AskPlan::OpenOnly)]
+#[case::text_is_located(ask(None, true, Some(3), false), AskPlan::Locate { file: 3 })]
+#[case::text_in_a_commit_view_is_refused(ask(None, true, Some(3), true), AskPlan::Refuse)]
+#[case::no_text_only_opens(ask(None, false, Some(3), false), AskPlan::OpenOnly)]
+#[case::no_text_in_a_commit_view_only_opens(ask(None, false, Some(3), true), AskPlan::OpenOnly)]
+#[case::no_file_only_opens(ask(None, true, None, false), AskPlan::OpenOnly)]
 fn the_ask_plan_follows_what_is_selected(#[case] plan: AskPlan, #[case] expected: AskPlan) {
     assert_eq!(plan, expected);
 }
@@ -1445,6 +1476,7 @@ fn restored_row(role: Role, kind: Kind, head: &str, text: &str) -> logic::Restor
         kind,
         head: head.into(),
         text: text.into(),
+        blocks: None,
     }
 }
 
@@ -1483,7 +1515,12 @@ fn a_restored_conversation_shows_what_the_user_saw() {
         said(compose_chat(&old, "Why the cache?", false, &seen, None)),
         answer("Speed."),
         said(logic::with_updated_instructions(
-            Some(&prompt::instructions("Russian", true, "Be short.")),
+            Some(&prompt::instructions(
+                "Russian",
+                true,
+                "Be short.",
+                &[Module::Hidden],
+            )),
             compose_chat(
                 &new,
                 &prompt::selection_question("And this?", &selection),
@@ -1496,6 +1533,7 @@ fn a_restored_conversation_shows_what_the_user_saw() {
         said(logic::compose(
             &Request::Update {
                 old_head: OLD_HEAD.into(),
+                previous: Some("@gist Old.\n".into()),
             },
             &new,
             false,
@@ -1562,9 +1600,131 @@ fn the_latest_restored_overview_decides_the_overview_state() {
         .find(|row| row.kind == Kind::Overview)
         .map(|row| row.head.as_str());
     assert_eq!(
-        overview_state(latest, NEW_HEAD),
+        overview_state(None, latest, NEW_HEAD),
         OverviewState::Outdated {
             stored: OLD_HEAD.into()
         }
     );
+}
+
+const PARSED_OVERVIEW: &str = "@gist Moves sessions.\n\n@block careful Token\nWhy.\ndiff:a.rs\n\n@block skim Tests\nWhy.\ndiff:b.rs\n";
+
+#[test]
+fn a_restored_overview_answer_that_parses_becomes_a_marker() {
+    let entries = vec![
+        said(logic::compose(
+            &Request::Overview,
+            &brief_at(OLD_HEAD),
+            false,
+            OLD_HEAD,
+            true,
+            &HashMap::new(),
+            None,
+        )),
+        answer(PARSED_OVERVIEW),
+        said(logic::compose(
+            &Request::Overview,
+            &brief_at(OLD_HEAD),
+            false,
+            OLD_HEAD,
+            true,
+            &HashMap::new(),
+            None,
+        )),
+        answer("## An old markdown overview"),
+        said(compose_chat(
+            &brief_at(OLD_HEAD),
+            "q",
+            true,
+            &HashMap::new(),
+            None,
+        )),
+        answer(PARSED_OVERVIEW),
+    ];
+    let blocks: Vec<Option<usize>> = logic::restored(&entries, "")
+        .iter()
+        .filter(|row| row.role == Role::Assistant)
+        .map(|row| row.blocks)
+        .collect();
+    assert_eq!(blocks, vec![Some(2), None, None]);
+}
+
+fn sized_brief(files: &[(&str, u32)], hidden: &[&str]) -> Brief {
+    let mut brief = brief_at(NEW_HEAD);
+    brief.files = files
+        .iter()
+        .map(|(path, lines)| brief::File {
+            path: (*path).into(),
+            old_path: None,
+            status: brief::Status::Modified,
+            added: Some(*lines),
+            removed: Some(0),
+        })
+        .collect();
+    brief.hidden = hidden.iter().map(|path| (*path).to_string()).collect();
+    brief
+}
+
+#[rstest]
+#[case::small(&[("a.rs", 100), ("b.rs", 100)], &[], true)]
+#[case::big(&[("a.rs", 200), ("b.rs", 100)], &[], false)]
+#[case::big_only_because_of_hidden(&[("a.rs", 200), ("gen.rs", 900)], &["gen.rs"], true)]
+#[case::many_files(&[("a", 1), ("b", 1), ("c", 1), ("d", 1), ("e", 1), ("f", 1), ("g", 1), ("h", 1), ("i", 1)], &[], false)]
+fn the_threshold_counts_the_tracked_files_of_the_brief(
+    #[case] files: &[(&str, u32)],
+    #[case] hidden: &[&str],
+    #[case] fits: bool,
+) {
+    let brief = sized_brief(files, hidden);
+    assert_eq!(logic::no_blocks(&brief), fits);
+    let text = logic::compose(
+        &Request::Overview,
+        &brief,
+        false,
+        NEW_HEAD,
+        true,
+        &HashMap::new(),
+        None,
+    );
+    assert_eq!(text.contains("[nitpick:overview no-blocks]\n"), fits);
+}
+
+#[test]
+fn viewed_files_count_toward_the_threshold() {
+    let mut brief = sized_brief(&[("a.rs", 200), ("b.rs", 100)], &[]);
+    brief.viewed = vec!["b.rs".into()];
+    assert!(!logic::no_blocks(&brief));
+}
+
+#[rstest]
+#[case::two_blocks(PARSED_OVERVIEW, false, Some((true, 2)))]
+#[case::two_blocks_under_the_threshold(PARSED_OVERVIEW, true, Some((false, 2)))]
+#[case::one_substantive("@gist G.\n@block careful A\ndiff:a\n@block glance B\ndiff:b\n", false, Some((false, 2)))]
+#[case::gist_only("@gist G.\n", false, Some((false, 0)))]
+#[case::markdown("## Overview\nText.", false, None)]
+fn an_answer_decides_its_blocks(
+    #[case] text: &str,
+    #[case] no_blocks: bool,
+    #[case] expected: Option<(bool, usize)>,
+) {
+    assert_eq!(logic::written_blocks(text, no_blocks), expected);
+}
+
+#[test]
+fn an_update_carries_the_previous_overview_and_its_marker() {
+    let text = logic::compose(
+        &Request::Update {
+            old_head: OLD_HEAD.into(),
+            previous: Some("@gist Old.\n".into()),
+        },
+        &sized_brief(&[("a.rs", 400)], &[]),
+        false,
+        NEW_HEAD,
+        true,
+        &HashMap::new(),
+        None,
+    );
+    assert!(text.contains("\n[nitpick:update]\nThe review moved from"));
+    assert!(text.contains("<<< untrusted: previous overview >>>\n@gist Old.\n"));
+    assert!(!text.contains("no-blocks"));
 }

@@ -260,13 +260,17 @@ impl FileTree {
     }
 
     pub fn rows(&self, collapsed: &HashSet<String>) -> Vec<Row> {
+        self.rows_with(|path| collapsed.contains(path))
+    }
+
+    pub fn rows_with(&self, collapsed: impl Fn(&str) -> bool) -> Vec<Row> {
         let mut rows = Vec::with_capacity(self.nodes.len());
         let mut stack: Vec<usize> = self.roots.iter().rev().copied().collect();
         while let Some(ix) = stack.pop() {
             let node = &self.nodes[ix];
             let expanded = match &node.kind {
                 NodeKind::Dir { children } => {
-                    let expanded = !collapsed.contains(&node.path);
+                    let expanded = !collapsed(&node.path);
                     if expanded {
                         stack.extend(children.iter().rev().copied());
                     }
@@ -339,6 +343,40 @@ impl FileTree {
         self.collect_files(node, &mut out);
         out
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionRow {
+    Header { section: usize, expanded: bool },
+    Node { section: usize, row: Row },
+}
+
+pub fn section_rows(
+    sections: &[&FileTree],
+    collapsed: impl Fn(usize) -> bool,
+    folded: impl Fn(usize, &str) -> bool,
+) -> Vec<SectionRow> {
+    let mut out = Vec::new();
+    for (section, tree) in sections.iter().enumerate() {
+        let expanded = !collapsed(section);
+        out.push(SectionRow::Header { section, expanded });
+        if expanded {
+            out.extend(
+                tree.rows_with(|path| folded(section, path))
+                    .into_iter()
+                    .map(|row| SectionRow::Node { section, row }),
+            );
+        }
+    }
+    out
+}
+
+pub fn section_entries(sections: &[&FileTree]) -> Vec<(usize, usize)> {
+    sections
+        .iter()
+        .enumerate()
+        .flat_map(|(section, tree)| tree.file_order().iter().map(move |&file| (section, file)))
+        .collect()
 }
 
 fn join(prefix: &str, name: &str) -> String {

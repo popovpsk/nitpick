@@ -106,6 +106,7 @@ pub struct ReviewFile {
     pub line_map: LineMap,
     pub display_map: Option<LineMap>,
     pub changes: Vec<Change>,
+    pub run_keys: Vec<String>,
 }
 
 impl ReviewFile {
@@ -113,6 +114,8 @@ impl ReviewFile {
         self.display_map.as_ref().unwrap_or(&self.line_map)
     }
 }
+
+type PartCache = ((usize, Vec<usize>), DiffFile);
 
 pub struct LoadedReview {
     pub base_sha: String,
@@ -129,6 +132,7 @@ pub struct LoadedReview {
     pub merge_base_sha: String,
     pub patch: String,
     parsed: RefCell<Option<(usize, DiffFile)>>,
+    parsed_runs: RefCell<Option<PartCache>>,
 }
 
 impl LoadedReview {
@@ -148,6 +152,23 @@ impl LoadedReview {
             .inspect_err(|err| log::warn!("{}: {err:#}", file.path))
             .ok()?;
         *self.parsed.borrow_mut() = Some((ix, diff.clone()));
+        Some(diff)
+    }
+
+    pub fn diff_file_runs(&self, ix: usize, runs: &[usize], context: u32) -> Option<DiffFile> {
+        if let Some(((cached, kept), diff)) = self.parsed_runs.borrow().as_ref()
+            && *cached == ix
+            && kept == runs
+        {
+            return Some(diff.clone());
+        }
+        let file = self.files.get(ix)?;
+        let section = self.patch.get(file.patch.clone())?;
+        let cut = review_core::sub_patch(section, runs, context);
+        let diff = parse_file(&cut)
+            .inspect_err(|err| log::warn!("{} (part): {err:#}", file.path))
+            .ok()?;
+        *self.parsed_runs.borrow_mut() = Some(((ix, runs.to_vec()), diff.clone()));
         Some(diff)
     }
 
@@ -295,6 +316,7 @@ fn build_range(
                 .and_then(VecDeque::pop_front)
                 .unwrap_or_default();
             file.changes = display_map.changes().to_vec();
+            file.run_keys = display_map.run_keys();
             file.display_map = Some(display_map);
         }
         aligned
@@ -302,6 +324,7 @@ fn build_range(
         let (maps, aligned) = aligned_maps(&patch, files.len());
         for (file, line_map) in files.iter_mut().zip(maps) {
             file.changes = line_map.changes().to_vec();
+            file.run_keys = line_map.run_keys();
             file.line_map = line_map;
         }
         aligned
@@ -322,62 +345,7 @@ fn build_range(
         merge_base_sha: range.merge_base_sha,
         patch,
         parsed: RefCell::new(None),
-    })
-}
-
-pub struct Interdiff {
-    pub file: usize,
-    pub key: String,
-    pub previous: String,
-    pub diff: Option<DiffFile>,
-    pub map: LineMap,
-    pub changes: Vec<Change>,
-}
-
-impl Interdiff {
-    pub fn is_empty(&self) -> bool {
-        self.diff.is_none()
-    }
-}
-
-pub fn interdiff(
-    repo: &Repo,
-    file: usize,
-    key: String,
-    path: &str,
-    previous: &str,
-    current: &str,
-    ignore_whitespace: bool,
-) -> anyhow::Result<Interdiff> {
-    let options = DiffOptions {
-        context_lines: FULL_CONTEXT,
-        find_renames: false,
-        ignore_whitespace,
-    };
-    let patch = repo
-        .diff_blobs(previous, current, path, &options)
-        .context("comparing with the version viewed before")?;
-    let diff = if patch.contains("\n@@ ") {
-        Some(
-            parse(&patch)?
-                .into_iter()
-                .next()
-                .ok_or_else(|| anyhow!("comparing with the version viewed before: no file"))?,
-        )
-    } else {
-        None
-    };
-    let map = review_core::line_maps(&patch)
-        .into_iter()
-        .next()
-        .unwrap_or_default();
-    Ok(Interdiff {
-        file,
-        key,
-        previous: previous.to_string(),
-        changes: map.changes().to_vec(),
-        diff,
-        map,
+        parsed_runs: RefCell::new(None),
     })
 }
 
@@ -491,6 +459,7 @@ fn review_file(
         line_map: LineMap::default(),
         display_map: None,
         changes: Vec::new(),
+        run_keys: Vec::new(),
     }
 }
 

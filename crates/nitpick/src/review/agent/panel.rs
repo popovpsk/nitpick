@@ -228,6 +228,26 @@ impl AgentPanel {
             .into_any_element()
     }
 
+    fn render_card_hint(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let failure = self.failure();
+        let resume = self.resumable.then(|| tr().assistant_resume_hint.clone());
+        if failure.is_none() && resume.is_none() {
+            return None;
+        }
+        Some(
+            v_flex()
+                .flex_none()
+                .gap_1()
+                .px_3()
+                .py_2()
+                .text_xs()
+                .children(resume.map(|hint| div().text_color(theme.muted_foreground).child(hint)))
+                .children(failure.map(|message| div().text_color(theme.danger).child(message)))
+                .into_any_element(),
+        )
+    }
+
     fn failure(&self) -> Option<gpui::SharedString> {
         match &self.phase {
             Phase::Failed(message) => Some(message.clone()),
@@ -386,13 +406,19 @@ impl Render for AgentPanel {
         let background = theme.sidebar;
         let title = self.render_title(cx);
         let banner = self.render_banner(cx);
-        let body = if !self.messages.is_empty() || self.is_busy() {
-            self.render_conversation(cx)
+        let conversation = !self.messages.is_empty() || self.is_busy();
+        let fill = !conversation && self.lookup != Lookup::Missing && self.card.is_some();
+        let card = self.render_card(fill, cx);
+        let body = if conversation {
+            Some(self.render_conversation(cx))
         } else if self.lookup == Lookup::Missing {
-            self.render_missing(cx)
+            Some(self.render_missing(cx))
+        } else if fill {
+            None
         } else {
-            self.render_empty(cx)
+            Some(self.render_empty(cx))
         };
+        let hint = fill.then(|| self.render_card_hint(cx)).flatten();
         let footer = (self.lookup != Lookup::Missing || !self.messages.is_empty())
             .then(|| self.render_footer(cx));
         v_flex()
@@ -402,7 +428,9 @@ impl Render for AgentPanel {
             .bg(background)
             .child(title)
             .children(banner)
-            .child(div().flex_1().min_h_0().child(body))
+            .children(card)
+            .children(hint)
+            .children(body.map(|body| div().flex_1().min_h_0().child(body)))
             .children(footer)
     }
 }

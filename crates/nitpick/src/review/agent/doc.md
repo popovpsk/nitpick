@@ -1,23 +1,26 @@
 # review/agent
 
 The review assistant: `AgentPanel`, a separate entity that `ReviewView` holds. It is the
-slide-out side panel (frame, resize edge, conversation, input), the conversation of one window
-(held in memory, never written to `nitpick.db`; an earlier one is read back from the harness),
-and the orchestration of the harness session behind it (lazy start, overview, chat, resume,
-restore, recovery). The header button and the `ToggleAgent` action live in
+slide-out side panel (frame, resize edge, the pinned overview card, conversation, input), the
+conversation of one window (held in memory, never written to `nitpick.db`; an earlier one is
+read back from the harness), and the orchestration of the harness session behind it (lazy
+start, overview, chat, resume, restore, recovery). The header button and the `ToggleAgent` action live in
 `review/` and only read and drive this entity.
 
 Not here: running the harness (`agent` crate), the profile table and settings
 (`agent_profiles`, `settings_store`), the stored session pointer (`app_db`), the settings screen
 (`settings_view`), the link grammar (`review_core::diff_link`) and the selection question text
-(`agent::prompt`). Following a link moves the diff, so that part is `ReviewView::open_diff_link`
-(`review/`); this module decides what a link means and keeps the pending selection.
+(`agent::prompt`), the overview grammar and layout (`review_core::overview`), storing the
+overview and laying it out over the review (`review/overview.rs`). Following a link moves the
+diff, so that part is `ReviewView::open_diff_link` (`review/`); this module decides what a link
+means and keeps the pending selection.
 
 ## Files
 
 - `mod.rs` — `AgentPanel` (open / closing / width state, `Phase`, the unread flag, the CLI
-  lookup, the conversation, the session binding), `Turn`, `Live`, `Bound`, `Activity`,
-  `AgentEvent`, `apply_settings`, `locate` / `locate_in`, `unread_after`.
+  lookup, the conversation, the session binding, the overview draft and the card's state),
+  `Turn`, `Live`, `Bound`, `Activity`, `AgentEvent` (`OpenSettings`, `OverviewWritten`,
+  `OpenBlock`), `apply_settings`, `locate` / `locate_in`, `unread_after`.
 - `run.rs` — the orchestration: `set_review`, reading the stored session pointer, `evaluate`
   (overview decision), `dispatch` / `launch` / `dispatched` / `send_now`, the restore
   (`maybe_restore`, `on_history`, `finish_restore`), the event pump and `apply_event`, session
@@ -25,32 +28,39 @@ Not here: running the harness (`agent` crate), the profile table and settings
   `retire`.
 - `claims.rs` — the process-wide set of session ids held by a window (`Claim`, `is_held`,
   `next_owner`).
-- `logic.rs` — the pure decisions: `OverviewState`, `load_action`, `Request`, `compose` /
-  `compose_chat`, `goes_out_at_once`, `adopt`, `Resume`, `instructions_due`,
+- `logic.rs` — the pure decisions: `OverviewState`, `overview_state`, `load_action`, `Request`,
+  `compose` / `compose_chat`, `no_blocks` (the threshold before a request), `written_blocks`
+  (an answer's block decision after it), `goes_out_at_once`, `adopt`, `Resume`, `instructions_due`,
   `with_updated_instructions`, `Launching`, `classify` / `problem_text` / `exit_text`,
   `limit_text`, `coalesce`, `restored` / `Restored` (harness history to rows).
 - `context.rs` — `ReviewContext` (key, head, the `Brief`, the work-directory plan), `from_view`
   (reads `ReviewView`), the GPUI-free pieces it is built from (`request_kind`, `file_inputs`,
   `commit_inputs`, `discussion_input`, `assemble`), `review_key`, `local_head`,
   `resolve_workdir`, `language_name`.
-- `messages.rs` — `Role`, `Kind`, `Message`, `agent_markdown` (the link
-  hook and click handler), row rendering (`render_row`, the progress row).
+- `messages.rs` — `Role`, `Kind`, `Message` (with an optional one-line `marker` drawn instead
+  of its markdown), `agent_markdown` (the link hook and click handler), row rendering
+  (`render_row`, the progress row).
+- `card.rs` — the pinned overview card: `CardView` and its rows built from the review's
+  `OverviewCard` (`from_card`, with sizes and progress) or from the streamed parse
+  (`from_draft`), `rebuild_card`, `render_card` (gist, block rows, the reason under a chevron,
+  hidden-file candidates, the ⋯ menu with "Rebuild the overview").
 - `links.rs` — everything about `diff:` links without a GPU: `classify`, `resolve_file`,
   `plan_link` (what a click does), the selection question (`selection_span`,
   `can_link_selection`, `patch_sides` / `locate_selection` for a mouse text selection,
   `PendingSelection`, `compose_question`, `input_with_marker`); on `AgentPanel`: `ask`.
 - `panel.rs` — `frame` (the animated, resizable frame `ReviewView` places in the body) and
-  `Render for AgentPanel` (title with "New conversation", outdated-overview banner, conversation
-  or empty state, footer with the input).
+  `Render for AgentPanel` (title with "New conversation", outdated-overview banner, the card,
+  conversation or empty state, footer with the input).
 - `live/` — local-only checks against the installed agent CLIs and a real merge request
   (`#[ignore]`, run with `cargo live`); see `live/doc.md`.
 - `tests.rs` — everything without a GPU: the program lookup against a throwaway `PATH`, phases,
   review keys, head fingerprint, brief assembly, work-directory choice on throwaway
-  repositories, the overview decision table, failure texts, the changed-comments prefix,
+  repositories, the overview decision table (stored before window), the no-blocks threshold
+  and an answer's block decision, failure texts, the changed-comments prefix,
   session claims and adoption, the chat-after-overview route, instruction delivery on resume,
   launch comparison, event coalescing, link resolution against a line map, the
   selection question and locating a text selection in a patch, a restored conversation built
-  from composed prompts.
+  from composed prompts, restored overview answers as markers.
 
 ## Invariants and spec
 
@@ -118,8 +128,11 @@ Not here: running the harness (`agent` crate), the profile table and settings
   history costs nothing until the panel is opened, and a closed panel creates none). Streaming
   appends with `push_str` and the view fades the new words in. Assistant, user and notice rows are
   different: notices are plain muted text, user messages sit in a tinted box under a "You" label.
-- The window's messages are held in memory: messages, overview and notices are never written
-  to `nitpick.db` or read from it, and are dropped when the window closes or the review changes.
+- The window's messages are held in memory: messages and notices are never written to
+  `nitpick.db` or read from it, and are dropped when the window closes or the review changes.
+  The review's last overview is stored, but by `ReviewView` (`review/overview.rs`); the panel
+  only reports it (`AgentEvent::OverviewWritten`) and draws what `ReviewContext` brings
+  (`stored`: head and text; `card`: the laid-out summary).
   Text that is only whitespace is dropped and its row removed when its turn ends (completed,
   interrupted, failed or the process died). A stopped turn keeps its partial text and gets a
   notice. What survives is the harness's own session, which a stored pointer can continue and
@@ -148,7 +161,10 @@ Not here: running the harness (`agent` crate), the profile table and settings
   `agent::shown::shown` (the inverse of what `compose` and `with_updated_instructions` send), a
   chat becomes the user's message as shown when it was sent (a selection becomes the question
   and its link), an overview or update request shows nothing and makes the next answer
-  `Kind::Overview`. A row's `head` is the head named by the latest brief so far (a non-local
+  `Kind::Overview`; such an answer that parses as an overview becomes a marker row ("Overview:
+  N blocks", `Restored::blocks`), any other stays Markdown, which is what overviews written
+  before the format look like. The card never comes from history, only from the stored
+  overview. A row's `head` is the head named by the latest brief so far (a non-local
   review's `Head commit`), else the bound session's `brief_head`, else the review's head, so the
   overview state and its banner work on restored rows. Rows are inserted in one splice.
 - After a restore `evaluate` runs: an overview written for an older head shows the banner and,
@@ -227,10 +243,17 @@ Not here: running the harness (`agent` crate), the profile table and settings
   full text goes in front of the first message as an "instructions were updated" block
   (`prompt::updated_instructions`) and the fingerprint is stored once that turn is answered; a
   failed or cancelled turn leaves it due for the next message.
-- Overview decision (`logic::load_action`): no overview in the window and auto on → overview
-  (not when the window is resumable); written for the current head → show only; for another head → show it under a banner with an "Update
-  the overview" button, and with auto on and a non-local review run the update (its task carries
-  the old and the new head). Local changes are reloaded on every window activation, so their
+- Overview decision (`logic::load_action` over `overview_state(stored, window, head)`): the
+  stored overview decides first (a just-written one, `written`, its head and text, stands for it
+  until the context brings it, so an update evaluated right after the turn carries that text as
+  the previous one), the window's latest overview message only when nothing is stored. No overview and
+  auto on → overview (not when the window is resumable); one for the current head → nothing,
+  even in a window that is not resumable, so reopening the app never spends an overview; for
+  another head → the banner with "Update the overview", and with auto on and a non-local review
+  the update, once per head, not while the window is resumable (the restore goes first, and its
+  end evaluates again, so the earlier conversation is shown before the update) (its task carries the old and the new head and the previous text:
+  the stored one, else the window's latest parsed overview). A changed stored overview
+  re-evaluates like a changed head. Local changes are reloaded on every window activation, so their
   overview is only ever updated by the button. An action runs at most once per head
   (`auto_attempted`), and a head change during a turn is evaluated when the turn ends (`stale`).
 - Events come through `flume::Receiver::recv_async` in a task owned by `Live`. After a text or
@@ -289,6 +312,48 @@ Not here: running the harness (`agent` crate), the profile table and settings
 - `agent::process::prewarm()`, the pruning of stale stored session ids (`prune_agent`, once at
   startup like the avatar cache's) and the scratch sweep run from `init`, called from `main`.
 
+### Overview turns and the card
+
+- An overview or update request carries the threshold: `logic::no_blocks` counts the `+`/`-`
+  of the brief's files that are not hidden (viewed ones included: it is the size of the change,
+  not of what is left), and under `review_core::overview::fits_one_block` the request is sent
+  with `no-blocks`. The turn remembers it (`Turn::no_blocks`).
+- While an overview turn streams, its assistant message is a marker row ("Writing the
+  overview…") and every text batch re-parses the message (`complete` false) into `draft`,
+  which the card shows without sizes. When the turn ends the text is parsed whole (`complete`
+  true, also into `draft`, so a last line without a newline reaches the card): a parse
+  turns the row into "Overview: N blocks", otherwise the row becomes the Markdown it was. Only a
+  `Completed` turn that parsed emits `OverviewWritten { head, text, blocks }` (`blocks`: not
+  `no_blocks` and two careful or skim blocks, `logic::written_blocks`); an interrupted, failed
+  or dropped turn keeps its parse as the draft, which the card shows when nothing is stored.
+  Several overviews in one conversation and a restored history therefore never duplicate the
+  card.
+- The card (`card.rs`) sits above the conversation, outside the `MessageScroller`, at most half
+  the panel high with its own scroll; with no messages it fills the panel instead of the
+  empty-state invitation (the resume hint and a failure go under it). It shows the running
+  turn's draft, else the stored summary, else a leftover draft; a draft stays until the stored
+  overview it became is laid out, so the card does not blink empty in between. `CardView` is
+  built when the context, the draft or the settings change, never in `render`; the opened
+  reasons and full texts are keyed by row and forgotten when the stored overview changes or an
+  overview turn starts. The gist (200
+  characters, a click shows the rest), a chevron that folds the card to the gist, block rows
+  (the number in a small badge, the title wrapped to at most two lines with the depth, title and
+  reason in the row's tooltip, under it the file count and the block's `+`/`−`,
+  warning-colored over the limit with a tooltip saying so, viewed progress or a check; no depth
+  marks, a glance block's title is muted), the reason
+  under each row's chevron (300 characters, a click shows the rest), "Everything else" with its
+  file count, and the hidden-file candidates folded under their count: path, evidence,
+  pattern, and "Hide N files in this repository"
+  (`add_hide_pattern(HideScope::Repository)`), "Hidden" once the path is hidden, or a muted row
+  when `check_hidden` refuses it. Nothing from the model is applied without that click. A stored
+  overview without blocks shows the gist and the modules only. A click on a block row of the
+  stored summary emits `AgentEvent::OpenBlock`; the ⋯ menu's "Rebuild the overview" sends a
+  fresh `Request::Overview` whenever a request can be sent, and is the way to get a module
+  turned on after the overview was written. "New conversation" and another profile leave the
+  stored overview and its card alone.
+- The enabled modules (`agent.disabled_overview_modules`) are part of `Launching`: a toggle
+  ends the process like a changed model, and the next session's instructions differ.
+
 ### Links
 
 - `agent_markdown` is the one place where assistant and user markdown gets its link handling.
@@ -308,7 +373,7 @@ Not here: running the harness (`agent` crate), the profile table and settings
   current name winning over another file's old name) or not in the review; the scroll target is
   the first line of the range that the file's shown line map has, on the side the link names
   (`L` links scroll the old side); no such line keeps the view on the file. `ReviewView` applies
-  it: see `review/doc.md` for the single-commit view, the interdiff and pending content.
+  it: see `review/doc.md` for the single-commit view and a partial view.
 
 ### Question about a selection
 
@@ -333,7 +398,7 @@ Not here: running the harness (`agent` crate), the profile table and settings
   section and its result is applied only if no newer ask was made (`ask_generation`). The file
   is the hovered line's, else the shown one. `plan_ask` is the whole decision: no selected text
   only opens the panel; a single-commit view refuses with a notification (its line numbers are
-  another version's); an interdiff, a gutter range that cannot be linked, or a text that is not
+  another version's); a text that is not
   found in the patch still asks, with a link to the file alone (`diff:path`, which a click
   follows by opening the file) and the selected text in the question exactly as for a located
   one. Every branch logs its reason at debug level ("ask the assistant: ..."). Several matches
@@ -357,8 +422,8 @@ Not here: running the harness (`agent` crate), the profile table and settings
 - A selection that spans both sides of a unified view cannot be one `diff:` range, so the link
   covers the line the selection ended on, like adding a comment does; the agent still gets the
   whole selected text. The selection is not linked in the single-commit view, whose line numbers
-  are another version's, or on the old side of an interdiff, whose old version is not the
-  review's; the panel just opens then.
+  are another version's; the panel just opens then. A partial view (a block's part, "Since last
+  view") keeps the review's line numbers, so its selections link as usual.
 - A disabled assistant (`agent.enabled` off) makes `AskAgent` do nothing.
 
 ### The user's instructions
@@ -405,12 +470,16 @@ Not here: running the harness (`agent` crate), the profile table and settings
 - A stopped turn keeps its partial text and a notice says so, rather than marking the text
   itself, so the answer is only what the agent wrote.
 - The request for an overview or an update has no user message in the conversation (its text is
-  the whole brief); the assistant's answer is the first thing the user sees.
+  the whole brief); the answer is a marker row, the overview itself is the card.
+- One card per panel, pinned above the conversation, shows the review's stored overview; the
+  conversation keeps one marker row per overview turn. There is no step-by-step walk through
+  the overview.
 - Profile notices are messages of the window and failures are shown as a banner; a failure is
   not kept, since it describes the moment and the next action replaces it.
 - A conversation belongs to its window and to the harness, not to nitpick's database: each
   window has an independent thread and threads never intersect. Nitpick stores only the id
-  (and two flags) to continue a harness session from. The earlier conversation a window shows
+  (and two flags) to continue a harness session from, and the review's last overview as an
+  artifact of the review. The earlier conversation a window shows
   after a restart is read back from the harness's own session (`Launch.history`); nitpick keeps
   no copy of it.
 - The restore starts the harness when the panel opens, not when the review opens: no process

@@ -1,3 +1,4 @@
+mod card;
 mod claims;
 mod context;
 mod links;
@@ -6,7 +7,7 @@ mod messages;
 mod panel;
 mod run;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,12 +20,14 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, TextareaState};
 use gpui_component::message_scroller::MessageScrollerState;
+use review_core::overview::{Module, Overview};
 
 use crate::agent_profiles::Profile;
 use crate::localization::tr;
+use crate::review::overview::StoredContext;
 use crate::settings_store::{SettingsStore, clamp_agent_panel_width, settings, update_settings};
 
-pub(super) use context::{ReviewContext, from_view};
+pub(super) use context::{ReviewContext, from_view, review_head, review_key};
 pub(super) use links::{
     AskInputs, AskPlan, LinkPlan, PendingSelection, locate_selection, patch_sides, plan_ask,
     plan_link,
@@ -64,6 +67,12 @@ pub(super) enum Lookup {
 
 pub(super) enum AgentEvent {
     OpenSettings,
+    OverviewWritten {
+        head: String,
+        text: String,
+        blocks: bool,
+    },
+    OpenBlock(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +85,7 @@ enum Activity {
 
 struct Turn {
     request: Request,
+    no_blocks: bool,
     retried: bool,
     carried_brief: bool,
     carried_instructions: bool,
@@ -129,6 +139,7 @@ pub(super) struct AgentPanel {
     model: Option<String>,
     api_key: String,
     instructions: String,
+    modules: Vec<Module>,
     lookup: Lookup,
     missing_hint: SharedString,
     lookup_generation: u64,
@@ -144,6 +155,14 @@ pub(super) struct AgentPanel {
     rows: usize,
     input: Entity<TextareaState>,
     pending: Option<PendingSelection>,
+    draft: Option<Rc<Overview>>,
+    written: Option<Rc<StoredContext>>,
+    card: Option<Rc<card::CardView>>,
+    card_collapsed: bool,
+    card_why: HashSet<usize>,
+    card_full: HashSet<usize>,
+    card_gist: bool,
+    card_hidden: bool,
     live: Option<Live>,
     generation: u64,
     operation: u64,
@@ -174,6 +193,7 @@ impl AgentPanel {
         let model = agent.model(&profile);
         let api_key = agent.api_key.trim().to_string();
         let instructions = agent.instructions.trim().to_string();
+        let modules = Module::enabled(&agent.disabled_overview_modules);
         let width = clamp_agent_panel_width(agent.panel_width).round();
         let placeholder = tr().assistant_input_placeholder.clone();
         let input = cx.new(|cx| {
@@ -202,6 +222,7 @@ impl AgentPanel {
             model,
             api_key,
             instructions,
+            modules,
             lookup: Lookup::Checking,
             lookup_generation: 0,
             context: None,
@@ -216,6 +237,14 @@ impl AgentPanel {
             rows: 0,
             input,
             pending: None,
+            draft: None,
+            written: None,
+            card: None,
+            card_collapsed: false,
+            card_why: HashSet::new(),
+            card_full: HashSet::new(),
+            card_gist: false,
+            card_hidden: false,
             live: None,
             generation: 0,
             operation: 0,
@@ -353,6 +382,7 @@ impl AgentPanel {
             &self.command,
             self.model.as_deref(),
             &self.instructions,
+            &self.modules,
         )
     }
 
@@ -364,6 +394,7 @@ impl AgentPanel {
         let model = agent.model(&profile);
         let api_key = agent.api_key.trim().to_string();
         let instructions = agent.instructions.trim().to_string();
+        let modules = Module::enabled(&agent.disabled_overview_modules);
         let enabled = agent.enabled;
         let key_changed = profile.kind == HarnessKind::Api && api_key != self.api_key;
         self.profile_name = profile.name.clone().into();
@@ -372,7 +403,9 @@ impl AgentPanel {
         self.model = model;
         self.api_key = api_key;
         self.instructions = instructions;
+        self.modules = modules;
         self.missing_hint = tr().assistant_missing_hint(&self.command).into();
+        self.rebuild_card();
         if !enabled {
             self.close(cx);
         }

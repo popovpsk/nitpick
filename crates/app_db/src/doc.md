@@ -1,26 +1,29 @@
 # app_db
 
 The app's SQLite database (`nitpick.db` in the data folder) and the only crate that touches
-it: viewed marks per repository, the review assistant's resumable session ids, and the avatar
-cache. One thread owns the connection; every call queues a job on it and returns a
+it: viewed marks per repository, the review assistant's resumable session ids, the last
+overview of each review, and the avatar cache. One thread owns the connection; every call queues a job on it and returns a
 future for the answer, so callers on any thread never block and jobs run in the order they
 were called. GPUI-free.
 
 Not here: settings and the recent list (JSON, `nitpick`'s `settings_store.rs` /
 `recent.rs`), the in-memory viewed map (`review_core::ViewedStore`), when marks are loaded or
 written (`nitpick` `review/viewed.rs`), the assistant's conversation logic
-(`nitpick` `review/agent/`; the conversation itself is never stored here), fetching avatars (`avatar_cache`).
+(`nitpick` `review/agent/`; the conversation itself is never stored here), parsing an overview
+(`review_core::overview`), fetching avatars (`avatar_cache`).
 
 ## Files
 
 - `lib.rs` — `Db` (`open`, `open_in_memory`; `load_viewed`, `set_viewed`, `agent_session`,
-  `set_agent_session`, `update_agent_session`, `clear_agent_session`, `prune_agent`, `avatar`,
-  `put_avatar`, `prune_avatars`, `barrier`), `ViewedMark`, `AgentSession`, `Error`, the
-  migrations.
+  `set_agent_session`, `update_agent_session`, `clear_agent_session`, `prune_agent`,
+  `put_overview`, `overview`, `prune_overviews`, `avatar`, `put_avatar`, `prune_avatars`,
+  `barrier`), `ViewedMark`, `AgentSession`, `StoredOverview`, `Error`, the migrations.
 - `tests.rs` — marks per repository, call order, expiry, avatars, reopening, a newer schema,
   two openers creating the file at once, the upgrade from schema 1 and from schema 2 (messages
   dropped, sessions kept), session replacement, updates naming the session, key-scoped and
-  id-scoped clears, assistant pruning.
+  id-scoped clears, assistant pruning, the upgrade from schema 4 (overviews added, marks and
+  sessions kept), one overview per review, overview pruning, and deleting every overview
+  leaving the marks.
 
 ## Spec
 
@@ -39,7 +42,9 @@ written (`nitpick` `review/viewed.rs`), the assistant's conversation logic
   twice;
   a database newer than the binary is refused (`TooNew`) and the app falls back to an
   in-memory one for the session. Change the schema only by appending a migration.
-- `viewed` (repo, path, fingerprint → viewed_at): `load_viewed` first deletes that
+- `viewed` (repo, path, fingerprint → viewed_at): a fingerprint is a blob pair (`old..new`,
+  a whole file) or `run:<key>` (one run of changed lines, `review_core::run_fingerprint`); the
+  table does not tell them apart. `load_viewed` first deletes that
   repository's marks older than `VIEWED_RETENTION_SECS` (180 days). `avatars` (url → png,
   fetched_at): `prune_avatars` drops entries older than `AVATAR_RETENTION_SECS` (90 days).
 - `agent_sessions` (repo, review, agent → session_id, updated_at, brief_delivered,
@@ -55,6 +60,14 @@ written (`nitpick` `review/viewed.rs`), the assistant's conversation logic
   pointer another window wrote since. `prune_agent` deletes sessions by `updated_at` older
   than `AGENT_RETENTION_SECS` (180 days); unlike `load_viewed` it is global and the caller
   runs it once at startup, as it does `prune_avatars`.
+- `overviews` (repo, review → head, created_at, blocks, text): the last overview of a review,
+  replaced by `put_overview` (upsert, one row per review; nothing reads older ones). `review` is
+  the same key as `agent_sessions`'. `text` is the model's answer as written, parsed when it is
+  read, so the grammar can change without a migration; `blocks` is the block-mode decision
+  made when it was written, so the mode does not flip at the threshold. It is a layer over
+  `viewed` that nothing in `viewed` refers to: deleting every overview loses only the block
+  mode. `prune_overviews` drops rows older than `OVERVIEW_RETENTION_SECS` (180 days) by
+  `created_at`, once at startup like `prune_agent`.
 
 ## Decisions
 
@@ -66,5 +79,6 @@ written (`nitpick` `review/viewed.rs`), the assistant's conversation logic
 - The old `reviews/*.json` files are not imported; marks start empty with this database.
 - The assistant's conversation is not stored: a thread belongs to its window and to the
   harness, which keeps its own history (the panel reads it back from there); the database holds
-  only the id to continue it from.
+  the id to continue it from and the review's last overview, an artifact of the review rather
+  than of a thread.
   The earlier `agent_messages` table is dropped by a migration, its rows are not carried over.

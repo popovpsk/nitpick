@@ -33,15 +33,9 @@ pub(super) fn resolve_file<'a>(
     files: impl IntoIterator<Item = (&'a str, Option<&'a str>)> + Clone,
     path: &str,
 ) -> Option<usize> {
-    files
-        .clone()
-        .into_iter()
-        .position(|(new, _)| new == path)
-        .or_else(|| {
-            files
-                .into_iter()
-                .position(|(_, old)| old.is_some_and(|old| old == path))
-        })
+    review_core::overview::match_files(files, path)
+        .first()
+        .copied()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,7 +193,6 @@ pub(in crate::review) struct AskInputs {
     pub has_text: bool,
     pub text_file: Option<usize>,
     pub commit_view: bool,
-    pub interdiff: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,10 +214,9 @@ pub(in crate::review) fn plan_ask(inputs: &AskInputs) -> AskPlan {
             return AskPlan::Refuse;
         }
         let range = selection_span(side, start, end_side, end);
-        let linkable = can_link_selection(inputs.commit_view, inputs.interdiff, range.0);
         return AskPlan::Attach {
             file,
-            range: linkable.then_some(range),
+            range: Some(range),
         };
     }
     let Some(file) = inputs.text_file.filter(|_| inputs.has_text) else {
@@ -232,8 +224,6 @@ pub(in crate::review) fn plan_ask(inputs: &AskInputs) -> AskPlan {
     };
     if inputs.commit_view {
         AskPlan::Refuse
-    } else if inputs.interdiff {
-        AskPlan::Attach { file, range: None }
     } else {
         AskPlan::Locate { file }
     }
@@ -250,14 +240,6 @@ pub(in crate::review) fn selection_span(
     } else {
         (end_side, end, end)
     }
-}
-
-pub(in crate::review) fn can_link_selection(
-    commit_view: bool,
-    since_mode: bool,
-    side: Side,
-) -> bool {
-    !commit_view && !(since_mode && side == Side::Old)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

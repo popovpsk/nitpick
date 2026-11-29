@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use ::agent::brief::{self, Brief};
 use forge::ForgeKind;
@@ -8,6 +9,7 @@ use ui_resources::i18n::Lang;
 
 use crate::review::file_actions::checkout_of;
 use crate::review::model::LoadedReview;
+use crate::review::overview::{OverviewCard, StoredContext};
 use crate::review::{LoadState, ReviewSource, ReviewView};
 
 pub(in crate::review) struct ReviewContext {
@@ -17,6 +19,8 @@ pub(in crate::review) struct ReviewContext {
     pub local: bool,
     pub brief: Brief,
     pub workdir: WorkdirPlan,
+    pub stored: Option<Rc<StoredContext>>,
+    pub card: Option<Rc<OverviewCard>>,
 }
 
 #[derive(Clone)]
@@ -60,7 +64,7 @@ pub(super) struct BriefInputs {
     pub discussions: Vec<DiscussionInput>,
 }
 
-pub(super) fn review_key(source: &ReviewSource) -> String {
+pub(in crate::review) fn review_key(source: &ReviewSource) -> String {
     match source {
         ReviewSource::MergeRequest {
             forge,
@@ -292,9 +296,27 @@ pub(super) fn resolve_workdir(plan: &WorkdirPlan, fixed: Option<&Path>) -> Workd
     }
 }
 
+pub(in crate::review) fn review_head(view: &ReviewView) -> Option<String> {
+    let review = view.review.as_deref()?;
+    Some(match (&view.source, &view.mr) {
+        (ReviewSource::MergeRequest { .. }, Some(mr)) => mr.refs.head_sha.clone(),
+        (ReviewSource::MergeRequest { .. }, None) => return None,
+        (ReviewSource::Branches { .. }, _) => review.head_sha.clone(),
+        (ReviewSource::WorkingTree, _) => local_head(
+            review
+                .files
+                .iter()
+                .map(|file| (file.path.as_ref(), file.fingerprint.as_str())),
+        ),
+    })
+}
+
 pub(in crate::review) fn from_view(view: &ReviewView) -> Option<ReviewContext> {
     let review = view.review.as_deref()?;
-    if review.commit.is_some() || !matches!(view.load_state, LoadState::Ready) {
+    if review.commit.is_some()
+        || !matches!(view.load_state, LoadState::Ready)
+        || !view.overview.loaded
+    {
         return None;
     }
     let (kind, head_sha, description, branch, local) = match (&view.source, &view.mr) {
@@ -329,16 +351,7 @@ pub(in crate::review) fn from_view(view: &ReviewView) -> Option<ReviewContext> {
             true,
         ),
     };
-    let head = if local {
-        local_head(
-            review
-                .files
-                .iter()
-                .map(|file| (file.path.as_ref(), file.fingerprint.as_str())),
-        )
-    } else {
-        head_sha.clone().unwrap_or_default()
-    };
+    let head = review_head(view).unwrap_or_default();
     let files = file_inputs(review, &view.viewed, &view.hidden_mask);
     let discussions = view
         .discussions
@@ -377,5 +390,7 @@ pub(in crate::review) fn from_view(view: &ReviewView) -> Option<ReviewContext> {
             branch,
             head_sha,
         },
+        stored: view.overview.stored.clone(),
+        card: view.overview_card().map(Rc::new),
     })
 }

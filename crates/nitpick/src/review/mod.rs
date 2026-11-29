@@ -16,10 +16,11 @@ mod md_view;
 pub mod model;
 mod note_actions;
 mod outgoing;
+mod overview;
 mod pending;
 mod push_watch;
 mod remote_images;
-mod since_viewed;
+mod scope;
 mod tree_panel;
 mod viewed;
 
@@ -34,8 +35,8 @@ use forge::ForgeKind;
 use git_repo::{PullOutcome, Repo};
 use gpui::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, Pixels, SharedString, Subscription, Task, UniformListScrollHandle,
-    Window, actions,
+    FocusHandle, Focusable, ListAlignment, ListState, Pixels, SharedString, Subscription, Task,
+    UniformListScrollHandle, Window, actions, px,
 };
 use gpui_component::{
     ActiveTheme as _, Theme, WindowExt as _,
@@ -48,7 +49,8 @@ use gpui_component::{
     notification::Notification,
 };
 use review_core::{
-    DiffLink, FileStatus, FileTree, HideRules, LineKind, Progress, Side, TreeShape, diff_link,
+    DiffLink, FileStatus, FileTree, HideRules, LineKind, Progress, SectionRow, Side, TreeShape,
+    diff_link,
 };
 
 use crate::localization::tr;
@@ -128,8 +130,10 @@ pub struct TreeRow {
     pub status: FileStatus,
     pub progress: Progress,
     pub comments: usize,
-    pub seen_before: bool,
+    pub partial: bool,
     pub found: bool,
+    pub section: usize,
+    pub heading: Option<overview::BlockHeading>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -144,6 +148,7 @@ pub enum CrossHint {
 struct TreeView {
     shape: TreeShape,
     show_hidden: bool,
+    blocks: bool,
 }
 
 #[derive(Clone)]
@@ -366,6 +371,7 @@ pub struct ReviewView {
     diff: Entity<DiffState>,
     tree_focus: FocusHandle,
     tree_scroll: UniformListScrollHandle,
+    tree_list: ListState,
     composer: Option<Composer>,
     outbox: outgoing::Outbox,
     images: remote_images::ImageBase,
@@ -395,17 +401,11 @@ pub struct ReviewView {
     find_case: bool,
     find_files: Rc<Vec<usize>>,
     install_generation: u64,
-    seen_before: Vec<Option<String>>,
+    runs_viewed: Vec<Vec<bool>>,
     since_mode: bool,
-    interdiff: Option<model::Interdiff>,
-    interdiff_loading: Option<String>,
-    blob_known: HashMap<String, bool>,
-    blob_checking: bool,
-    _blob_check: Task<()>,
-    pending_jump: Option<bool>,
-    pending_scroll: Option<DiffLinePosition>,
+    whole_file: bool,
+    shown_runs: Option<Vec<usize>>,
     pending_link: Option<DiffLink>,
-    _interdiff: Task<()>,
     ask_generation: u64,
     _ask: Task<()>,
     search_opens: usize,
@@ -418,6 +418,7 @@ pub struct ReviewView {
     image_preview: image_preview::ImagePreview,
     markdown: md_view::MarkdownView,
     agent: Entity<agent::AgentPanel>,
+    overview: overview::ReviewOverview,
     web: file_actions::WebLink,
     _load: Task<()>,
     _discussions: Task<()>,
@@ -476,8 +477,12 @@ impl ReviewView {
         let agent_events = cx.subscribe_in(
             &agent,
             window,
-            |_, _, event: &agent::AgentEvent, _, cx| match event {
+            |this, _, event: &agent::AgentEvent, window, cx| match event {
                 agent::AgentEvent::OpenSettings => cx.emit(ReviewEvent::OpenAssistantSettings),
+                agent::AgentEvent::OverviewWritten { head, text, blocks } => {
+                    this.overview_written(head.clone(), text.clone(), *blocks, cx)
+                }
+                agent::AgentEvent::OpenBlock(block) => this.open_block(*block, window, cx),
             },
         );
         let agent_sync = cx.observe(&agent, |_, _, cx| cx.notify());
@@ -534,6 +539,7 @@ impl ReviewView {
             diff,
             tree_focus: cx.focus_handle(),
             tree_scroll: UniformListScrollHandle::new(),
+            tree_list: ListState::new(0, ListAlignment::Top, px(200.)).measure_all(),
             composer: None,
             outbox: outgoing::Outbox::default(),
             images: remote_images::ImageBase::default(),
@@ -567,17 +573,11 @@ impl ReviewView {
             find_case: false,
             find_files: Rc::default(),
             install_generation: 0,
-            seen_before: Vec::new(),
+            runs_viewed: Vec::new(),
             since_mode: false,
-            interdiff: None,
-            interdiff_loading: None,
-            blob_known: HashMap::new(),
-            blob_checking: false,
-            _blob_check: Task::ready(()),
-            pending_jump: None,
-            pending_scroll: None,
+            whole_file: false,
+            shown_runs: None,
             pending_link: None,
-            _interdiff: Task::ready(()),
             ask_generation: 0,
             _ask: Task::ready(()),
             search_opens: 0,
@@ -590,6 +590,7 @@ impl ReviewView {
             image_preview: image_preview::ImagePreview::new(cx),
             markdown: md_view::MarkdownView::new(settings(cx).markdown_rendered),
             agent,
+            overview: overview::ReviewOverview::default(),
             web: file_actions::WebLink::default(),
             _load: Task::ready(()),
             _discussions: Task::ready(()),
@@ -603,6 +604,7 @@ impl ReviewView {
                 agent_sync,
             ],
         };
+        this.load_overview(cx);
         this.load(cx);
         this.start_push_watch(window, cx);
         this
@@ -634,8 +636,8 @@ impl ReviewView {
         self.repo.root()
     }
 
-    pub fn tree_node(&self, node: usize) -> Option<&review_core::Node> {
-        self.tree.nodes().get(node)
+    pub fn tree_node(&self, section: usize, node: usize) -> Option<&review_core::Node> {
+        self.section_tree(section).nodes().get(node)
     }
 
     pub fn hidden_files(&self) -> Rc<Vec<HiddenFile>> {
@@ -701,6 +703,7 @@ impl ReviewView {
                 compact: current.compact_folders,
             },
             show_hidden: current.show_hidden_files,
+            blocks: current.tree_blocks,
         }
     }
 
@@ -729,6 +732,7 @@ impl ReviewView {
             .copied()
             .filter(|&f| self.is_tracked(f))
             .collect();
+        self.rebuild_sections(cx);
         self.rank_file_search(cx);
     }
 
@@ -819,19 +823,23 @@ impl ReviewView {
                     .current_file
                     .filter(|_| !switched)
                     .and_then(|ix| self.review.as_ref().map(|r| r.files[ix].path.clone()));
-                let store = self.viewed_store.read(cx).store();
-                self.viewed = review
-                    .files
-                    .iter()
-                    .map(|f| store.is_viewed(&f.path, &f.fingerprint))
-                    .collect();
+                let (viewed, runs_viewed) =
+                    scope::viewed_state(&review, self.viewed_store.read(cx).store());
+                self.viewed = viewed;
+                self.runs_viewed = runs_viewed;
                 self.commit = review.commit_sha().map(str::to_string);
                 self.commit_picker.set_review(&review);
                 let review = Rc::new(review);
-                self.review = Some(review.clone());
+                let old_review = self.review.replace(review.clone());
                 self.install_generation += 1;
+                self.overview.layout = match (self.overview.layout.take(), old_review) {
+                    (Some(layout), Some(old)) if review.commit.is_none() => Some(Rc::new(
+                        overview::remap_layout(&layout, &old.files, &review.files),
+                    )),
+                    _ => None,
+                };
                 self.find_files = Rc::default();
-                self.refresh_seen_before(cx);
+                self.current_file = None;
                 self.apply_hide_rules(cx);
                 self.installed_whitespace = whitespace;
                 self.description = mr
@@ -862,22 +870,23 @@ impl ReviewView {
                 });
                 if let Some(ix) = same_file {
                     self.current_file = Some(ix);
-                    self.selected_row = self.rows.iter().position(|r| r.file == Some(ix));
-                    if let Some(interdiff) = self.interdiff.as_mut() {
-                        interdiff.file = ix;
-                    }
-                    self.sync_since_viewed(cx);
+                    let section = self.current_section();
+                    self.selected_row = self
+                        .rows
+                        .iter()
+                        .position(|r| r.file == Some(ix) && section.is_none_or(|s| r.section == s))
+                        .or_else(|| self.rows.iter().position(|r| r.file == Some(ix)));
+                    self.sync_scope(cx);
                     self.rebuild_annotations();
                 } else {
                     let target = kept_path
                         .and_then(|path| review.file_index(&path))
+                        .map(|ix| (None, ix))
                         .or_else(|| self.first_unviewed())
-                        .or_else(|| self.nav_order.first().copied());
-                    self.current_file = None;
-                    if let Some(ix) = target {
-                        self.show_file(ix, cx);
-                    } else {
-                        self.diff.update(cx, |state, cx| state.set_files([], cx));
+                        .or_else(|| self.nav_order.first().map(|&ix| (None, ix)));
+                    match target {
+                        Some((section, ix)) => self.open_entry(section, ix, cx),
+                        None => self.diff.update(cx, |state, cx| state.set_files([], cx)),
                     }
                 }
                 if self.mr.is_some() {
@@ -887,12 +896,17 @@ impl ReviewView {
                 self.request_markdown(cx);
                 self.sync_find(cx);
                 self.sync_find_index(cx);
+                self.request_layout(cx);
+                if self.overview.loaded {
+                    self.load_overview(cx);
+                }
                 self.sync_agent(cx);
                 self.resume_pending_link(cx);
             }
             Err(err) => {
                 log::warn!("review load failed: {err:#}");
                 self.pending_link = None;
+                self.overview.pending = None;
                 let message: SharedString = format!("{err:#}").into();
                 self.commit = self
                     .review
@@ -931,17 +945,11 @@ impl ReviewView {
         let Some(review) = self.review.clone() else {
             return;
         };
-        let store = self.viewed_store.read(cx).store();
-        let viewed: Vec<bool> = review
-            .files
-            .iter()
-            .map(|f| store.is_viewed(&f.path, &f.fingerprint))
-            .collect();
-        let seen_changed = self.refresh_seen_before(cx);
-        if viewed != self.viewed || seen_changed {
-            self.viewed = viewed;
+        if review.files.len() != self.viewed.len() {
+            return;
+        }
+        if self.refresh_viewed(cx) {
             self.rebuild_rows();
-            self.sync_since_viewed(cx);
             self.sync_agent(cx);
             cx.emit(ReviewEvent::Changed);
             cx.notify();
@@ -952,11 +960,7 @@ impl ReviewView {
         let whole_file = self
             .current_file
             .and_then(|f| self.review.as_ref()?.files.get(f))
-            .is_some_and(|f| matches!(f.status, FileStatus::Added | FileStatus::Deleted))
-            && self
-                .current_file
-                .and_then(|f| self.interdiff_key(f))
-                .is_none();
+            .is_some_and(|f| matches!(f.status, FileStatus::Added | FileStatus::Deleted));
         match settings(cx).diff_layout {
             DiffLayout::Split if !whole_file => DiffMode::Split,
             _ => DiffMode::Unified,
@@ -990,18 +994,20 @@ impl ReviewView {
             self.sync_find(cx);
         }
         self.refresh_find_view(cx);
+        self.sync_overview_modules(cx);
         let patterns_changed = settings(cx).hidden_files != self.hide_patterns.0
             || settings(cx).repo_hidden(self.repo.root()) != self.hide_patterns.1.as_slice();
         if !patterns_changed && Self::tree_view(cx) != self.tree_view {
             self.rebuild_tree(cx);
+            self.sync_scope(cx);
             self.rebuild_rows();
             if let Some(row) = self.selected_row {
-                self.tree_scroll
-                    .scroll_to_item(row, gpui::ScrollStrategy::Center);
+                self.reveal_tree_row(row, gpui::ScrollStrategy::Center, cx);
             }
             cx.emit(ReviewEvent::Changed);
         }
         if patterns_changed && self.apply_hide_rules(cx) {
+            self.request_layout(cx);
             self.rebuild_rows();
             self.sync_agent(cx);
             let current_hidden = self.current_file.is_some_and(|f| !self.is_tracked(f));
@@ -1013,15 +1019,19 @@ impl ReviewView {
                         self.current_file
                             .and_then(|f| self.visible_neighbour(f, true))
                     })
+                    .map(|ix| (None, ix))
                     .or_else(|| self.first_unviewed())
-                    .or_else(|| self.nav_order.first().copied());
+                    .or_else(|| self.nav_order.first().map(|&ix| (None, ix)));
                 self.current_file = None;
                 match next {
-                    Some(ix) => self.show_file(ix, cx),
+                    Some((section, ix)) => self.open_entry(section, ix, cx),
                     None => self.diff.update(cx, |state, cx| state.set_files([], cx)),
                 }
             }
             cx.emit(ReviewEvent::Changed);
+        }
+        if self.block_mode() {
+            self.rebuild_rows();
         }
         if whitespace != self.loaded_whitespace && self.review.is_some() {
             self.reload(cx);
@@ -1029,141 +1039,319 @@ impl ReviewView {
         cx.notify();
     }
 
-    fn first_unviewed(&self) -> Option<usize> {
+    fn first_unviewed(&self) -> Option<(Option<usize>, usize)> {
         self.review.as_ref()?;
-        self.nav_order.iter().copied().find(|&ix| !self.viewed[ix])
+        if self.block_mode() {
+            return self
+                .first_unviewed_entry()
+                .map(|(section, file)| (Some(section), file));
+        }
+        self.nav_order
+            .iter()
+            .copied()
+            .find(|&ix| !self.viewed[ix])
+            .map(|ix| (None, ix))
+    }
+
+    fn open_entry(&mut self, section: Option<usize>, file: usize, cx: &mut Context<Self>) {
+        match section {
+            Some(section) => self.show_entry(section, file, cx),
+            None => self.show_file(file, cx),
+        }
     }
 
     fn rebuild_rows(&mut self) {
-        let Some(review) = self.review.as_ref() else {
+        let Some(review) = self.review.clone() else {
             self.rows = Rc::default();
             return;
         };
         let mask = &self.hidden_mask;
-        let progress = self
-            .tree
-            .progress_tracked(&self.viewed, |f| !mask.get(f).copied().unwrap_or(false));
-        let flat = self.tree_view.shape.flat;
-        let rows: Vec<TreeRow> = self
-            .tree
-            .rows(&self.collapsed)
+        let tracked = |f: usize| !mask.get(f).copied().unwrap_or(false);
+        let rows: Vec<TreeRow> = if self.block_mode() {
+            let trees: Vec<&FileTree> = self
+                .overview
+                .sections
+                .iter()
+                .map(|section| &*section.tree)
+                .collect();
+            let progress: Vec<Vec<Progress>> = trees
+                .iter()
+                .enumerate()
+                .map(|(section, tree)| {
+                    tree.progress_tracked(&self.section_viewed(section), tracked)
+                })
+                .collect();
+            let sections = &self.overview.sections;
+            review_core::section_rows(
+                &trees,
+                |section| self.overview.collapsed.contains(&sections[section].key),
+                |section, path| self.section_folded(section, path),
+            )
             .into_iter()
-            .map(|row| {
-                let node = self.tree.node(row.node);
-                let file = node.file();
-                TreeRow {
-                    node: row.node,
-                    depth: row.depth,
-                    is_dir: node.is_dir(),
-                    expanded: row.expanded,
-                    name: node.name.clone().into(),
-                    path: node.path.clone().into(),
-                    detail: flat
-                        .then(|| node.path.rsplit_once('/').map(|(dir, _)| dir))
-                        .flatten()
-                        .map(|dir| SharedString::from(dir.to_string())),
-                    muted: match file {
-                        Some(f) => mask.get(f).copied().unwrap_or(false),
-                        None => progress[row.node].total == 0,
-                    },
-                    file,
-                    status: file.map_or(FileStatus::Modified, |f| review.files[f].status),
-                    progress: match file {
-                        Some(f) if mask.get(f).copied().unwrap_or(false) => Progress {
-                            viewed: usize::from(self.viewed.get(f).copied().unwrap_or(false)),
-                            total: 1,
-                        },
-                        _ => progress[row.node],
-                    },
-                    comments: match file {
-                        Some(f) => self.by_file.get(&review.files[f].path).map_or(0, Vec::len),
-                        None if !row.expanded && !self.by_file.is_empty() => self
-                            .tree
-                            .files_under(row.node)
-                            .iter()
-                            .filter_map(|&f| self.by_file.get(&review.files[f].path))
-                            .map(Vec::len)
-                            .sum(),
-                        None => 0,
-                    },
-                    seen_before: file.is_some_and(|f| {
-                        !self.viewed.get(f).copied().unwrap_or(false) && self.seen_before(f)
-                    }),
-                    found: match file {
-                        Some(f) => self.find_files.get(f).is_some_and(|&n| n > 0),
-                        None if !row.expanded && !self.find_files.is_empty() => self
-                            .tree
-                            .files_under(row.node)
-                            .iter()
-                            .any(|&f| self.find_files.get(f).is_some_and(|&n| n > 0)),
-                        None => false,
-                    },
+            .map(|row| match row {
+                SectionRow::Header { section, expanded } => {
+                    self.heading_row(&review, section, expanded, &progress[section])
+                }
+                SectionRow::Node { section, row } => {
+                    self.tree_row(&review, trees[section], &progress[section], row, section, 1)
                 }
             })
-            .collect();
-        let selected_path = self
+            .collect()
+        } else {
+            let progress = self.tree.progress_tracked(&self.viewed, tracked);
+            self.tree
+                .rows(&self.collapsed)
+                .into_iter()
+                .map(|row| self.tree_row(&review, &self.tree, &progress, row, 0, 0))
+                .collect()
+        };
+        let selected = self
             .selected_row
             .and_then(|r| self.rows.get(r))
-            .map(|r| r.path.clone());
+            .map(|r| (r.section, r.path.clone(), r.heading.is_some()));
+        let section = self.current_section();
         self.selected_row = self
             .current_file
-            .and_then(|current| rows.iter().position(|r| r.file == Some(current)))
+            .and_then(|current| {
+                rows.iter()
+                    .position(|r| r.file == Some(current) && section.is_none_or(|s| r.section == s))
+            })
             .or_else(|| {
-                let path = selected_path?;
-                rows.iter().position(|r| r.path == path)
+                let (section, path, heading) = selected?;
+                rows.iter().position(|r| {
+                    r.section == section && r.path == path && r.heading.is_some() == heading
+                })
+            })
+            .or_else(|| match section {
+                Some(section) => rows
+                    .iter()
+                    .position(|r| r.section == section && r.heading.is_some()),
+                None => {
+                    let current = self.current_file?;
+                    rows.iter().position(|r| r.file == Some(current))
+                }
             });
-        self.rows = Rc::new(rows);
+        let old = std::mem::replace(&mut self.rows, Rc::new(rows));
+        self.sync_tree_list(&old);
+    }
+
+    fn sync_tree_list(&self, old: &[TreeRow]) {
+        let new = self.rows.as_slice();
+        if self.tree_list.item_count() != old.len() {
+            self.tree_list.reset(new.len());
+            return;
+        }
+        let same = |a: &TreeRow, b: &TreeRow| {
+            a.section == b.section
+                && a.heading.is_some() == b.heading.is_some()
+                && a.node == b.node
+                && a.path == b.path
+        };
+        let prefix = old.iter().zip(new).take_while(|(a, b)| same(a, b)).count();
+        let room = old.len().min(new.len()) - prefix;
+        let suffix = old
+            .iter()
+            .rev()
+            .zip(new.iter().rev())
+            .take(room)
+            .take_while(|(a, b)| same(a, b))
+            .count();
+        if prefix + suffix == old.len() && old.len() == new.len() {
+            return;
+        }
+        let inserted = new.len() - prefix - suffix;
+        self.tree_list.splice(prefix..old.len() - suffix, inserted);
+        self.tree_list.remeasure_items(prefix..prefix + inserted);
+    }
+
+    pub(super) fn reveal_tree_row(
+        &self,
+        row: usize,
+        strategy: gpui::ScrollStrategy,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.block_mode() {
+            self.tree_scroll.scroll_to_item(row, strategy);
+            return;
+        }
+        self.tree_list.scroll_to_reveal_item(row);
+        let list = self.tree_list.clone();
+        let handle = self.window_handle;
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, _| {
+                window.on_next_frame(move |window, _| {
+                    window.on_next_frame(move |window, _| {
+                        if row < list.item_count() {
+                            list.scroll_to_reveal_item(row);
+                            window.refresh();
+                        }
+                    });
+                });
+            });
+        });
+    }
+
+    fn file_comments(&self, review: &LoadedReview, files: &[usize]) -> usize {
+        files
+            .iter()
+            .filter_map(|&f| self.by_file.get(&review.files[f].path))
+            .map(Vec::len)
+            .sum()
+    }
+
+    fn files_found(&self, files: &[usize]) -> bool {
+        files
+            .iter()
+            .any(|&f| self.find_files.get(f).is_some_and(|&n| n > 0))
+    }
+
+    fn heading_row(
+        &self,
+        review: &LoadedReview,
+        section: usize,
+        expanded: bool,
+        progress: &[Progress],
+    ) -> TreeRow {
+        let heading = self.heading(section);
+        let files = self.section_tree(section).file_order();
+        TreeRow {
+            node: 0,
+            depth: 0,
+            is_dir: false,
+            expanded,
+            name: heading
+                .as_ref()
+                .map(|heading| heading.title.clone())
+                .unwrap_or_default(),
+            path: SharedString::default(),
+            detail: None,
+            muted: false,
+            file: None,
+            status: FileStatus::Modified,
+            progress: self.section_progress(section, progress),
+            comments: if expanded || self.by_file.is_empty() {
+                0
+            } else {
+                self.file_comments(review, files)
+            },
+            partial: false,
+            found: !expanded && !self.find_files.is_empty() && self.files_found(files),
+            section,
+            heading,
+        }
+    }
+
+    fn tree_row(
+        &self,
+        review: &LoadedReview,
+        tree: &FileTree,
+        progress: &[Progress],
+        row: review_core::Row,
+        section: usize,
+        indent: usize,
+    ) -> TreeRow {
+        let mask = &self.hidden_mask;
+        let flat = self.tree_view.shape.flat;
+        let node = tree.node(row.node);
+        let file = node.file();
+        TreeRow {
+            node: row.node,
+            depth: row.depth + indent,
+            is_dir: node.is_dir(),
+            expanded: row.expanded,
+            name: node.name.clone().into(),
+            path: node.path.clone().into(),
+            detail: flat
+                .then(|| node.path.rsplit_once('/').map(|(dir, _)| dir))
+                .flatten()
+                .map(|dir| SharedString::from(dir.to_string())),
+            muted: match file {
+                Some(f) => mask.get(f).copied().unwrap_or(false),
+                None => progress[row.node].total == 0,
+            },
+            file,
+            status: file.map_or(FileStatus::Modified, |f| review.files[f].status),
+            progress: match file {
+                Some(f) if mask.get(f).copied().unwrap_or(false) => Progress {
+                    viewed: usize::from(self.viewed.get(f).copied().unwrap_or(false)),
+                    total: 1,
+                },
+                _ => progress[row.node],
+            },
+            comments: match file {
+                Some(f) => self.by_file.get(&review.files[f].path).map_or(0, Vec::len),
+                None if !row.expanded && !self.by_file.is_empty() => {
+                    self.file_comments(review, &tree.files_under(row.node))
+                }
+                None => 0,
+            },
+            partial: file.is_some_and(|f| {
+                let runs = self.entry_runs(self.block_mode().then_some(section), f);
+                self.scope_state(f, runs) == scope::ViewedState::Partial
+            }),
+            found: match file {
+                Some(f) => self.find_files.get(f).is_some_and(|&n| n > 0),
+                None if !row.expanded && !self.find_files.is_empty() => {
+                    self.files_found(&tree.files_under(row.node))
+                }
+                None => false,
+            },
+            section,
+            heading: None,
+        }
     }
 
     pub fn show_file(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.show_file_in(ix, None, cx);
+    }
+
+    fn show_file_in(&mut self, ix: usize, section: Option<usize>, cx: &mut Context<Self>) {
         let Some(review) = self.review.clone() else {
             return;
         };
         if ix >= review.files.len() {
             return;
         }
-        if self.current_file != Some(ix) {
+        let from = self.current_section();
+        let target = self.section_for(ix, section);
+        let entry_changed = self.current_file != Some(ix) || (self.block_mode() && from != target);
+        if entry_changed {
             if let Some(left) = self.current_file
                 && settings(cx).auto_mark_viewed
             {
-                let dwelled = self
-                    .shown_at
-                    .is_some_and(|at| at.elapsed() >= AUTO_MARK_DWELL);
-                let tracked = self.is_tracked(left);
-                let unviewed = !self.viewed.get(left).copied().unwrap_or(true);
-                let kept = review.files.get(left).is_some_and(|f| {
-                    self.kept_unviewed
-                        .contains(&(f.path.clone(), f.fingerprint.clone()))
-                });
-                log::debug!(
-                    "auto-mark {left}: dwelled {dwelled}, tracked {tracked}, unviewed {unviewed}, kept unviewed {kept}"
-                );
-                if dwelled && tracked && unviewed && !kept {
-                    self.set_viewed(&[left], true, cx);
-                }
+                self.auto_mark(left, from, cx);
             }
             self.shown_at = Some(Instant::now());
+        }
+        if self.block_mode()
+            && let Some(target) = target
+        {
+            self.overview.current = Some(self.overview.sections[target].key);
+        }
+        if self.current_file != Some(ix) {
             self.change_cursor = None;
             self.change_scrolled = false;
             self.cross_hint = None;
             self.current_file = Some(ix);
-            self.pending_jump = None;
-            self.pending_scroll = None;
             self.leave_markdown_file();
             self.install_content(ix, cx);
-            if settings(cx).show_whole_file {
-                if self.content_pending() {
-                    self.pending_jump = Some(true);
-                } else if !self.shown_changes(ix).is_empty() {
-                    self.scroll_to_change(ix, 0, cx);
-                }
+            if settings(cx).show_whole_file && !self.shown_changes(ix).is_empty() {
+                self.scroll_to_change(ix, 0, cx);
             }
             self.request_blame(cx);
             self.sync_find(cx);
             self.request_image_preview(cx);
             self.request_markdown(cx);
+        } else {
+            self.sync_scope(cx);
         }
-        if let Some(node) = self.tree.file_node(ix) {
+        if self.block_mode() {
+            if let Some(target) = target
+                && self.reveal_in_section(target, ix)
+            {
+                self.rebuild_rows();
+            }
+        } else if let Some(node) = self.tree.file_node(ix) {
             let mut changed = false;
             for ancestor in self.tree.ancestors(node) {
                 changed |= self.collapsed.remove(&ancestor.path);
@@ -1172,14 +1360,40 @@ impl ReviewView {
                 self.rebuild_rows();
             }
         }
-        self.selected_row = self.rows.iter().position(|r| r.file == Some(ix));
+        self.selected_row = self
+            .rows
+            .iter()
+            .position(|r| r.file == Some(ix) && target.is_none_or(|t| r.section == t))
+            .or_else(|| self.rows.iter().position(|r| r.file == Some(ix)));
         if let Some(row) = self.selected_row {
-            self.tree_scroll
-                .scroll_to_item(row, gpui::ScrollStrategy::Center);
+            self.reveal_tree_row(row, gpui::ScrollStrategy::Center, cx);
         }
         self.rebuild_annotations();
         cx.emit(ReviewEvent::Changed);
         cx.notify();
+    }
+
+    fn auto_mark(&mut self, left: usize, from: Option<usize>, cx: &mut Context<Self>) {
+        if self.review.is_none() {
+            return;
+        }
+        let dwelled = self
+            .shown_at
+            .is_some_and(|at| at.elapsed() >= AUTO_MARK_DWELL);
+        let tracked = self.is_tracked(left);
+        let runs = if self.whole_file {
+            None
+        } else {
+            self.entry_runs(from, left).map(<[usize]>::to_vec)
+        };
+        let unviewed = self.scope_state(left, runs.as_deref()) != scope::ViewedState::Viewed;
+        let kept = self.is_kept_unviewed(left, runs.as_deref());
+        log::debug!(
+            "auto-mark {left} (block {from:?}): dwelled {dwelled}, tracked {tracked}, unviewed {unviewed}, kept unviewed {kept}"
+        );
+        if dwelled && tracked && unviewed && !kept {
+            self.mark(&[(left, runs)], true, cx);
+        }
     }
 
     pub fn step_change(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -1190,9 +1404,6 @@ impl ReviewView {
             self.step_file(if forward { 1 } else { -1 }, cx);
             return;
         };
-        if self.content_pending() {
-            return;
-        }
         if self.markdown_active() {
             if !self.markdown_step(forward) {
                 self.cross_file(forward, cx);
@@ -1221,7 +1432,13 @@ impl ReviewView {
         let Some(current) = self.current_file else {
             return;
         };
-        let Some(next) = self.visible_neighbour(current, forward) else {
+        let entry = if self.block_mode() {
+            self.neighbour_entry(forward)
+        } else {
+            self.visible_neighbour(current, forward)
+                .map(|file| (usize::MAX, file))
+        };
+        let Some((section, next)) = entry else {
             self.show_cross_hint(
                 if forward {
                     CrossHint::NoNextFile
@@ -1241,14 +1458,20 @@ impl ReviewView {
             self.show_cross_hint(armed, cx);
             return;
         }
-        self.show_file(next, cx);
-        if self.content_pending() {
-            self.pending_jump = Some(forward);
-            return;
-        }
+        self.show_file_in(next, Some(section), cx);
         let count = self.shown_changes(next).len();
-        if count > 0 {
-            self.scroll_to_change(next, if forward { 0 } else { count - 1 }, cx);
+        let runs = self
+            .entry_runs(Some(section), next)
+            .filter(|_| self.shown_runs.is_none() && !self.markdown_active());
+        let target = match runs {
+            Some(runs) if forward => runs.first().copied(),
+            Some(runs) => runs.last().copied(),
+            None if count == 0 => None,
+            None if forward => Some(0),
+            None => Some(count - 1),
+        };
+        if let Some(change) = target.filter(|&change| change < count) {
+            self.scroll_to_change(next, change, cx);
         }
     }
 
@@ -1294,6 +1517,12 @@ impl ReviewView {
     }
 
     fn step_file(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.block_mode() {
+            if let Some((section, file)) = self.neighbour_entry(delta > 0) {
+                self.show_entry(section, file, cx);
+            }
+            return;
+        }
         let order = &self.nav_order;
         let target = match self.current_file {
             Some(current) => self.visible_neighbour(current, delta > 0),
@@ -1341,49 +1570,31 @@ impl ReviewView {
     }
 
     pub fn set_viewed(&mut self, files: &[usize], viewed: bool, cx: &mut Context<Self>) {
-        let Some(review) = self.review.clone() else {
-            return;
-        };
-        let mut marks: Vec<(String, String)> = Vec::with_capacity(files.len());
-        let store = self.viewed_store.read(cx).store();
-        for &ix in files {
-            if let Some(file) = review.files.get(ix) {
-                self.viewed[ix] = viewed;
-                let key = (file.path.clone(), file.fingerprint.clone());
-                if viewed {
-                    self.kept_unviewed.remove(&key);
-                    marks.push((file.path.to_string(), file.fingerprint.clone()));
-                } else {
-                    self.kept_unviewed.insert(key);
-                    let covering = store.covering_marks(&file.path, &file.fingerprint);
-                    if covering.is_empty() {
-                        marks.push((file.path.to_string(), file.fingerprint.clone()));
-                    }
-                    marks.extend(covering);
-                }
-            }
-        }
-        let marks: Vec<(&str, &str)> = marks
-            .iter()
-            .map(|(path, fingerprint)| (path.as_str(), fingerprint.as_str()))
-            .collect();
-        self.viewed_store
-            .update(cx, |store, cx| store.set(&marks, viewed, cx));
+        let items: Vec<(usize, Option<Vec<usize>>)> = files.iter().map(|&f| (f, None)).collect();
+        self.mark(&items, viewed, cx);
+    }
+
+    pub(super) fn after_marking(&mut self, files: &[usize], viewed: bool, cx: &mut Context<Self>) {
         let selected = self
             .selected_row
             .and_then(|row| self.rows.get(row))
-            .map(|row| row.node);
+            .map(|row| (row.section, row.node, row.heading.is_some()));
         let folded =
             viewed && settings(cx).collapse_viewed_folders && self.collapse_finished_folders(files);
         self.rebuild_rows();
         if folded {
-            self.selected_row = selected.and_then(|node| self.visible_row_of(node));
+            self.selected_row = selected
+                .and_then(|(section, node, heading)| self.visible_row_of(section, node, heading));
         }
+        self.sync_agent(cx);
         cx.emit(ReviewEvent::Changed);
         cx.notify();
     }
 
     fn collapse_finished_folders(&mut self, files: &[usize]) -> bool {
+        if self.block_mode() {
+            return self.fold_finished_sections(files);
+        }
         let mask = &self.hidden_mask;
         let progress = self
             .tree
@@ -1394,15 +1605,30 @@ impl ReviewView {
         folded
     }
 
-    fn visible_row_of(&self, node: usize) -> Option<usize> {
-        self.rows.iter().position(|r| r.node == node).or_else(|| {
-            let shown = self
-                .tree
-                .ancestors(node)
-                .filter(|a| self.collapsed.contains(&a.path))
-                .last()?;
-            self.rows.iter().position(|r| r.path.as_ref() == shown.path)
-        })
+    fn visible_row_of(&self, section: usize, node: usize, heading: bool) -> Option<usize> {
+        let header = || {
+            self.rows
+                .iter()
+                .position(|r| r.section == section && r.heading.is_some())
+        };
+        if heading {
+            return header();
+        }
+        let in_section = |r: &&TreeRow| r.section == section && r.heading.is_none();
+        self.rows
+            .iter()
+            .position(|r| in_section(&r) && r.node == node)
+            .or_else(|| {
+                let shown = self
+                    .section_tree(section)
+                    .ancestors(node)
+                    .filter(|a| self.section_folded(section, &a.path))
+                    .last()?;
+                self.rows
+                    .iter()
+                    .position(|r| in_section(&r) && r.path.as_ref() == shown.path)
+            })
+            .or_else(header)
     }
 
     pub fn viewed_count(&self) -> usize {
@@ -1417,31 +1643,16 @@ impl ReviewView {
             .nav_order
             .iter()
             .copied()
-            .filter(|&f| self.viewed[f])
+            .filter(|&f| self.viewed[f] || self.file_partial(f))
             .collect();
         if files.is_empty() {
             return;
         }
         self.set_viewed(&files, false, cx);
-        for &ix in &files {
-            let file = &review.files[ix];
-            self.kept_unviewed
-                .remove(&(file.path.clone(), file.fingerprint.clone()));
-        }
+        let paths: HashSet<&SharedString> =
+            files.iter().map(|&ix| &review.files[ix].path).collect();
+        self.kept_unviewed.retain(|(path, _)| !paths.contains(path));
         self.shown_at = Some(Instant::now());
-    }
-
-    pub fn toggle_file_viewed(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(viewed) = self.viewed.get(ix).copied() else {
-            return;
-        };
-        self.set_viewed(&[ix], !viewed, cx);
-        if !viewed && self.current_file == Some(ix) && settings(cx).advance_on_viewed {
-            let next = self.next_unviewed_after(ix);
-            if let Some(next) = next {
-                self.show_file(next, cx);
-            }
-        }
     }
 
     fn next_unviewed_after(&self, ix: usize) -> Option<usize> {
@@ -1463,13 +1674,23 @@ impl ReviewView {
         let Some(row) = self.rows.get(row).cloned() else {
             return;
         };
-        if let Some(file) = row.file {
-            self.toggle_file_viewed(file, cx);
+        if row.heading.is_some() {
+            self.set_section_viewed(row.section, !row.progress.is_complete(), cx);
+        } else if let Some(file) = row.file {
+            let runs = self
+                .entry_runs(self.block_mode().then_some(row.section), file)
+                .map(<[usize]>::to_vec);
+            let current = self.block_mode() && self.current_section() == Some(row.section);
+            self.toggle_scope_viewed(file, runs, current || !self.block_mode(), cx);
         } else if self.review.is_some() {
-            let mut files = self.tree.files_under(row.node);
+            let mut files = self.section_tree(row.section).files_under(row.node);
             files.retain(|&f| self.is_tracked(f));
-            let viewed = !row.progress.is_complete();
-            self.set_viewed(&files, viewed, cx);
+            let section = self.block_mode().then_some(row.section);
+            let items: Vec<(usize, Option<Vec<usize>>)> = files
+                .into_iter()
+                .map(|f| (f, self.entry_runs(section, f).map(<[usize]>::to_vec)))
+                .collect();
+            self.mark(&items, !row.progress.is_complete(), cx);
         }
     }
 
@@ -1477,44 +1698,86 @@ impl ReviewView {
         let Some(row) = self.rows.get(row).cloned() else {
             return;
         };
+        if row.heading.is_some() {
+            self.toggle_section(row.section, cx);
+            return;
+        }
         if !row.is_dir {
             return;
         }
-        let path = self.tree.node(row.node).path.clone();
-        if !self.collapsed.remove(&path) {
-            self.collapsed.insert(path);
+        let path = self.section_tree(row.section).node(row.node).path.clone();
+        let folded = match self.overview.sections.get(row.section) {
+            Some(section) => self.overview.folded.entry(section.key).or_default(),
+            None => &mut self.collapsed,
+        };
+        if !folded.remove(&path) {
+            folded.insert(path);
         }
         self.rebuild_rows();
-        self.selected_row = self.rows.iter().position(|r| r.node == row.node);
+        self.selected_row = self
+            .rows
+            .iter()
+            .position(|r| r.section == row.section && r.heading.is_none() && r.node == row.node);
         cx.notify();
     }
 
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
-        self.collapsed = self.tree.dir_paths().map(str::to_string).collect();
+        if self.block_mode() {
+            self.collapse_sections(true);
+        } else {
+            self.collapsed = self.tree.dir_paths().map(str::to_string).collect();
+        }
         self.rebuild_rows();
+        let section = self.current_section();
         self.selected_row = self
             .current_file
-            .and_then(|f| self.rows.iter().position(|r| r.file == Some(f)));
+            .and_then(|f| self.rows.iter().position(|r| r.file == Some(f)))
+            .or_else(|| {
+                let section = section?;
+                self.rows
+                    .iter()
+                    .position(|r| r.section == section && r.heading.is_some())
+            });
         cx.notify();
     }
 
     pub fn expand_all(&mut self, cx: &mut Context<Self>) {
-        self.collapsed.clear();
+        if self.block_mode() {
+            self.collapse_sections(false);
+        } else {
+            self.collapsed.clear();
+        }
         self.rebuild_rows();
         if let Some(current) = self.current_file {
-            self.selected_row = self.rows.iter().position(|r| r.file == Some(current));
+            let section = self.current_section();
+            self.selected_row = self
+                .rows
+                .iter()
+                .position(|r| r.file == Some(current) && section.is_none_or(|s| r.section == s));
         }
         cx.notify();
     }
 
     pub fn click_row(&mut self, row: usize, cx: &mut Context<Self>) {
         self.selected_row = Some(row);
-        match self.rows.get(row).map(|r| (r.is_dir, r.file)) {
-            Some((true, _)) => self.toggle_dir(row, cx),
-            Some((false, Some(file))) => self.show_file(file, cx),
+        match self
+            .rows
+            .get(row)
+            .map(|r| (r.is_dir || r.heading.is_some(), r.file, r.section))
+        {
+            Some((true, _, _)) => self.toggle_dir(row, cx),
+            Some((false, Some(file), section)) => self.open_row_file(section, file, cx),
             _ => {}
         }
         cx.notify();
+    }
+
+    fn open_row_file(&mut self, section: usize, file: usize, cx: &mut Context<Self>) {
+        if self.block_mode() {
+            self.show_entry(section, file, cx);
+        } else {
+            self.show_file(file, cx);
+        }
     }
 
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -1526,10 +1789,10 @@ impl ReviewView {
             .map_or(0, |r| r as isize + delta)
             .clamp(0, self.rows.len() as isize - 1) as usize;
         self.selected_row = Some(row);
-        self.tree_scroll
-            .scroll_to_item(row, gpui::ScrollStrategy::Nearest);
+        self.reveal_tree_row(row, gpui::ScrollStrategy::Nearest, cx);
         if let Some(file) = self.rows[row].file {
-            self.show_file(file, cx);
+            let section = self.rows[row].section;
+            self.open_row_file(section, file, cx);
         }
         cx.notify();
     }
@@ -1792,7 +2055,10 @@ impl ReviewView {
         self.navigate_to(&link, window, cx);
     }
 
-    fn resume_pending_link(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn resume_pending_link(&mut self, cx: &mut Context<Self>) {
+        if self.overview.resolving && self.overview.layout.is_none() && settings(cx).tree_blocks {
+            return;
+        }
         let Some(link) = self.pending_link.take() else {
             return;
         };
@@ -1828,9 +2094,6 @@ impl ReviewView {
                 return;
             }
         };
-        if self.since_mode && self.interdiff_key(target.file).is_some() {
-            self.toggle_since_mode(cx);
-        }
         if self.current_file != Some(target.file) {
             self.show_file(target.file, cx);
         }
@@ -1838,18 +2101,17 @@ impl ReviewView {
             self.show_markdown_code(cx);
         }
         self.focus_diff(window, cx);
-        if let Some((side, line)) = target.scroll
-            && !self.content_pending()
-        {
+        if let Some((side, line)) = target.scroll {
             let path = review.files[target.file].path.clone();
             let side = match side {
                 Side::New => DiffSide::Modified,
                 Side::Old => DiffSide::Original,
             };
+            let position = DiffLinePosition::new(path, side, line as usize);
+            self.widen_for(&position, cx);
             self.change_cursor = None;
-            self.diff.update(cx, |state, cx| {
-                state.scroll_to_line(DiffLinePosition::new(path, side, line as usize), cx)
-            });
+            self.diff
+                .update(cx, |state, cx| state.scroll_to_line(position, cx));
         }
         cx.notify();
     }
@@ -1911,7 +2173,6 @@ impl ReviewView {
             has_text: !capture.text.trim().is_empty(),
             text_file,
             commit_view: self.commit.is_some(),
-            interdiff: self.interdiff.is_some() || self.interdiff_loading.is_some(),
         };
         match agent::plan_ask(&inputs) {
             agent::AskPlan::OpenOnly => {
@@ -2085,9 +2346,7 @@ impl ReviewView {
         }
         let annotations = placed
             .into_iter()
-            .filter_map(|(id, position)| {
-                Some(DiffAnnotation::line(id, self.shown_position(&position)?))
-            })
+            .map(|(id, position)| DiffAnnotation::line(id, position))
             .collect();
         self.annotations = Rc::new(annotations);
     }
@@ -2123,10 +2382,7 @@ impl ReviewView {
         }
         self.hovered_line = Some(position.clone());
         let can_comment = self.can_comment_lines();
-        let commentable = can_comment
-            && self
-                .review_position(position)
-                .is_some_and(|line| self.line_commentable(&line));
+        let commentable = can_comment && self.line_commentable(position);
         self.comment_marker =
             commentable.then(|| DiffGutterMarker::new(COMMENT_MARKER, position.clone()));
         can_comment
@@ -2166,14 +2422,7 @@ impl ReviewView {
             return;
         }
         let side = range.end_side();
-        let shown = DiffLinePosition::new(range.path().clone(), side, range.end());
-        let Some(position) = self.review_position(&shown) else {
-            window.push_notification(
-                Notification::info(tr().comment_line_gone_since_viewed.clone()),
-                cx,
-            );
-            return;
-        };
+        let position = DiffLinePosition::new(range.path().clone(), side, range.end());
         if !self.line_commentable(&position) {
             window.push_notification(
                 Notification::info(tr().comment_line_far_from_change.clone()),
@@ -2642,3 +2891,7 @@ async fn load_review(
 #[cfg(test)]
 #[path = "review_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "scope_tests.rs"]
+mod scope_tests;

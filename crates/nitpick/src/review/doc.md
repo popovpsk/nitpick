@@ -3,7 +3,8 @@
 One review: a branch comparison, a merge request (a GitLab merge request or a GitHub pull
 request, through `forge`) or the uncommitted changes of the work tree, loaded into a file
 tree, a diff of one file at a time, per-file "viewed" marks, an optional blame of the shown
-file, for a merge request its discussions, and a side panel with the review assistant.
+file, for a merge request its discussions, a side panel with the review assistant, and the
+review's last overview, which the tree can show as reading blocks.
 `ReviewView` is the entity; the window creates one per opened review.
 
 Not here: choosing what to review (`workspace/start.rs`), the git operations
@@ -21,9 +22,10 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   each file's section (`review_core::file_spans`); line maps (plus the shown patch's map
   with "ignore whitespace"), fingerprints, tree), `LoadedReview::diff_file` (parses one
   file's section into a `DiffFile` with `review_core::language_override` applied),
+  `LoadedReview::diff_file_runs` (the same for a part of the file: only some of its runs, cut
+  by `review_core::sub_patch`), `ReviewFile::run_keys` (each run's content key),
   `MrContext` / `MrRefs`, `forge_remote` / `ForgeRemote`, `resolve_mr_refs`,
-  `comparison_for_mr`; `interdiff` (one file's diff from the
-  version viewed before to the current blob, `Interdiff`).
+  `comparison_for_mr`.
 - `model_grammars.rs` — `register_highlight_queries`: highlight queries for grammars
   gpui-component links without one (C#, Swift, CMake from their grammar crates; C++ as
   the C++ query plus C's; proto and GraphQL from `../../queries/*/highlights.scm`), and the
@@ -39,8 +41,16 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   produces syntax colors.
 - `viewed.rs` — `SharedViewed`: one `ViewedStore` entity per repository for the whole app,
   filled from `app_db` in the background; each mark is written to the database at once.
-- `tree_panel.rs` — the file tree panel (`uniform_list` of precomputed `TreeRow`s) and its
-  keyboard handling.
+- `tree_panel.rs` — the file tree panel (precomputed `TreeRow`s in a `uniform_list`, or in a
+  `list` in block mode), its block headers and their menu, the view options (the Blocks switch among them), and its keyboard
+  handling.
+- `overview.rs` — the review's overview (`ReviewOverview`, owned by `ReviewView`): the stored
+  one read from `app_db` (`load_overview`), a new one saved on `AgentEvent::OverviewWritten`
+  (`overview_written`), parse and layout on the background executor (`request_layout` →
+  `install_layout`), the tree's block sections (`Section`, `SectionKey`, `rebuild_sections`,
+  `BlockHeading`), the navigation entries and the current block, opening a block from the
+  card (`open_block`), and the card's summary pushed to the panel (`overview_card`,
+  `OverviewCard`, `StoredContext`).
 - `diff_panel_tests.rs` — where the tree header drops the count and shrinks the bar.
 - `diff_panel.rs` — the review header (branch pickers with pull buttons, the MR, or the work
   tree; the commits button), the viewed progress widget the tree header shows
@@ -154,13 +164,20 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   read off the UI thread, the per-file counts for the tree, line hits as `Diff` decorations,
   the overlay bar), `FindSource`.
 - `find_match.rs` — the pure part of find: `TextSource`, `FindText` (lines as written and
-  lowercased), `Hit`, `find_hits`, `hit_lines`, `seed_query`, `query_for`, `start_hit`.
+  lowercased), `Hit`, `find_hits`, `hit_lines`, `seed_query`, `query_for`, `start_hit`,
+  `is_blob`.
 - `find_match_tests.rs` — which selections seed the query, which hit comes first, several-line
   hits in each reading, case.
-- `since_viewed.rs` — the "since last view" mode: which files were viewed at an earlier
-  version (`seen_before`), loading and installing the `Interdiff`, line positions between
-  it and the request's diff (`shown_position`, `review_position`, `reveal_line`), the
-  toolbar toggle and the tree badge.
+- `scope.rs` — what part of a file is viewed and shown: the per-run viewed state
+  (`viewed_state` / `files_viewed`, `ViewedState`, `scope_state`, `entry_viewed`), marking a
+  file or some of its runs (`mark`, `plan_marks`, `toggle_scope_viewed`,
+  `toggle_current_viewed`), what the user unmarked by hand (`kept_keys`, `is_kept_unviewed`),
+  which runs the diff shows (`wanted_runs`, `install_content`,
+  `sync_scope`, `shown_changes`), the "Whole file" and "Since last view" toggles, widening
+  the view for a line it does not show (`widen_for`, `reveal_line`) and the tree's partly
+  viewed badge.
+- `scope_tests.rs` — marking blocks and files and what stays viewed after a new version,
+  run states, the runs a view shows.
 - `file_actions.rs` — `CopyPath`, `OpenInEditor` (a target outside the checkout, through a
   symlink, is refused; with no editor command a `launchable` file — a script, binary, app
   bundle or shortcut — is revealed in the file manager, `reveal_invocation`, instead of being
@@ -194,30 +211,41 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 ## Spec
 
 - Diff content: `install_content` is the one place a file's diff goes into the `DiffState`:
-  the review's own file (`diff_file`, parsed on the UI thread when it is shown), or the `Interdiff` when "since last view" applies to the
-  file. While an interdiff loads the state is empty (`content_pending`), and change steps
-  wait; a cross-file step remembers its direction (`pending_jump`) and a reveal (a thread,
-  a draft, the composer: `reveal_line`) its line (`pending_scroll`), and they land once it
-  is in.
-- "Since last view" (`since_mode`, view state, off by default): a file whose current
-  fingerprint is not marked viewed in the store but an older version of it is
-  (`ViewedStore::viewed_versions_except`, newest first, skipping versions with the current
-  new blob, which would have nothing to show) is "seen before": it gets a clock badge
-  in the tree while unviewed, and the toolbar shows the toggle while it is shown (viewed or
-  not). With the toggle on such a file shows `git diff <viewed new blob> <current new blob>`
-  (full context, the review's whitespace setting, named after the file), or a "nothing
-  changed" state when the blobs match; blame is off for it, and find and change navigation
-  follow it. Comments stay on: its new side is the request's new side, so threads, drafts
-  and the composer keep the request's coordinates and are drawn through `shown_position`
-  (a new line as is, an old line at its context line's new number, a removed line not at
-  all), and a line picked in it goes back through `review_position` (an old line of the
-  interdiff via its own map; a line only the viewed version has, or one the request's own
-  map lacks because a huge review fell back to 3 lines of context, explains itself and
-  opens nothing). Revealing a thread, a draft or the composer it cannot draw (or any, when
-  nothing changed) switches the mode off first. Lines folded in it stay folded with their
-  threads until revealed. Not for the work-tree review (its blobs are
-  hashed without being written) or binary files; a failed comparison (a blob gone after a
-  force push and gc) notifies once and drops that version from the candidates.
+  the review's own file (`diff_file`, parsed on the UI thread when it is shown), or a part of
+  it, only some runs with `SCOPE_CONTEXT` (3) lines of context around each
+  (`diff_file_runs`), when the view is scoped (`shown_runs`): to the current block's runs in
+  block mode unless "Whole file" is on, and to the runs not viewed yet when "Since last view"
+  is on; both intersect, and a scope that holds every run is the whole file. The part keeps
+  the file's real line numbers, so threads, drafts, the composer, blame, links and find use
+  the review's coordinates unchanged; a line outside the part is not in the `DiffState`
+  (`has_line`), and revealing one (a thread, a draft, the composer, a `diff:` link, a find hit)
+  turns "Since last view" off first and, when the line is still not shown, "Whole file" on
+  (`widen_for`). A part whose cut fails to parse shows the whole file (`shown_runs` stays
+  unset). Change navigation walks the shown runs (`shown_changes`).
+  The scope is computed when a file or block is opened, when a toggle changes and when the
+  blocks themselves change (the switch, a new layout or stored overview: `sync_scope` after
+  each), never when marks change, so marking what is shown never makes it disappear, and what
+  the Viewed button marks is always what is shown. Find counts hits in the whole file; stepping
+  to one the part does not show widens it. In a part, a Vue `<script>` hunk cut away from its
+  tag highlights as template text, and a blame chip shows only on blocks the full diff would
+  start.
+- Viewed runs: besides the file marks (`path` + blob pair, below), each run of a file can be
+  marked on its own, keyed by its content (`ReviewFile::run_keys`, `run_fingerprint`). A file
+  is viewed when its file mark covers it or every run is marked; partly viewed when some runs
+  are; marking a whole file writes its file mark and every run, so after a push the runs the
+  push did not touch stay viewed and the file comes back partly viewed, with only the new or
+  changed runs left (`plan_marks`). A key is the run's content and its ordinal among identical
+  runs of the file, so an identical run added above an old one takes over its mark; keys come
+  from the shown patch, so toggling "ignore whitespace" can lose the partial marks of runs whose
+  boundaries change (file marks still hold). Marking the last unviewed runs writes the file mark too;
+  unmarking some runs of a file its file mark covers removes that mark (and the chain covering
+  it) and marks the other runs instead. A partly viewed file gets a half-filled badge in the
+  tree and the Viewed button shows a minus box. Unmarking a file by hand keeps it from
+  auto-mark as before.
+- "Since last view" (`since_mode`, view state, off by default) shows only the runs not viewed
+  yet; its toggle is in the toolbar while the shown file is partly viewed or the mode is on,
+  and a view with nothing left says so. It works the same with and without an overview, for
+  every review kind; there is no separate diff between versions any more.
 - Files filter: the search button in the Files header (`FindFile`, ⌘/Ctrl-P) slides out a
   field under the title; with text it replaces the tree with files visible in the tree,
   ranked by `review_core::rank` over (name, path) and drawn with the matched characters
@@ -252,8 +280,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   across file switches and recounts.
 - Every file of the review is searched too. When the bar opens, and after an install
   (`install_generation`), the text of every non-binary file of the request's diff is read
-  once into the bar's index on the background executor (the request's sides, not the
-  since-last-view interdiff; up to 256 MB counted twice for the two cases, the files past the
+  once into the bar's index on the background executor (the request's sides; up to 256 MB
+  counted twice for the two cases, the files past the
   limit are left out and logged). A changed query or case scans the index 120 ms later on the
   background executor; a result for an older query is dropped. The per-file counts tint the
   tree: a file with a hit, and a collapsed folder holding one, get a faint yellow background
@@ -333,8 +361,10 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   truncation with the base font, so a bolder run would be clipped and a lighter one would
   leave a gap before the counts.
 - `FileLabel` holds the toolbar's strings (path, counts, position, neighbours). It is rebuilt
-  at the start of the toolbar render only when the review `Rc`, the tree `Arc` or the shown
-  file changed, so a steady frame formats nothing; it keeps no translated text, so a
+  at the start of the toolbar render only when the review `Rc`, the tree `Arc`, the shown
+  file, the current block or `nav_generation` (bumped by a tree or section rebuild) changed, so
+  a steady frame formats nothing; in block mode the neighbours are the block entries' (the
+  arrows walk them), the position stays on unique files; it keeps no translated text, so a
   language switch needs no rebuild.
 - Added and deleted files (one column) are drawn without the change background
   (`change_background(false)`) and with `DiffChangeIndicator::Bars`, a thin line beside the
@@ -347,8 +377,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   review parses every section once at load for its counts and paths, drops it, and parses the
   shown file again on demand, keeping that one parse (`parsed`) so reinstalling the same file
   costs nothing. That parse runs on the UI thread, a pass the `DiffState` makes over the file
-  there anyway: off-thread it would leave the state empty and every line jump pending, as an
-  interdiff does. A section that does not parse to exactly one file fails the load, so
+  there anyway: off-thread it would leave the state empty and every line jump pending. A
+  section that does not parse to exactly one file fails the load, so
   `diff_file` failing later is only logged. With "ignore whitespace" the exact patch's maps
   are matched by path in order, since a type change (file ↔ symlink) gives two sections with
   the same path.
@@ -389,6 +419,90 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   for an added or removed line.
 - Tree rows are rebuilt when data changes (load, viewed, collapse, discussions), never in
   `render`; the list closure only reads them.
+- The overview (`overview.rs`) belongs to the review, not to the panel: laying it out needs
+  every file's runs, which only `ReviewView` has, and the panel never reads its parent. The
+  stored overview is read when the view is created; until the database answers no
+  `ReviewContext` is pushed, so the panel never decides about an automatic overview without
+  it. A new one arrives as `AgentEvent::OverviewWritten` (a completed turn whose text parsed),
+  is upserted into `app_db` and replaces the stored one; every later install reads the stored
+  row again and takes it when its `created_at` is newer than the one held, so another window on
+  the review sees it at its next load. The text is parsed with the enabled modules and laid out
+  (`review_core::overview::resolve`) on the background executor over owned copies of each
+  file's path, old path, `changes`, `+`/`-` and hidden flag; a result whose generation or
+  install is not the current one is dropped. It is laid out again on install (a new head, a
+  whitespace change, the work tree's reload), on a hidden-files change, on a new stored
+  overview and when the disabled modules change; never in the single-commit view, whose file
+  indices are another diff's (its layout is dropped). Until the new layout lands, an install
+  carries the old one over to the new review's file indices by path (`remap_layout`; runs past
+  a file's new count are dropped), so the tree stays in block mode and never points at another
+  review's files. The card summary (`overview_card`:
+  blocks with sizes and viewed counts, the rest, hidden candidates) is built
+  in `from_view`, so viewed changes reach it through `sync_agent`; the candidates' `check_hidden`
+  results are computed with the layout off the UI thread (`hidden_checks`), since each compiles
+  a matcher and walks every file, and a hidden-files change lays it out again; nothing of it is
+  stored.
+- Block mode: `settings.tree_blocks` (the Blocks switch in the Files header's view options,
+  global like `tree_mode` and orthogonal to tree/list) shows the tree as sections when the
+  stored overview has blocks (`blocks` stored with it), its layout has a block, and no single
+  commit is shown; otherwise the switch is disabled with its reason (blocks are for the whole
+  review, the change fits in one block, no overview yet). Sections are the laid-out blocks in
+  the overview's order, then "Everything else" (the rest; with "Show hidden files" also the
+  hidden files, muted); each has its own `FileTree` built with the current shape, over the
+  tracked files it got atoms of, so a file split by ranges appears in every block that got a run
+  of it. Rows come from `review_core::section_rows`: a header (`TreeRow::heading`: the number
+  in a small badge, the title wrapped to at most two lines, under it the file count and the
+  block's `+`/`−` in the success and danger colors, the meta line warning-colored with a
+  tooltip when over the limit; the depth, title and reason in the header's tooltip; a glance
+  block and the rest have a muted title; viewed progress at the right; a border above every
+  header but the first), then the section's rows indented one level. A header's height
+  depends on its title, so in block mode the tree is a `list` (`tree_list`, a `ListState`)
+  instead of the `uniform_list` (`tree_scroll`) the plain tree keeps: `rebuild_rows` splices
+  only the changed middle of the rows into it (common prefix and suffix compared by section,
+  node and path), so a fold or a mark never resets the scroll, and marks the spliced rows for
+  measuring (`remeasure_items`; a spliced row has no height until measured); a section
+  rebuild remeasures it. `reveal_tree_row` scrolls whichever is shown; in block mode it
+  scrolls again two frames later (`on_next_frame` inside `on_next_frame`: next-frame callbacks
+  run before that frame's draw), once the spliced rows have heights; `TreeRow::section` says which section's tree `node`
+  belongs to, and every consumer of a node goes through `section_tree` (`toggle_dir`,
+  `toggle_row_viewed`, `visible_row_of`, `tree_node` and the row menu). Section collapse is
+  `ReviewOverview::collapsed` and folders `folded`, both keyed by `SectionKey` (the overview's
+  block index, or the rest) and path, held by the window, reset when the stored text changes
+  (glance blocks start collapsed) and kept across reloads with the same text. A header toggles
+  on click, Enter, h / l; space / v marks its runs; its menu marks the block viewed or
+  unviewed and collapses or expands everything; collapse all / expand all fold the sections
+  too. Inside a block a file row is viewed when the block's runs of that file are
+  (`entry_viewed`, `section_viewed`), so a split file shows its own progress in each block, and a
+  folder's progress counts those rows.
+- Current block (`ReviewOverview::current`): a file opened from a block row, the card or
+  navigation sets it; a file opened any other way (`diff:` link, ⌘P, the hidden list, a
+  thread) keeps the current block when it holds the file, else takes the first block that does
+  (`section_for`); a rebuild of the sections (the switch turned on, a new layout) keeps it when
+  it holds the shown file, else takes the first block that does. `install` clears
+  `current_file` before the tree is rebuilt, since the old index may name another file of the
+  new review. Only the row (current block, file) is highlighted as current; with the current
+  block collapsed the tree selection stays where it was (else on that block's header) rather
+  than moving to another block's row of the same file. A load that opens the first unviewed
+  file in block mode opens the first unviewed entry, on its block. Navigation in
+  block mode walks the (section, file) entries in display order, tracked files only
+  (`overview.entries`): next/previous file, the cross-file step (landing on the first or last
+  change the view shows) and "next unviewed", which skips entries already viewed; a split file
+  is visited once per block;
+  from a file that is not an entry (a hidden one) the step goes to the entry of its neighbour in
+  tree order. `progress()` and the toolbar's `n / m` stay on unique files.
+  Opening an entry shows only the block's runs of that file (Diff content, above) with the
+  change cursor on the first one; with "Whole file" on it shows the file and scrolls to the
+  block's first run, unless the rendered Markdown is shown. The Viewed button, space in the
+  diff and auto-mark act on the entry: the block's runs of the file, or the whole file with
+  "Whole file" on or outside block mode; auto-mark marks the entry being left (another file
+  or another block of the same file) after the dwell time, so block 1 never marks the runs
+  block 2 still has to show. `collapse_viewed_folders` folds finished folders inside a block
+  and the block whose entries are all viewed. An outdated overview (written for another head) keeps the mode and
+  puts a quiet "overview for an older head" in the Files header.
+- A card click (`AgentEvent::OpenBlock`) opens the block's first unviewed file (in the block's
+  tree order; the first when all are viewed) on its first run and makes the block current,
+  without touching the setting. From the single-commit view it parks the block
+  (`ReviewOverview::pending`), returns to all changes like a `diff:` link and opens it once the
+  layout is in.
 - Default keys live in `keymap.rs` and can be changed in Settings; the contexts below are
   what the registry binds. Key bindings in the tree (context `ReviewTree`) are single letters (`j/k/h/l`, `space`/`v`,
   `n/p` for the next/previous file); anywhere in the review (context `Review`) they are
@@ -414,8 +528,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   gpui-component's `DiffState`, hence the cursor and the scroll detection.
 - Auto-mark (`auto_mark_viewed`): leaving a file for another marks it viewed if it was shown
   for at least `AUTO_MARK_DWELL` (0.5 s); each decision is logged at debug level, so running through the tree with j/k marks nothing,
-  and unless the user unmarked it by hand (`kept_unviewed`, keyed by path + fingerprint so it
-  survives reloads of this review). Reloads and the first file of a load never mark anything.
+  and unless the user unmarked it by hand (`kept_unviewed`, keyed by path + run fingerprint,
+  or file fingerprint for a file without runs, so unmarking one block's part leaves another
+  block's part to auto-mark, and it survives reloads of this review). Reloads and the first file of a load never mark anything.
 - A reload that finds the same files with the same fingerprints (and the same whitespace and
   context setting) changes nothing, and a reload that keeps the shown file's fingerprint
   keeps its `DiffState`, so the work-tree reload on window activation does not reset the
@@ -623,12 +738,13 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   range that exists, on the old side for `L` links. In the single-commit view the link is parked
   in `pending_link`, the review returns to the whole comparison (`show_all_changes`, the same
   reload the commits picker's "All changes" does) and `install` resumes it once the new review is
-  in (dropped when the load fails or a commit is still shown); a second click meanwhile replaces
-  the parked link instead of starting another return. With "since last view" on and an interdiff
-  for the target file, the mode is switched off first (synchronously) because its line numbers
-  differ; the scroll is skipped while content is still pending, which after that switch it never is.
+  in (dropped when the load fails or a commit is still shown), or, with Blocks on and the
+  layout still resolving (`ReviewOverview::resolving`), once it lands, since the layout narrows
+  the file to a block's part; a second click meanwhile replaces
+  the parked link instead of starting another return. A line the view does not show (a block's
+  part, "Since last view") widens it to the whole file first (`widen_for`).
   `AskAgent` puts a link to the selection into the assistant's input; the selection is not
-  linked in the single-commit view or on the old side of an interdiff (`agent/doc.md`). The
+  linked in the single-commit view (`agent/doc.md`). The
   diff area has a context menu with that one item while the assistant is enabled (the selection
   is captured when it opens, because a click on the item clears the text selection); the hover
   callback that tracks the hovered line therefore runs without comments too, and only asks for
@@ -688,7 +804,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   is `code_for`, the current file only, not the setting: opening another file renders again,
   and the toolbar button (selected while the view shows) renders this file again. `AddComment`
   does nothing while the view shows, since the hidden diff's selection is not what the user
-  sees. "Since last view" does not apply: the view always shows the request's diff.
+  sees. The block's part and "Since last view" do not apply: the view always renders the
+  whole file.
 - Image preview: a binary file (`ReviewFile::binary`) whose existing sides all have an image
   extension (png, jpg/jpeg, gif, webp, bmp, svg, ico, tif/tiff: what gpui's `ImageFormat`
   decodes) shows "Before" and "After" panes instead of the `Diff`; an added file only After,
@@ -834,7 +951,12 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - Find in file tints whole lines, not the matched text, since the `Diff` exposes line
   decorations only; nothing in gpui-component is patched.
 - "Since last view" is a toggle the reviewer turns on, not the default view of a changed
-  file, and it never marks anything.
+  file, and it never marks anything. It filters the review's own diff to the runs not viewed
+  yet rather than diffing two versions of the file, so it shares the review's line numbers,
+  comments and navigation, and is the same machinery as a block's part.
+- Viewed marks are per run as well as per file (owner's call): a block of a split file is
+  marked on its own, and a push leaves the untouched runs viewed. Old file marks keep counting
+  for every run of their version; the run marks live in the same table.
 - Blame is compact: one initials chip per run of a commit in the marker lane, details in the
   tooltip; not Zed's per-line author and date column.
 - Copy path, open in editor and open in browser live in context menus and key bindings, not
@@ -842,9 +964,18 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - The assistant is fed by push (`sync_agent`) rather than by reading `ReviewView` from the
   panel: the panel is updated from inside `ReviewView`'s own updates, and reading the parent
   back there would panic.
+- The overview is owned by `ReviewView`, not by the panel; the panel only reports a written
+  overview and draws the summary it is given.
+- Block mode is its own setting (`tree_blocks`), not a third `TreeMode`: an older binary
+  reading `"tree_mode": "blocks"` would fail to parse the settings and fall back to defaults,
+  token included. A click on a block in the card never changes it.
+- Opening a file from a block shows only the block's runs, with "Whole file" one click away
+  (owner's call); the toggle is a window-wide view state like "Since last view".
+- Block mode in the MVP: a split file's comment count and find tint are the file's in every
+  block.
 - A `diff:` link never edits what the user sees beyond the file and the scroll position: it
-  does not toggle the viewed mark, hide rules or settings. Leaving the single-commit view and the
-  interdiff is the one exception, because a link's line numbers only mean something in the whole
+  does not toggle the viewed mark, hide rules or settings. Leaving the single-commit view and
+  widening a partial view to the whole file are the exception, because a link's line numbers only mean something in the whole
   comparison; showing a rendered Markdown file as code for a link with a line is the same kind
   of step, and it leaves the setting alone.
 - Binary images show as before/after panes (GitLab's "2-up"), not swipe or onion skin.

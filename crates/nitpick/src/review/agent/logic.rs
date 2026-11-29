@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ::agent::brief::{self, Brief, Thread};
 use ::agent::shown::{ShownKind, shown};
 use ::agent::{Entry, EntryRole, Event, Failure, FailureKind, Outcome, prompt};
 use app_db::AgentSession;
+use review_core::overview;
 use ui_resources::i18n::Strings;
 
 use super::messages::{Kind, Role};
@@ -19,8 +20,12 @@ pub(super) enum OverviewState {
     Outdated { stored: String },
 }
 
-pub(super) fn overview_state(latest: Option<&str>, head: &str) -> OverviewState {
-    match latest {
+pub(super) fn overview_state(
+    stored: Option<&str>,
+    window: Option<&str>,
+    head: &str,
+) -> OverviewState {
+    match stored.or(window) {
         None => OverviewState::None,
         Some(stored) if stored == head => OverviewState::Current,
         Some(stored) => OverviewState::Outdated {
@@ -43,7 +48,7 @@ pub(super) fn load_action(
     resumable: bool,
 ) -> LoadAction {
     match state {
-        OverviewState::None if resumable => LoadAction::Nothing,
+        OverviewState::None | OverviewState::Outdated { .. } if resumable => LoadAction::Nothing,
         OverviewState::None if auto => LoadAction::Overview,
         OverviewState::Outdated { .. } if auto && !local => LoadAction::Update,
         _ => LoadAction::Nothing,
@@ -53,8 +58,13 @@ pub(super) fn load_action(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Request {
     Overview,
-    Update { old_head: String },
-    Chat { prompt: String },
+    Update {
+        old_head: String,
+        previous: Option<String>,
+    },
+    Chat {
+        prompt: String,
+    },
 }
 
 impl Request {
@@ -65,10 +75,11 @@ impl Request {
         }
     }
 
-    pub(super) fn for_overview_button(state: &OverviewState) -> Request {
+    pub(super) fn for_overview_button(state: &OverviewState, previous: Option<&str>) -> Request {
         match state {
             OverviewState::Outdated { stored } => Request::Update {
                 old_head: stored.clone(),
+                previous: previous.map(str::to_owned),
             },
             _ => Request::Overview,
         }
@@ -85,12 +96,13 @@ pub(super) fn compose(
     moved_from: Option<&str>,
 ) -> String {
     match request {
-        Request::Overview => prompt::with_brief(brief, &prompt::overview_task()),
-        Request::Update { old_head } => {
+        Request::Overview => prompt::with_brief(brief, &prompt::overview_task(no_blocks(brief))),
+        Request::Update { old_head, previous } => {
+            let previous = previous.as_deref();
             let task = if local {
-                prompt::local_update_task()
+                prompt::local_update_task(previous, no_blocks(brief))
             } else {
-                prompt::update_task(old_head, head)
+                prompt::update_task(old_head, head, previous, no_blocks(brief))
             };
             prompt::with_brief(brief, &task)
         }
@@ -119,6 +131,22 @@ pub(super) fn compose_chat(
     }
     let changed = unseen_threads(brief, seen);
     prompt::with_new_comments(&changed, text)
+}
+
+pub(super) fn no_blocks(brief: &Brief) -> bool {
+    let hidden: HashSet<&str> = brief.hidden.iter().map(String::as_str).collect();
+    overview::fits_one_block(
+        brief
+            .files
+            .iter()
+            .filter(|file| !hidden.contains(file.path.as_str()))
+            .map(|file| file.added.unwrap_or(0) + file.removed.unwrap_or(0)),
+    )
+}
+
+pub(super) fn written_blocks(text: &str, no_blocks: bool) -> Option<(bool, usize)> {
+    let parsed = overview::parse(text, &overview::Module::ALL, true)?;
+    Some((!no_blocks && parsed.has_blocks(), parsed.blocks.len()))
 }
 
 pub(super) fn unseen_threads(brief: &Brief, seen: &HashMap<String, u64>) -> Vec<Thread> {
@@ -301,6 +329,7 @@ pub(super) struct Launching {
     pub command: String,
     pub model: Option<String>,
     pub instructions: String,
+    pub modules: Vec<overview::Module>,
 }
 
 impl Launching {
@@ -309,8 +338,10 @@ impl Launching {
         command: &str,
         model: Option<&str>,
         instructions: &str,
+        modules: &[overview::Module],
     ) -> Self {
         Self {
+            modules: modules.to_vec(),
             profile: profile.trim().to_owned(),
             command: command.trim().to_owned(),
             model: model
@@ -358,6 +389,7 @@ pub(super) struct Restored {
     pub kind: Kind,
     pub head: String,
     pub text: String,
+    pub blocks: Option<usize>,
 }
 
 pub(super) fn restored(entries: &[Entry], fallback_head: &str) -> Vec<Restored> {
@@ -381,6 +413,7 @@ pub(super) fn restored(entries: &[Entry], fallback_head: &str) -> Vec<Restored> 
                         kind: Kind::Chat,
                         head: head.clone(),
                         text: decoded.text,
+                        blocks: None,
                     });
                 }
             }
@@ -388,11 +421,16 @@ pub(super) fn restored(entries: &[Entry], fallback_head: &str) -> Vec<Restored> 
                 if entry.text.trim().is_empty() {
                     continue;
                 }
+                let blocks = (answer_kind == Kind::Overview)
+                    .then(|| written_blocks(&entry.text, false))
+                    .flatten()
+                    .map(|(_, count)| count);
                 out.push(Restored {
                     role: Role::Assistant,
                     kind: answer_kind,
                     head: head.clone(),
                     text: entry.text.clone(),
+                    blocks,
                 });
             }
         }

@@ -1,10 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use ::agent::brief::{self, Brief};
 use ::agent::{Event, Launch, Session, prompt};
 use forge::ForgeKind;
 use git_repo::Repo;
+use review_core::overview::{self, FileInput, Module};
 use review_core::{LineKind, Side, diff_link};
 use rstest::rstest;
 
@@ -147,7 +148,7 @@ fn flow(harness: &Harness, config: &Config, mr: &Mr, report: &mut Report) {
     } else {
         config.language.trim()
     };
-    let rules = prompt::instructions(language, mr.workdir.disk_matches_head, "");
+    let rules = prompt::instructions(language, mr.workdir.disk_matches_head, "", &Module::ALL);
     let limits = config.timeouts;
     let scratch_one = tempfile::tempdir().expect("a scratch folder");
     let launch = Launch {
@@ -180,7 +181,7 @@ fn flow(harness: &Harness, config: &Config, mr: &Mr, report: &mut Report) {
     report.record(
         "overview",
         if overview_ok {
-            Ok(link_notes(&overview.text, &mr.review))
+            format_notes(&overview.text, &mr.review)
         } else {
             Err(format!(
                 "ended {} with {} chars",
@@ -262,6 +263,7 @@ fn flow(harness: &Harness, config: &Config, mr: &Mr, report: &mut Report) {
     let update_prompt = logic::compose(
         &Request::Update {
             old_head: mr.review.base_sha.clone(),
+            previous: Some(overview.text.clone()).filter(|text| !text.trim().is_empty()),
         },
         &mr.brief,
         false,
@@ -275,7 +277,7 @@ fn flow(harness: &Harness, config: &Config, mr: &Mr, report: &mut Report) {
     report.record(
         "update",
         if update.completed() && !update.text.trim().is_empty() {
-            Ok(link_notes(&update.text, &mr.review))
+            format_notes(&update.text, &mr.review)
         } else {
             Err(format!("ended {}", update.describe()))
         },
@@ -287,6 +289,7 @@ fn flow(harness: &Harness, config: &Config, mr: &Mr, report: &mut Report) {
         language,
         mr.workdir.disk_matches_head,
         &format!("When the user asks for the codeword, answer with exactly: {code}"),
+        &Module::ALL,
     );
     let scratch_three = tempfile::tempdir().expect("a scratch folder");
     let launch = Launch {
@@ -401,6 +404,68 @@ fn pick_selection(review: &LoadedReview, cwd: &Path) -> Option<PendingSelection>
                 &selected,
             ))
         })
+}
+
+fn format_notes(text: &str, review: &LoadedReview) -> Check {
+    let Some(parsed) = overview::parse(text, &Module::ALL, true) else {
+        return Err("the answer is not in the overview format (it would show as markdown)".into());
+    };
+    let files: Vec<FileInput> = review
+        .files
+        .iter()
+        .map(|file| FileInput {
+            path: file.path.to_string(),
+            old_path: (file.old_path != file.path).then(|| file.old_path.to_string()),
+            runs: file.changes.clone(),
+            added: file.additions,
+            removed: file.deletions,
+            hidden: false,
+        })
+        .collect();
+    let layout = overview::resolve(&parsed, &files);
+    let mut seen = HashSet::new();
+    let placements = layout
+        .blocks
+        .iter()
+        .flat_map(|block| &block.files)
+        .chain(&layout.rest);
+    for placement in placements {
+        let atoms: Vec<Option<usize>> = if placement.runs.is_empty() {
+            vec![None]
+        } else {
+            placement.runs.iter().copied().map(Some).collect()
+        };
+        for atom in atoms {
+            if !seen.insert((placement.file, atom)) {
+                return Err(format!(
+                    "run {atom:?} of file {} is placed twice",
+                    placement.file
+                ));
+            }
+        }
+    }
+    let atoms: usize = files.iter().map(|file| file.runs.len().max(1)).sum();
+    if seen.len() != atoms {
+        return Err(format!("{} of {atoms} runs placed", seen.len()));
+    }
+    let links: usize = parsed.blocks.iter().map(|block| block.links.len()).sum();
+    let over = layout.blocks.iter().filter(|block| block.over).count();
+    let mut notes = vec![
+        format!(
+            "gist: {}, {} blocks ({} careful or skim), {links} links, {} hidden candidates",
+            yes(parsed.gist.is_some()),
+            parsed.blocks.len(),
+            parsed.substantive_blocks(),
+            parsed.hidden.len()
+        ),
+        format!(
+            "laid out: {} blocks with files, {over} over the limit, {} files in the rest",
+            layout.blocks.len(),
+            layout.rest.len()
+        ),
+    ];
+    notes.extend(link_notes(text, review));
+    Ok(notes)
 }
 
 fn link_notes(text: &str, review: &LoadedReview) -> Vec<String> {

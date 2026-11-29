@@ -1,4 +1,5 @@
 use review_core::Side;
+use review_core::overview::Module;
 use rstest::rstest;
 
 use crate::brief::*;
@@ -7,6 +8,31 @@ use crate::shown::{Shown, ShownKind, shown};
 
 const HEAD: &str = "2222222222222222222222222222222222222222";
 const OLD: &str = "1111111111111111111111111111111111111111";
+const ALL: &[Module] = &[Module::Hidden];
+
+const LEGACY: &str = "\
+Write an overview of this change for the reviewer:
+1. What it does and why, in a few sentences.
+2. A suggested order to read it: a numbered list; each step links the code and says in one line
+   what to look at there. Start with what the rest depends on. Skip files the reviewer already viewed
+   or chose to ignore unless the change cannot be understood without them.
+3. Places that deserve a closer look, each with a link and the reason. Phrase them as things to
+   check or questions to ask, not as findings.
+Keep it under 600 words.
+";
+
+const LEGACY_UPDATE: &str = "The review moved from 1111111111111111111111111111111111111111 to \
+                             2222222222222222222222222222222222222222. Look at what changed between \
+                             them (git diff 1111111111111111111111111111111111111111 \
+                             2222222222222222222222222222222222222222) and update the overview. \
+                             Start with a short \"What changed since the last overview\" section.";
+
+const LEGACY_GENERIC: &str = "The review changed since the last overview. Look at what changed and \
+                              update the overview. Start with a short \"What changed since the last \
+                              overview\" section.";
+
+const LEGACY_LOCAL: &str =
+    "The working tree changed since the last overview. Re-read it and update the overview.";
 
 fn thread(id: &str, body: &str) -> Thread {
     Thread {
@@ -113,9 +139,12 @@ fn the_cut_threads_leave_a_count_line_that_is_stripped_too() {
     assert_eq!(shown(&text).text, "q");
 }
 
-#[test]
-fn an_overview_request_shows_no_text() {
-    let text = with_brief(&request("", Vec::new()), &overview_task());
+#[rstest]
+#[case::blocks(overview_task(false))]
+#[case::no_blocks(overview_task(true))]
+#[case::legacy(LEGACY.to_owned())]
+fn an_overview_request_shows_no_text(#[case] task: String) {
+    let text = with_brief(&request("", Vec::new()), &task);
     assert_eq!(
         shown(&text),
         Shown {
@@ -127,9 +156,13 @@ fn an_overview_request_shows_no_text() {
 }
 
 #[rstest]
-#[case::ids(update_task(OLD, HEAD), Some(HEAD))]
-#[case::unknown_ids(update_task("main", "feature"), Some(HEAD))]
-#[case::local(local_update_task(), None)]
+#[case::ids(update_task(OLD, HEAD, None, false), Some(HEAD))]
+#[case::unknown_ids(update_task("main", "feature", None, true), Some(HEAD))]
+#[case::with_previous(update_task(OLD, HEAD, Some("@gist Old.\n"), false), Some(HEAD))]
+#[case::local(local_update_task(Some("@gist Old.\n"), false), None)]
+#[case::legacy_ids(LEGACY_UPDATE.to_owned(), Some(HEAD))]
+#[case::legacy_generic(LEGACY_GENERIC.to_owned(), Some(HEAD))]
+#[case::legacy_local(LEGACY_LOCAL.to_owned(), None)]
 fn an_update_request_shows_no_text(#[case] task: String, #[case] head: Option<&str>) {
     let brief = if head.is_some() {
         request("", Vec::new())
@@ -227,7 +260,7 @@ fn a_selection_behind_a_brief_and_comments() {
 #[case::no_user_text("")]
 #[case::user_text_with_a_rule("Be brief.\n\n---\n\nMore.")]
 fn updated_instructions_are_dropped(#[case] user: &str) {
-    let rules = instructions("Russian", true, user);
+    let rules = instructions("Russian", true, user, ALL);
     let message = with_brief(&request("", Vec::new()), "q");
     let text = updated_instructions(&rules, &message);
     assert_eq!(shown(&text), chat("q", Some(HEAD)));
@@ -235,7 +268,7 @@ fn updated_instructions_are_dropped(#[case] user: &str) {
 
 #[test]
 fn the_earlier_instructions_separator_is_still_read() {
-    let rules = instructions("Russian", true, "");
+    let rules = instructions("Russian", true, "", ALL);
     let text = format!("{}{rules}\n---\nhello", updated_prefix());
     assert_eq!(shown(&text), chat("hello", None));
 }
@@ -248,6 +281,15 @@ fn updated_prefix() -> String {
 
 #[test]
 fn the_instructions_are_recognised() {
-    assert!(is_instructions(&instructions("", false, "x")));
+    assert!(is_instructions(&instructions("", false, "x", ALL)));
     assert!(!is_instructions("You are assisting me"));
+}
+
+#[test]
+fn a_question_that_starts_with_text_like_a_marker_is_a_question() {
+    let text = with_brief(&request("", Vec::new()), "What is [nitpick:overview]?");
+    assert_eq!(
+        shown(&text),
+        chat("What is [nitpick:overview]?", Some(HEAD))
+    );
 }

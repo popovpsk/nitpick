@@ -1,0 +1,729 @@
+use std::collections::HashSet;
+
+use rstest::rstest;
+
+use crate::line_map::{Change, LineKind, Side, Span, line_maps};
+use crate::overview::*;
+
+const ALL: &[Module] = &[Module::Hidden];
+
+const EXAMPLE: &str = "\
+@gist Moves sessions from cookies to JWT; the old path stays behind a flag.
+
+@block careful New token type
+Everything else is built on it. Look at how the lifetime is set.
+diff:src/auth/token.rs
+diff:src/auth/claims.rs#R1-R60
+
+@block careful Middleware check
+Decides who gets in; handlers trust it.
+diff:src/auth/middleware.rs
+diff:src/auth/claims.rs#R61-R120
+
+@block skim Token tests
+Describe the behaviour of the two blocks above.
+diff:tests/token.rs
+
+@block glance Rename Session → AuthSession
+Mechanical rename across the module, no logic changes.
+diff:src/handlers/
+
+@hidden src/gen/schema.rs
+Generated from proto/schema.proto: \"DO NOT EDIT\" header, changes together with it.
+pattern: src/gen/**
+";
+
+fn link(path: &str) -> Link {
+    Link {
+        path: path.to_owned(),
+        range: None,
+        folder: false,
+    }
+}
+
+fn ranged(path: &str, side: Side, first: u32, last: u32) -> Link {
+    Link {
+        path: path.to_owned(),
+        range: Some((side, first, last)),
+        folder: false,
+    }
+}
+
+fn folder(path: &str) -> Link {
+    Link {
+        path: path.to_owned(),
+        range: None,
+        folder: true,
+    }
+}
+
+fn parsed(text: &str) -> Overview {
+    parse(text, ALL, true).expect("an overview")
+}
+
+#[test]
+fn the_example_parses_into_its_parts() {
+    let overview = parsed(EXAMPLE);
+    assert_eq!(
+        overview.gist.as_deref(),
+        Some("Moves sessions from cookies to JWT; the old path stays behind a flag.")
+    );
+    assert_eq!(overview.blocks.len(), 4);
+    let first = &overview.blocks[0];
+    assert_eq!(first.depth, Depth::Careful);
+    assert_eq!(first.title.as_deref(), Some("New token type"));
+    assert_eq!(
+        first.why,
+        "Everything else is built on it. Look at how the lifetime is set."
+    );
+    assert_eq!(
+        first.links,
+        vec![
+            link("src/auth/token.rs"),
+            ranged("src/auth/claims.rs", Side::New, 1, 60)
+        ]
+    );
+    assert_eq!(overview.blocks[2].depth, Depth::Skim);
+    assert_eq!(overview.blocks[3].depth, Depth::Glance);
+    assert_eq!(overview.blocks[3].links, vec![folder("src/handlers")]);
+    assert_eq!(
+        overview.hidden,
+        vec![HiddenCandidate {
+            path: "src/gen/schema.rs".to_owned(),
+            evidence: "Generated from proto/schema.proto: \"DO NOT EDIT\" header, changes together with it."
+                .to_owned(),
+            pattern: "src/gen/**".to_owned(),
+        }]
+    );
+    assert_eq!(overview.substantive_blocks(), 3);
+    assert!(overview.has_blocks());
+}
+
+#[test]
+fn an_introduction_and_fences_are_dropped() {
+    let text = "Sure, here is the overview.\n\n```\n@gist One thing.\n@block careful A\nWhy.\ndiff:a.rs\n```\nHope it helps.\n";
+    let overview = parsed(text);
+    assert_eq!(overview.gist.as_deref(), Some("One thing."));
+    assert_eq!(overview.blocks.len(), 1);
+    assert_eq!(overview.blocks[0].links, vec![link("a.rs")]);
+    assert_eq!(overview.blocks[0].why, "Why.");
+}
+
+#[test]
+fn an_unknown_at_word_is_plain_text_of_the_reason() {
+    let text = "@block careful Overrides\nEvery @Override here changes dispatch.\n@user asked for it.\ndiff:a.rs\n";
+    let overview = parsed(text);
+    assert_eq!(overview.blocks.len(), 1);
+    assert_eq!(
+        overview.blocks[0].why,
+        "Every @Override here changes dispatch. @user asked for it."
+    );
+}
+
+#[rstest]
+#[case::unknown_depth("@block deep Title here\n", Depth::Skim, Some("deep Title here"))]
+#[case::no_depth("@block Title here\n", Depth::Skim, Some("Title here"))]
+#[case::no_title("@block glance\n", Depth::Glance, None)]
+#[case::nothing("@block\n", Depth::Skim, None)]
+#[case::bracketed("@block [careful] — Title\n", Depth::Careful, Some("Title"))]
+#[case::capitalised("@block Careful Title\n", Depth::Careful, Some("Title"))]
+#[case::bold("**@block careful Title**\n", Depth::Careful, Some("Title"))]
+fn block_headers_are_read_leniently(
+    #[case] text: &str,
+    #[case] depth: Depth,
+    #[case] title: Option<&str>,
+) {
+    let overview = parsed(text);
+    assert_eq!(overview.blocks[0].depth, depth);
+    assert_eq!(overview.blocks[0].title.as_deref(), title);
+}
+
+#[test]
+fn the_first_gist_wins() {
+    let overview = parsed("@gist First.\n@gist Second.\n");
+    assert_eq!(overview.gist.as_deref(), Some("First."));
+}
+
+#[test]
+fn a_gist_may_continue_on_the_next_line() {
+    let overview = parsed("@gist\nMoves sessions\nto JWT.\n\nNot part of it.\n");
+    assert_eq!(overview.gist.as_deref(), Some("Moves sessions to JWT."));
+}
+
+#[rstest]
+#[case::bare("diff:src/a.rs", link("src/a.rs"))]
+#[case::dash("- diff:src/a.rs", link("src/a.rs"))]
+#[case::star("* diff:src/a.rs", link("src/a.rs"))]
+#[case::numbered("1. diff:src/a.rs", link("src/a.rs"))]
+#[case::backticks("`diff:src/a.rs#R3-R9`", ranged("src/a.rs", Side::New, 3, 9))]
+#[case::markdown("- [the token](diff:src/a.rs#L4)", ranged("src/a.rs", Side::Old, 4, 4))]
+#[case::text_after(
+    "diff:src/a.rs#R1-R5 — the constructor",
+    ranged("src/a.rs", Side::New, 1, 5)
+)]
+#[case::text_before("See diff:src/a.rs, then the rest", link("src/a.rs"))]
+#[case::encoded("diff:src/my%20file.rs", link("src/my file.rs"))]
+#[case::folder_with_slash("diff:src/handlers/", folder("src/handlers"))]
+#[case::folder_with_range("diff:src/handlers/#R1-R9", folder("src/handlers"))]
+#[case::space_after_the_scheme("diff: src/a.rs#R2", ranged("src/a.rs", Side::New, 2, 2))]
+#[case::trailing_colon("diff:src/a.rs:", link("src/a.rs"))]
+fn diff_lines_are_read_leniently(#[case] line: &str, #[case] expected: Link) {
+    let overview = parsed(&format!("@block careful A\nWhy.\n{line}\n"));
+    assert_eq!(overview.blocks[0].links, vec![expected]);
+}
+
+#[rstest]
+#[case::english("The diff: it adds a type.")]
+#[case::russian("Небольшой diff: только переименования.")]
+fn the_word_diff_in_a_reason_is_not_a_link(#[case] line: &str) {
+    let overview = parsed(&format!(
+        "@block careful A\n{line}\nMore why.\ndiff:src/a.rs\n"
+    ));
+    assert_eq!(overview.blocks[0].why, format!("{line} More why."));
+    assert_eq!(overview.blocks[0].links, vec![link("src/a.rs")]);
+}
+
+#[test]
+fn a_folder_without_a_slash_is_a_file_link_until_resolved() {
+    let overview = parsed("@block glance A\ndiff:src/handlers\n");
+    assert_eq!(overview.blocks[0].links, vec![link("src/handlers")]);
+}
+
+#[test]
+fn text_after_the_first_link_of_a_block_is_dropped() {
+    let overview =
+        parsed("@block careful A\nWhy.\ndiff:a.rs\nThis is a closing remark.\ndiff:b.rs\n");
+    assert_eq!(overview.blocks[0].why, "Why.");
+    assert_eq!(overview.blocks[0].links, vec![link("a.rs"), link("b.rs")]);
+}
+
+#[test]
+fn an_unfinished_line_waits_for_its_end_while_streaming() {
+    let text = "@gist Moves sessions.\n@block careful New tok";
+    let streaming = parse(text, ALL, false).unwrap();
+    assert!(streaming.blocks.is_empty());
+    let done = parse(text, ALL, true).unwrap();
+    assert_eq!(done.blocks[0].title.as_deref(), Some("New tok"));
+    assert_eq!(parse("@gist Half a sent", ALL, false), None);
+}
+
+#[test]
+fn russian_text_is_kept() {
+    let overview = parsed(
+        "@gist Переводит сессии на JWT.\n@block careful Новый тип токена\nНа нём всё держится.\ndiff:src/токен.rs\n",
+    );
+    assert_eq!(overview.gist.as_deref(), Some("Переводит сессии на JWT."));
+    assert_eq!(
+        overview.blocks[0].title.as_deref(),
+        Some("Новый тип токена")
+    );
+    assert_eq!(overview.blocks[0].why, "На нём всё держится.");
+    assert_eq!(overview.blocks[0].links, vec![link("src/токен.rs")]);
+}
+
+#[rstest]
+#[case::short("short", 10, "short", false)]
+#[case::exact("abcde", 5, "abcde", false)]
+#[case::long("abcdef", 5, "abcde\u{2026}", true)]
+#[case::russian("приветствие", 6, "привет\u{2026}", true)]
+#[case::trailing_space("ab   cd", 3, "ab\u{2026}", true)]
+fn clipping_counts_characters(
+    #[case] text: &str,
+    #[case] max: usize,
+    #[case] shown: &str,
+    #[case] cut: bool,
+) {
+    assert_eq!(clip(text, max), (shown.to_owned(), cut));
+}
+
+#[test]
+fn a_disabled_module_is_filtered_out() {
+    let overview = parse(EXAMPLE, &[], true).unwrap();
+    assert!(overview.hidden.is_empty());
+    assert_eq!(overview.blocks.len(), 4);
+}
+
+#[test]
+fn a_disabled_module_still_closes_the_block_before_it() {
+    let text = "@block careful A\nWhy.\ndiff:a.rs\n@hidden gen.rs\nGenerated.\ndiff:b.rs\n";
+    let overview = parse(text, &[], true).unwrap();
+    assert_eq!(overview.blocks[0].links, vec![link("a.rs")]);
+}
+
+#[rstest]
+#[case::plain_markdown(
+    "## Overview\n\nThis change moves sessions.\n\n1. Read [token](diff:a.rs).\n"
+)]
+#[case::only_modules("@hidden gen.rs\nGenerated.\n")]
+#[case::empty("")]
+fn a_text_without_gist_and_blocks_is_markdown(#[case] text: &str) {
+    assert_eq!(parse(text, ALL, true), None);
+}
+
+#[test]
+fn a_hidden_entry_keeps_one_line_of_evidence_and_reads_a_link_header() {
+    let overview = parsed(
+        "@gist G.\n@hidden [schema](diff:src/gen/schema.rs)\nGenerated from proto.\npattern: src/gen/**\nLet me know if you need more.\n",
+    );
+    assert_eq!(overview.hidden[0].path, "src/gen/schema.rs");
+    assert_eq!(overview.hidden[0].evidence, "Generated from proto.");
+    assert_eq!(overview.hidden[0].pattern, "src/gen/**");
+}
+
+#[test]
+fn a_hidden_entry_without_a_pattern_hides_the_exact_path() {
+    let overview = parsed("@gist G.\n@hidden src/gen/[id].rs\nGenerated.\n");
+    assert_eq!(overview.hidden[0].pattern, "/src/gen/\\[id\\].rs");
+}
+
+#[test]
+fn modules_are_enabled_unless_listed() {
+    assert_eq!(Module::enabled(&[]), vec![Module::Hidden]);
+    assert_eq!(
+        Module::enabled(&["hidden".to_owned()]),
+        Vec::<Module>::new()
+    );
+    assert_eq!(
+        Module::enabled(&["future".to_owned()]),
+        vec![Module::Hidden]
+    );
+}
+
+fn run(old: (u32, u32), new: (u32, u32)) -> Change {
+    Change {
+        first: LineKind::Added { new: new.0 },
+        anchor: LineKind::Added { new: new.0 },
+        old: Span {
+            start: old.0,
+            len: old.1,
+        },
+        new: Span {
+            start: new.0,
+            len: new.1,
+        },
+    }
+}
+
+fn input(path: &str, runs: Vec<Change>) -> FileInput {
+    let added = runs.iter().map(|run| run.new.len).sum::<u32>().max(1);
+    let removed = runs.iter().map(|run| run.old.len).sum::<u32>();
+    FileInput {
+        path: path.to_owned(),
+        old_path: None,
+        runs,
+        added,
+        removed,
+        hidden: false,
+    }
+}
+
+fn block(depth: Depth, links: Vec<Link>) -> Block {
+    Block {
+        depth,
+        title: None,
+        why: String::new(),
+        links,
+    }
+}
+
+fn overview(blocks: Vec<Block>) -> Overview {
+    Overview {
+        gist: Some("G".to_owned()),
+        blocks,
+        hidden: Vec::new(),
+    }
+}
+
+type Placed = (usize, Vec<(usize, Vec<usize>)>);
+
+fn placed(layout: &Layout) -> Vec<Placed> {
+    layout
+        .blocks
+        .iter()
+        .map(|block| {
+            (
+                block.block,
+                block
+                    .files
+                    .iter()
+                    .map(|placement| (placement.file, placement.runs.clone()))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn rest(layout: &Layout) -> Vec<(usize, Vec<usize>)> {
+    layout
+        .rest
+        .iter()
+        .map(|placement| (placement.file, placement.runs.clone()))
+        .collect()
+}
+
+fn two_runs() -> Vec<Change> {
+    vec![run((10, 2), (10, 3)), run((40, 0), (41, 5))]
+}
+
+#[test]
+fn a_range_beats_a_file_and_a_file_beats_a_folder() {
+    let files = vec![
+        input("src/a.rs", two_runs()),
+        input("src/b.rs", vec![run((1, 1), (1, 1))]),
+    ];
+    let layout = resolve(
+        &overview(vec![
+            block(Depth::Glance, vec![folder("src")]),
+            block(Depth::Careful, vec![link("src/a.rs")]),
+            block(Depth::Careful, vec![ranged("src/a.rs", Side::New, 41, 41)]),
+        ]),
+        &files,
+    );
+    assert_eq!(
+        placed(&layout),
+        vec![
+            (0, vec![(1, vec![0])]),
+            (1, vec![(0, vec![0])]),
+            (2, vec![(0, vec![1])]),
+        ]
+    );
+    assert!(layout.rest.is_empty());
+}
+
+#[test]
+fn equal_precision_goes_to_the_earlier_block() {
+    let files = vec![input("a.rs", two_runs())];
+    let layout = resolve(
+        &overview(vec![
+            block(Depth::Careful, vec![link("a.rs")]),
+            block(Depth::Careful, vec![link("a.rs")]),
+        ]),
+        &files,
+    );
+    assert_eq!(placed(&layout), vec![(0, vec![(0, vec![0, 1])])]);
+}
+
+#[rstest]
+#[case::touches_the_added_lines(Side::New, 12, 20, vec![0])]
+#[case::touches_a_pure_deletion_point_from_above(Side::New, 25, 30, vec![1])]
+#[case::touches_a_pure_deletion_point_inside(Side::New, 31, 35, vec![1])]
+#[case::misses_a_pure_deletion_point(Side::New, 32, 35, vec![])]
+#[case::touches_the_removed_lines(Side::Old, 31, 31, vec![1])]
+#[case::touches_a_pure_addition_point(Side::Old, 8, 9, vec![0])]
+#[case::misses(Side::New, 50, 60, vec![])]
+fn a_range_takes_the_runs_it_touches(
+    #[case] side: Side,
+    #[case] first: u32,
+    #[case] last: u32,
+    #[case] runs: Vec<usize>,
+) {
+    let changes = vec![run((10, 0), (10, 3)), run((30, 2), (31, 0))];
+    let files = vec![input("a.rs", changes)];
+    let layout = resolve(
+        &overview(vec![block(
+            Depth::Careful,
+            vec![ranged("a.rs", side, first, last)],
+        )]),
+        &files,
+    );
+    let taken: Vec<usize> = layout
+        .blocks
+        .first()
+        .map(|block| block.files[0].runs.clone())
+        .unwrap_or_default();
+    assert_eq!(taken, runs);
+    let left: Vec<usize> = (0..2).filter(|r| !runs.contains(r)).collect();
+    if left.is_empty() {
+        assert!(layout.rest.is_empty());
+    } else {
+        assert_eq!(rest(&layout), vec![(0, left)]);
+    }
+}
+
+#[test]
+fn a_file_without_runs_is_one_atom() {
+    let mut binary = input("logo.png", Vec::new());
+    binary.added = 0;
+    let files = vec![binary, input("a.rs", two_runs())];
+    let layout = resolve(
+        &overview(vec![block(
+            Depth::Glance,
+            vec![ranged("logo.png", Side::New, 1, 2)],
+        )]),
+        &files,
+    );
+    assert_eq!(placed(&layout), vec![(0, vec![(0, vec![])])]);
+    assert_eq!(rest(&layout), vec![(1, vec![0, 1])]);
+}
+
+#[test]
+fn a_link_finds_the_old_path_and_both_entries_of_a_path() {
+    let mut renamed = input("src/new.rs", vec![run((1, 1), (1, 1))]);
+    renamed.old_path = Some("src/old.rs".to_owned());
+    let mut moved = input("lib/old.rs", vec![run((1, 1), (1, 1))]);
+    moved.old_path = Some("legacy/old.rs".to_owned());
+    let files = vec![
+        renamed,
+        moved,
+        input("link", vec![run((1, 1), (1, 0))]),
+        input("link", vec![run((1, 0), (1, 1))]),
+    ];
+    let layout = resolve(
+        &overview(vec![
+            block(Depth::Careful, vec![link("src/old.rs"), link("link")]),
+            block(Depth::Careful, vec![folder("legacy")]),
+        ]),
+        &files,
+    );
+    assert_eq!(
+        placed(&layout),
+        vec![
+            (0, vec![(0, vec![0]), (2, vec![0]), (3, vec![0])]),
+            (1, vec![(1, vec![0])]),
+        ]
+    );
+    assert!(layout.rest.is_empty());
+}
+
+#[test]
+fn the_current_name_wins_over_another_files_old_name() {
+    let mut renamed = input("b.rs", vec![run((1, 1), (1, 1))]);
+    renamed.old_path = Some("a.rs".to_owned());
+    let files = vec![renamed, input("a.rs", vec![run((1, 1), (1, 1))])];
+    let layout = resolve(
+        &overview(vec![block(Depth::Careful, vec![link("a.rs")])]),
+        &files,
+    );
+    assert_eq!(placed(&layout), vec![(0, vec![(1, vec![0])])]);
+}
+
+#[test]
+fn a_folder_matches_by_the_old_path_and_without_a_slash() {
+    let mut moved = input("new/x.rs", vec![run((1, 1), (1, 1))]);
+    moved.old_path = Some("old/x.rs".to_owned());
+    let files = vec![moved, input("src/handlers/a.rs", vec![run((1, 1), (1, 1))])];
+    let layout = resolve(
+        &overview(vec![
+            block(Depth::Glance, vec![link("old")]),
+            block(Depth::Glance, vec![link("src/handlers")]),
+        ]),
+        &files,
+    );
+    assert_eq!(
+        placed(&layout),
+        vec![(0, vec![(0, vec![0])]), (1, vec![(1, vec![0])])]
+    );
+}
+
+#[test]
+fn a_block_without_atoms_disappears_and_a_missed_file_is_not_in_it() {
+    let files = vec![
+        input("a.rs", two_runs()),
+        input("b.rs", vec![run((1, 1), (1, 1))]),
+    ];
+    let layout = resolve(
+        &overview(vec![
+            block(
+                Depth::Careful,
+                vec![link("a.rs"), ranged("b.rs", Side::New, 90, 99)],
+            ),
+            block(Depth::Careful, vec![link("missing.rs")]),
+            block(Depth::Careful, vec![link("a.rs")]),
+        ]),
+        &files,
+    );
+    assert_eq!(placed(&layout), vec![(0, vec![(0, vec![0, 1])])]);
+    assert_eq!(rest(&layout), vec![(1, vec![0])]);
+}
+
+#[test]
+fn hidden_files_are_not_laid_out() {
+    let mut generated = input("gen/schema.rs", vec![run((1, 1), (1, 1))]);
+    generated.hidden = true;
+    let files = vec![generated, input("a.rs", two_runs())];
+    let layout = resolve(
+        &overview(vec![block(
+            Depth::Careful,
+            vec![link("gen/schema.rs"), link("a.rs")],
+        )]),
+        &files,
+    );
+    assert_eq!(placed(&layout), vec![(0, vec![(1, vec![0, 1])])]);
+    assert!(layout.rest.is_empty());
+    assert_eq!(layout.hidden, vec![0]);
+}
+
+#[test]
+fn sizes_and_the_over_mark_come_from_the_atoms() {
+    let big = vec![run((1, 100), (1, 130))];
+    let files: Vec<FileInput> = (0..3)
+        .map(|ix| input(&format!("f{ix}.rs"), big.clone()))
+        .collect();
+    let layout = resolve(
+        &overview(vec![
+            block(Depth::Careful, vec![link("f0.rs")]),
+            block(Depth::Glance, vec![link("f1.rs"), link("f2.rs")]),
+        ]),
+        &files,
+    );
+    assert_eq!(layout.blocks[0].lines(), 230);
+    assert_eq!(
+        (layout.blocks[0].added, layout.blocks[0].removed),
+        (130, 100)
+    );
+    assert!(layout.blocks[0].over);
+    assert_eq!(layout.blocks[1].lines(), 460);
+    assert!(!layout.blocks[1].over);
+}
+
+fn patch(files: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    for (path, ops) in files {
+        let old = ops.chars().filter(|op| *op != '+').count();
+        let new = ops.chars().filter(|op| *op != '-').count();
+        out.push_str(&format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,{old} +1,{new} @@\n"
+        ));
+        for (ix, op) in ops.chars().enumerate() {
+            let prefix = if op == '.' { ' ' } else { op };
+            out.push_str(&format!("{prefix}line {ix}\n"));
+        }
+    }
+    out
+}
+
+fn inputs_of(files: &[(&str, &str)]) -> Vec<FileInput> {
+    let maps = line_maps(&patch(files));
+    files
+        .iter()
+        .zip(maps)
+        .map(|((path, _), map)| input(path, map.changes().to_vec()))
+        .collect()
+}
+
+fn assert_every_run_once(layout: &Layout, files: &[FileInput]) {
+    let mut seen: HashSet<(usize, Option<usize>)> = HashSet::new();
+    let all = layout
+        .blocks
+        .iter()
+        .flat_map(|block| &block.files)
+        .chain(&layout.rest);
+    for placement in all {
+        if placement.runs.is_empty() {
+            assert!(seen.insert((placement.file, None)), "{placement:?} twice");
+        }
+        for &run in &placement.runs {
+            assert!(
+                seen.insert((placement.file, Some(run))),
+                "{placement:?} twice"
+            );
+        }
+    }
+    for (ix, file) in files.iter().enumerate().filter(|(_, f)| !f.hidden) {
+        if file.runs.is_empty() {
+            assert!(seen.contains(&(ix, None)), "file {ix} is nowhere");
+        }
+        for run in 0..file.runs.len() {
+            assert!(
+                seen.contains(&(ix, Some(run))),
+                "run {run} of file {ix} is nowhere"
+            );
+        }
+    }
+}
+
+#[rstest]
+#[case::one_file(&[("src/a.rs", ".-+..+..--.+")])]
+#[case::several(&[("src/a.rs", "-+.."), ("src/b.rs", "..++"), ("tests/t.rs", "+++")])]
+#[case::deletions_only(&[("src/a.rs", "--..--"), ("src/c/d.rs", ".-.")])]
+#[case::mixed(&[("src/a.rs", "+.-.+.-"), ("src/handlers/x.rs", ".+."), ("README", "-")])]
+fn every_run_lands_in_exactly_one_place(#[case] files: &[(&str, &str)]) {
+    let inputs = inputs_of(files);
+    let blocks = vec![
+        block(Depth::Careful, vec![ranged("src/a.rs", Side::New, 1, 3)]),
+        block(
+            Depth::Careful,
+            vec![ranged("src/a.rs", Side::Old, 2, 6), link("src/b.rs")],
+        ),
+        block(Depth::Skim, vec![link("tests/t.rs"), link("src/a.rs")]),
+        block(Depth::Glance, vec![folder("src")]),
+    ];
+    let layout = resolve(&overview(blocks), &inputs);
+    assert_every_run_once(&layout, &inputs);
+    let none = resolve(&overview(Vec::new()), &inputs);
+    assert_every_run_once(&none, &inputs);
+}
+
+#[test]
+fn a_new_patch_is_laid_out_again() {
+    let blocks = vec![block(Depth::Careful, vec![ranged("a.rs", Side::New, 1, 2)])];
+    let before = resolve(&overview(blocks.clone()), &inputs_of(&[("a.rs", "+....+")]));
+    assert_eq!(placed(&before), vec![(0, vec![(0, vec![0])])]);
+    assert_eq!(rest(&before), vec![(0, vec![1])]);
+    let after = resolve(&overview(blocks), &inputs_of(&[("a.rs", "..+...")]));
+    assert!(after.blocks.is_empty());
+    assert_eq!(rest(&after), vec![(0, vec![0])]);
+}
+
+#[rstest]
+#[case::small(vec![10, 20], true)]
+#[case::at_the_limits(vec![25; 8].into_iter().map(|l| l + 3).collect(), true)]
+#[case::too_many_lines(vec![200, 26], false)]
+#[case::too_many_files(vec![1; 9], false)]
+#[case::nothing(vec![], true)]
+fn the_threshold_is_one_block_with_tolerance(#[case] lines: Vec<u32>, #[case] fits: bool) {
+    assert_eq!(fits_one_block(lines), fits);
+}
+
+#[rstest]
+#[case::none("@gist G.\n", false)]
+#[case::one("@gist G.\n@block careful A\ndiff:a\n@block glance B\ndiff:b\n", false)]
+#[case::two("@block careful A\ndiff:a\n@block skim B\ndiff:b\n", true)]
+fn blocks_need_two_substantive_ones(#[case] text: &str, #[case] has: bool) {
+    assert_eq!(parsed(text).has_blocks(), has);
+}
+
+fn candidate(path: &str, pattern: &str) -> HiddenCandidate {
+    HiddenCandidate {
+        path: path.to_owned(),
+        evidence: String::new(),
+        pattern: pattern.to_owned(),
+    }
+}
+
+const FILES: &[(&str, bool)] = &[
+    ("src/gen/schema.rs", false),
+    ("src/gen/types.rs", false),
+    ("src/main.rs", false),
+    ("vendor/lib.rs", true),
+];
+
+#[rstest]
+#[case::hides_two(candidate("src/gen/schema.rs", "src/gen/**"), HiddenCheck::Hides(2))]
+#[case::exact_path(
+    candidate("src/gen/schema.rs", "/src/gen/schema.rs"),
+    HiddenCheck::Hides(1)
+)]
+#[case::negation(candidate("src/gen/schema.rs", "!src/gen/**"), HiddenCheck::Refused)]
+#[case::misses_its_path(candidate("src/gen/schema.rs", "*.go"), HiddenCheck::Refused)]
+#[case::path_outside(candidate("src/other.rs", "src/**"), HiddenCheck::Refused)]
+#[case::hides_everything(candidate("src/main.rs", "*.rs"), HiddenCheck::Refused)]
+#[case::already_hidden(candidate("vendor/lib.rs", "vendor/"), HiddenCheck::Hidden)]
+#[case::empty(candidate("src/gen/schema.rs", "  "), HiddenCheck::Refused)]
+fn hidden_patterns_are_checked(#[case] candidate: HiddenCandidate, #[case] expected: HiddenCheck) {
+    assert_eq!(check_hidden(&candidate, FILES), expected);
+}
+
+#[test]
+fn match_files_prefers_the_current_path_and_keeps_every_entry() {
+    let files = [
+        ("a.rs", Some("old.rs")),
+        ("old.rs", Some("older.rs")),
+        ("same", Some("same")),
+        ("same", Some("same")),
+    ];
+    assert_eq!(match_files(files, "old.rs"), vec![1]);
+    assert_eq!(match_files(files, "older.rs"), vec![1]);
+    assert_eq!(match_files(files, "same"), vec![2, 3]);
+    assert_eq!(match_files(files, "none"), Vec::<usize>::new());
+}

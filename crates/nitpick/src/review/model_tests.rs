@@ -5,12 +5,10 @@ use forge::ForgeKind;
 use git_repo::Repo;
 use gpui_component::Rope;
 use gpui_component::highlighter::{HighlightTheme, SyntaxHighlighter};
-use review_core::{Change, FileStatus, LineKind, Side};
+use review_core::{Change, FileStatus, LineKind, Side, Span};
 use rstest::rstest;
 
-use super::{
-    ForgeRemote, MrRefs, build, build_working_tree, forge_remote, interdiff, resolve_mr_refs,
-};
+use super::{ForgeRemote, MrRefs, build, build_working_tree, forge_remote, resolve_mr_refs};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -364,6 +362,8 @@ fn ignoring_whitespace_keeps_exact_comment_positions() {
         vec![Change {
             first: LineKind::Removed { old: 20 },
             anchor: LineKind::Context { old: 18, new: 18 },
+            old: Span { start: 20, len: 1 },
+            new: Span { start: 20, len: 1 },
         }]
     );
     assert_files_parse_on_demand(&review);
@@ -491,11 +491,11 @@ fn vue_blocks_highlight_their_language(#[case] source: &str, #[case] word: &str)
 }
 
 #[test]
-fn interdiff_shows_what_changed_since_the_viewed_version() {
+fn a_push_keeps_the_keys_of_runs_it_did_not_touch() {
     let (dir, repo) = fixture();
     let first = build(&repo, repo.compare("main", "feature").unwrap(), None, false).unwrap();
-    let viewed = first.files[first.file_index("src/a.rs").unwrap()]
-        .new_blob
+    let before = first.files[first.file_index("src/a.rs").unwrap()]
+        .run_keys
         .clone();
     git(dir.path(), &["checkout", "-q", "feature"]);
     let mut text = numbered(40, Some(20));
@@ -503,45 +503,23 @@ fn interdiff_shows_what_changed_since_the_viewed_version() {
     write(dir.path(), "src/a.rs", &text);
     git(dir.path(), &["commit", "-qam", "more"]);
     let second = build(&repo, repo.compare("main", "feature").unwrap(), None, false).unwrap();
-    let file = second.file_index("src/a.rs").unwrap();
-    let current = second.files[file].new_blob.clone();
-    let diff = interdiff(
-        &repo,
-        file,
-        "k".into(),
-        "src/a.rs",
-        &viewed,
-        &current,
-        false,
-    )
-    .unwrap();
-    assert_eq!(diff.file, file);
-    assert_eq!(diff.previous, viewed);
-    assert_eq!(diff.changes.len(), 1);
-    assert_eq!(
-        diff.map.locate(Side::New, 35),
-        Some(LineKind::Added { new: 35 })
-    );
-    assert_eq!(
-        diff.map.locate(Side::New, 20),
-        Some(LineKind::Context { old: 20, new: 20 })
-    );
-    assert_eq!(
-        diff.diff.as_ref().map(|d| d.path().to_string()),
-        Some("src/a.rs".to_string())
-    );
-    let same = interdiff(
-        &repo,
-        file,
-        "k".into(),
-        "src/a.rs",
-        &current,
-        &current,
-        false,
-    )
-    .unwrap();
-    assert!(same.is_empty());
-    assert!(same.changes.is_empty());
+    let ix = second.file_index("src/a.rs").unwrap();
+    let after = &second.files[ix];
+    assert_eq!(after.run_keys.len(), after.changes.len());
+    assert_eq!(after.run_keys.len(), before.len() + 1);
+    assert!(before.iter().all(|key| after.run_keys.contains(key)));
+    let new_run = after
+        .run_keys
+        .iter()
+        .position(|key| !before.contains(key))
+        .unwrap();
+    let part = second.diff_file_runs(ix, &[new_run], 3).unwrap();
+    assert_eq!(part.path().as_ref(), "src/a.rs");
+    let section = &second.patch[after.patch.clone()];
+    let cut = review_core::sub_patch(section, &[new_run], 3);
+    let map = &review_core::line_maps(&cut)[0];
+    assert_eq!(map.changes().len(), 1);
+    assert_eq!(map.changes()[0], after.changes[new_run]);
 }
 
 #[cfg(unix)]

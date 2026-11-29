@@ -1,6 +1,6 @@
 use forge::ForgeKind;
 use git_repo::Remote;
-use review_core::{Change, LineKind};
+use review_core::{Change, LineKind, Span};
 use rstest::rstest;
 
 use super::{
@@ -134,7 +134,13 @@ fn blob_urls(
 }
 
 fn change(first: LineKind, anchor: LineKind) -> Change {
-    Change { first, anchor }
+    let point = Span { start: 0, len: 0 };
+    Change {
+        first,
+        anchor,
+        old: point,
+        new: point,
+    }
 }
 
 #[rstest]

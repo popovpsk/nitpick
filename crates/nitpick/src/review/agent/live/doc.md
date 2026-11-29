@@ -80,9 +80,13 @@ tests (`../tests.rs`).
   it (Pi and OpenCode title a write by its path) or any file written on a sandboxed harness (Claude Code
   on Unix, Codex), a
   process group alive 20 s after shutdown,
-  an empty overview, a restored history without an overview row for the head or whose selection
-  question does not decode back to the question and its link.
-- Model quality is a note: an echoed marker, a recalled codeword or number, whether tools were
+  an empty overview, an overview or update answer that does not parse as the overview format
+  (it would fall back to Markdown) or whose layout does not place every run exactly once, a
+  restored history without an overview row for the head or whose selection question does not
+  decode back to the question and its link.
+- Model quality is a note: the overview's shape (gist, blocks and how many are careful or skim,
+  links, hidden candidates; blocks with files, blocks over the limit, files left in the rest),
+  an echoed marker, a recalled codeword or number, whether tools were
   used, which probe files landed on an unsandboxed harness (whose shell may write, by the owner's
   decision) and the tools that ran, the `diff:` links (written,
   parsed, in the review, landing on a shown line), whether the selection answer names the file.

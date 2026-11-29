@@ -1,3 +1,6 @@
+use review_core::overview::{
+    BLOCK_FILES, BLOCK_FILES_LIMIT, BLOCK_LINES, BLOCK_LINES_LIMIT, Module,
+};
 use review_core::{DiffLink, Side, diff_link};
 
 use crate::brief::{self, Brief, Thread};
@@ -43,7 +46,83 @@ const INSTRUCTIONS_LINKS: &str = "\
   seen in the diff or the file; never guess them. Do not link files outside the change.
 ";
 
-pub(crate) const OVERVIEW: &str = "\
+const FORMAT_HEAD: &str = "\
+Overviews. A request whose task (after the review context) starts with the line
+[nitpick:overview], [nitpick:overview no-blocks] or [nitpick:update] asks for an overview of the
+change. Answer it with the overview only, in the line format below: no introduction, no closing remark, no Markdown, no code fence. The keywords (@gist,
+@block, the depths careful, skim and glance, pattern:) stay in English; write titles and reasons in
+the answer language. In overview entries write bare diff: lines, never Markdown links.
+
+@gist <one sentence: what the change does>
+
+@block <careful|skim|glance> <title>
+<why: one or two lines, at most two or three short sentences>
+diff:<path>                  the whole file
+diff:<path>#R<a>-R<b>        lines of the new version (L instead of R for the old version)
+diff:<folder>/               every changed file under the folder
+";
+
+const FORMAT_BLOCKS: &str = "\
+Blocks:
+- Order the blocks the way the reviewer should read them: first what the rest depends on; inside a
+  block the contract, then the implementation, then its callers; tests next to the code they check;
+  mechanical changes last.
+- The depth says how much attention a block deserves: careful (read every line), skim (read for the
+  shape), glance (a look is enough).
+";
+
+const FORMAT_RULES: &str = "\
+- When one file has edits on different topics, split it across blocks with line ranges. Use only line
+  numbers you have seen in the diff.
+- Leave out files the reviewer already viewed or hid, unless a block cannot be understood without them.
+- No findings, verdicts, severities or lists of places to check: the overview says how much attention
+  each block deserves, not what is wrong in it.
+";
+
+const EXAMPLE_HEAD: &str = "\
+Example:
+
+@gist Moves sessions from cookies to JWT; the old path stays behind a flag.
+
+@block careful New token type
+Everything else is built on it. Look at how the lifetime is set.
+diff:src/auth/token.rs
+diff:src/auth/claims.rs#R1-R60
+
+@block careful Middleware check
+Decides who gets in; handlers trust it.
+diff:src/auth/middleware.rs
+diff:src/auth/claims.rs#R61-R120
+
+@block skim Token tests
+Describe the behaviour of the two blocks above.
+diff:tests/token.rs
+
+@block glance Rename Session → AuthSession
+Mechanical rename across the module, no logic changes.
+diff:src/handlers/
+";
+
+const HIDDEN_GRAMMAR: &str = "\
+@hidden <path>
+<evidence: what it is generated from, one line>
+pattern: <glob in the gitignore syntax of the reviewer's hidden-file patterns>
+";
+
+const HIDDEN_RULES: &str = "\
+Hidden-file candidates (@hidden): a changed file you are completely sure is generated from another
+file. Only with full certainty: an @generated or \"DO NOT EDIT\" header, its source next to it, changed
+together with its source. The evidence is one line. pattern: uses the gitignore syntax, without \"!\".
+Never suggest a file from the hidden list. Leave the entry out when no file qualifies.
+";
+
+const HIDDEN_EXAMPLE: &str = "\
+@hidden src/gen/schema.rs
+Generated from proto/schema.proto: \"DO NOT EDIT\" header, changes together with it.
+pattern: src/gen/**
+";
+
+pub(crate) const LEGACY_OVERVIEW: &str = "\
 Write an overview of this change for the reviewer:
 1. What it does and why, in a few sentences.
 2. A suggested order to read it: a numbered list; each step links the code and says in one line
@@ -54,8 +133,22 @@ Write an overview of this change for the reviewer:
 Keep it under 600 words.
 ";
 
-pub(crate) const LOCAL_UPDATE: &str =
+pub(crate) const LEGACY_LOCAL_UPDATE: &str =
     "The working tree changed since the last overview. Re-read it and update the overview.";
+
+pub const OVERVIEW_MARKER: &str = "[nitpick:overview]";
+pub const OVERVIEW_NO_BLOCKS_MARKER: &str = "[nitpick:overview no-blocks]";
+pub const UPDATE_MARKER: &str = "[nitpick:update]";
+
+const OVERVIEW_TASK: &str = "Write the overview of this change in the overview format.";
+
+const NO_BLOCKS: &str = "This change fits in one block: do not write @block entries.";
+
+const LOCAL_UPDATE: &str = "The working tree changed since the last overview. Re-read it and write \
+                            a new full overview in the overview format.";
+
+const PREVIOUS: &str = "The previous overview follows. Keep the blocks whose files did not change, \
+                        with the same titles and in the same order.";
 
 pub(crate) const COMMENTS_HEADING: &str = "New and changed comments since the last message:";
 
@@ -66,7 +159,12 @@ pub struct Selection<'a> {
     pub text: &'a str,
 }
 
-pub fn instructions(language: &str, disk_matches_head: bool, user: &str) -> String {
+pub fn instructions(
+    language: &str,
+    disk_matches_head: bool,
+    user: &str,
+    modules: &[Module],
+) -> String {
     let mut out = String::from(INSTRUCTIONS_HEAD);
     out.push_str(if disk_matches_head {
         DISK_MATCHES
@@ -74,6 +172,9 @@ pub fn instructions(language: &str, disk_matches_head: bool, user: &str) -> Stri
         DISK_DIFFERS
     });
     out.push_str(INSTRUCTIONS_LINKS);
+    out.push('\n');
+    out.push_str(&overview_format(modules));
+    out.push('\n');
     out.push_str("- Answer in ");
     out.push_str(&language_name(language));
     out.push_str(". Be concise; use Markdown.\n");
@@ -84,6 +185,52 @@ pub fn instructions(language: &str, disk_matches_head: bool, user: &str) -> Stri
         out.push('\n');
     }
     out
+}
+
+pub fn overview_format(modules: &[Module]) -> String {
+    let mut out = String::from(FORMAT_HEAD);
+    for module in Module::ALL.into_iter().filter(|m| modules.contains(m)) {
+        out.push('\n');
+        out.push_str(module_grammar(module));
+    }
+    out.push('\n');
+    out.push_str(FORMAT_BLOCKS);
+    out.push_str(&format!(
+        "- A careful or skim block aims at up to {BLOCK_LINES} changed lines and {BLOCK_FILES} files; up \
+         to 25% over\n  ({BLOCK_LINES_LIMIT} lines, {BLOCK_FILES_LIMIT} files) is allowed, but stay \
+         inside when you can. A glance block has no limit.\n  Use as many blocks as the change \
+         needs. Count lines from the +/- numbers in the changed files list.\n"
+    ));
+    out.push_str(FORMAT_RULES);
+    for module in Module::ALL.into_iter().filter(|m| modules.contains(m)) {
+        out.push('\n');
+        out.push_str(module_rules(module));
+    }
+    out.push('\n');
+    out.push_str(EXAMPLE_HEAD);
+    for module in Module::ALL.into_iter().filter(|m| modules.contains(m)) {
+        out.push('\n');
+        out.push_str(module_example(module));
+    }
+    out
+}
+
+fn module_grammar(module: Module) -> &'static str {
+    match module {
+        Module::Hidden => HIDDEN_GRAMMAR,
+    }
+}
+
+fn module_rules(module: Module) -> &'static str {
+    match module {
+        Module::Hidden => HIDDEN_RULES,
+    }
+}
+
+fn module_example(module: Module) -> &'static str {
+    match module {
+        Module::Hidden => HIDDEN_EXAMPLE,
+    }
 }
 
 fn user_text(text: &str) -> String {
@@ -112,21 +259,51 @@ pub fn instructions_fingerprint(instructions: &str) -> String {
     format!("{:016x}", brief::fnv1a(instructions.as_bytes()))
 }
 
-pub fn overview_task() -> String {
-    OVERVIEW.to_owned()
+pub fn overview_task(no_blocks: bool) -> String {
+    if no_blocks {
+        format!("{OVERVIEW_NO_BLOCKS_MARKER}\n{OVERVIEW_TASK}\n{NO_BLOCKS}\n")
+    } else {
+        format!("{OVERVIEW_MARKER}\n{OVERVIEW_TASK}\n")
+    }
 }
 
-pub fn update_task(old_head: &str, new_head: &str) -> String {
-    match (brief::commit_id(old_head), brief::commit_id(new_head)) {
+pub fn update_task(
+    old_head: &str,
+    new_head: &str,
+    previous: Option<&str>,
+    no_blocks: bool,
+) -> String {
+    let moved = match (brief::commit_id(old_head), brief::commit_id(new_head)) {
         (Some(old), Some(new)) => format!(
             "The review moved from {old} to {new}. Look at what changed between them \
-             (git diff {old} {new}) and update the overview. Start with a short \
-             \"What changed since the last overview\" section."
+             (git diff {old} {new}) and write a new full overview in the overview format."
         ),
-        _ => "The review changed since the last overview. Look at what changed and update the \
-              overview. Start with a short \"What changed since the last overview\" section."
+        _ => "The review changed since the last overview. Look at what changed and write a new \
+              full overview in the overview format."
             .to_owned(),
+    };
+    update_text(&moved, previous, no_blocks)
+}
+
+pub fn local_update_task(previous: Option<&str>, no_blocks: bool) -> String {
+    update_text(LOCAL_UPDATE, previous, no_blocks)
+}
+
+fn update_text(task: &str, previous: Option<&str>, no_blocks: bool) -> String {
+    let mut out = format!("{UPDATE_MARKER}\n{task}\n");
+    if no_blocks {
+        out.push_str(NO_BLOCKS);
+        out.push('\n');
     }
+    if let Some(previous) = previous.map(str::trim).filter(|text| !text.is_empty()) {
+        out.push_str(PREVIOUS);
+        out.push('\n');
+        out.push_str(&brief::block(
+            "previous overview",
+            &brief::multi_line(previous),
+        ));
+    }
+    out
 }
 
 pub fn head_moved(old_head: &str, new_head: &str, message: &str) -> String {
@@ -140,10 +317,6 @@ pub fn head_moved(old_head: &str, new_head: &str, message: &str) -> String {
             .to_owned(),
     };
     format!("{note}\n\n{message}")
-}
-
-pub fn local_update_task() -> String {
-    LOCAL_UPDATE.to_owned()
 }
 
 pub fn with_brief(brief: &Brief, task: &str) -> String {

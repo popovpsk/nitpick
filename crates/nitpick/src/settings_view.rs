@@ -25,6 +25,7 @@ use gpui_component::{
     setting::{SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings},
     v_flex,
 };
+use review_core::overview::Module;
 use ui_resources::Icons;
 use ui_resources::i18n::{Lang, Strings};
 use ui_resources::themes::ZedThemeFile;
@@ -1611,10 +1612,41 @@ fn agent_page(view: &Entity<SettingsView>, profile: &Profile, s: &Strings) -> Se
             .layout(Axis::Vertical)
             .description(s.assistant_instructions_desc.clone()),
         );
+    let parts = SettingGroup::new()
+        .title(s.assistant_overview_parts.clone())
+        .item(
+            SettingItem::new(
+                s.assistant_module_hidden.clone(),
+                SettingField::switch(
+                    |cx| overview_module_on(cx, Module::Hidden),
+                    |value, cx| set_overview_module(cx, Module::Hidden, value),
+                ),
+            )
+            .description(s.assistant_module_hidden_desc.clone()),
+        );
     SettingPage::new(s.assistant.clone())
         .group(general)
+        .group(parts)
         .group(agents)
         .group(instructions)
+}
+
+fn overview_module_on(cx: &App, module: Module) -> bool {
+    !settings(cx)
+        .agent
+        .disabled_overview_modules
+        .iter()
+        .any(|id| id.trim() == module.id())
+}
+
+fn set_overview_module(cx: &mut App, module: Module, on: bool) {
+    update_settings(cx, move |s| {
+        let list = &mut s.agent.disabled_overview_modules;
+        list.retain(|id| id.trim() != module.id());
+        if !on {
+            list.push(module.id().to_string());
+        }
+    });
 }
 
 fn theme_label(choice: &ThemeChoice) -> SharedString {
