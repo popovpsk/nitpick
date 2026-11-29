@@ -816,7 +816,9 @@ impl SettingsView {
             });
         }
         let api = self.agent.profile.kind == agent::HarnessKind::Api;
-        if command_changed {
+        if command_changed && api {
+            self.forget_models(window, cx);
+        } else if command_changed {
             self.refresh_models(false, window, cx);
         } else if key_changed && api {
             let wanted = self.agent.models_requested.get();
@@ -878,6 +880,16 @@ impl SettingsView {
                 }
             });
         });
+        cx.notify();
+    }
+
+    fn forget_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent.catalog_key = None;
+        self.agent.catalog_generation += 1;
+        self.agent._models = Task::ready(());
+        self.agent.catalog = Catalog::Idle;
+        self.agent.fetched.clear();
+        self.sync_model_select(window, cx);
         cx.notify();
     }
 

@@ -460,6 +460,7 @@ pub static RU: Strings = lang! {
     overview_block_t: "Блок {}",
     overview_files_t: "{} ф|{} ф|{} ф",
     overview_deleted: "Удалённые файлы",
+    markdown_too_deep: "*Этот текст слишком глубоко вложен, чтобы показать его здесь. Откройте его в браузере.*",
     overview_impact_api: "API",
     overview_impact_data: "данные",
     overview_impact_removed: "удаление",

@@ -37,6 +37,7 @@ pub(super) struct Message {
     pub text: String,
     pub marker: Option<SharedString>,
     notice: Option<SharedString>,
+    as_code: bool,
     view: Option<Entity<TextViewState>>,
     _observe: Option<Subscription>,
 }
@@ -52,6 +53,7 @@ impl Message {
             text,
             marker: None,
             notice,
+            as_code: false,
             view: None,
             _observe: None,
         }
@@ -63,9 +65,30 @@ impl Message {
     }
 
     pub(super) fn append(&mut self, delta: &str, cx: &mut gpui::App) {
+        let line_start = self.text.rfind(['\n', '\r']).map_or(0, |at| at + 1);
         self.text.push_str(delta);
-        if let Some(view) = &self.view {
+        let Some(view) = &self.view else {
+            return;
+        };
+        if !self.as_code && !review_core::md_diff::is_shallow(&self.text[line_start..]) {
+            self.as_code = true;
+        }
+        if self.as_code {
+            let text = review_core::md_diff::code_block(&self.text, "");
+            view.update(cx, |view, cx| view.set_text(&text, cx));
+        } else {
             view.update(cx, |view, cx| view.push_str(delta, cx));
+        }
+    }
+
+    pub(super) fn shown_text(&mut self) -> String {
+        if !self.as_code && !review_core::md_diff::is_shallow(&self.text) {
+            self.as_code = true;
+        }
+        if self.as_code {
+            review_core::md_diff::code_block(&self.text, "")
+        } else {
+            self.text.clone()
         }
     }
 }
@@ -93,7 +116,7 @@ impl AgentPanel {
         if self.messages[ix].view.is_some() || self.messages[ix].marker.is_some() {
             return;
         }
-        let text = self.messages[ix].text.clone();
+        let text = self.messages[ix].shown_text();
         let id = self.messages[ix].id;
         let view = cx.new(|cx| TextViewState::markdown(&text, cx));
         let observe = cx.observe(&view, move |this, _, cx| this.row_changed(id, cx));

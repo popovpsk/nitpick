@@ -38,7 +38,10 @@ means and keeps the pending selection.
   `commit_inputs`, `discussion_input`, `assemble`), `review_key`, `local_head`,
   `resolve_workdir`, `language_name`.
 - `messages.rs` — `Role`, `Kind`, `Message` (with an optional one-line `marker` drawn instead
-  of its markdown), `agent_markdown` and `guard_links` (the link hook and click handler), row rendering
+  of its markdown; a text that stops being `review_core::md_diff::is_shallow` while it streams,
+  checked from the start of its last line, is shown as one code block from then on, since
+  gpui-base's parser would overflow its thread's stack on it), `agent_markdown` and
+  `guard_links` (the link hook and click handler), row rendering
   (`render_row`, the progress row).
 - `card.rs` — the pinned overview card: `CardView` and its rows built from the review's
   `OverviewCard` (`from_card`, with sizes and progress) or from the streamed parse

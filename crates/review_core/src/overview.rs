@@ -762,7 +762,7 @@ pub fn check_hidden(candidate: &HiddenCandidate, files: &[(&str, bool)]) -> Hidd
         return HiddenCheck::Hidden;
     }
     let pattern = candidate.pattern.trim();
-    if pattern.is_empty() || pattern.starts_with('!') {
+    if pattern.is_empty() || pattern.starts_with('!') || pattern.contains('{') {
         return HiddenCheck::Refused;
     }
     let (rules, errors) = HideRules::new(&[], &[pattern.to_owned()]);

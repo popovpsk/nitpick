@@ -22,7 +22,6 @@ const SHOWN_SIDE: u32 = 2_048;
 const MAX_SVG_SIDE: f64 = 4_096.;
 const MAX_SVG_AREA: f64 = 4_000_000.;
 const SESSION_BUDGET: u64 = 256 * 1024 * 1024;
-const SVG_DEFAULT_SIDE: f64 = 100.;
 const SVG_DRAWN_BYTES_PER_PX: f64 = 16.;
 
 static DECODED: AtomicU64 = AtomicU64::new(0);
@@ -223,13 +222,12 @@ impl Drop for Reservation {
 fn decode(bytes: Vec<u8>, svg: SvgRenderer) -> anyhow::Result<(Arc<RenderImage>, Reservation)> {
     if looks_like_svg(&bytes) {
         let checked = review_core::check_svg(bytes, MAX_BYTES as u64, MAX_PIXELS)?;
-        let canvas = review_core::svg_canvas(&checked);
-        if let Some((width, height)) = canvas
-            && (width > MAX_SVG_SIDE || height > MAX_SVG_SIDE || width * height > MAX_SVG_AREA)
-        {
+        let Some((width, height)) = review_core::svg_canvas(&checked) else {
+            bail!("the SVG has no width, height or viewBox to check its size by");
+        };
+        if width > MAX_SVG_SIDE || height > MAX_SVG_SIDE || width * height > MAX_SVG_AREA {
             bail!("the SVG canvas is {width}×{height}, too large to draw");
         }
-        let (width, height) = canvas.unwrap_or((SVG_DEFAULT_SIDE, SVG_DEFAULT_SIDE));
         let reservation = Reservation::take((width * height * SVG_DRAWN_BYTES_PER_PX) as u64)?;
         let image = Image::from_bytes(ImageFormat::Svg, checked).to_image_data(svg)?;
         return Ok((image, reservation));

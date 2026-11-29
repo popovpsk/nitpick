@@ -229,11 +229,39 @@ fn a_block_gets_only_the_definitions_it_references() {
 #[case::deep_quotes(&format!("{}x\n", "> ".repeat(10_000)))]
 #[case::deep_lists(&(0..5_000).map(|level| format!("{}- x\n", "  ".repeat(level))).collect::<String>())]
 #[case::deep_ordered_lists(&(0..5_000).map(|level| format!("{}1. x\n", "   ".repeat(level))).collect::<String>())]
-fn a_hostile_document_falls_back_to_one_plain_block(#[case] text: &str) {
+#[case::bare_carriage_returns(&format!("x\r{}x\n", "> ".repeat(10_000)))]
+#[case::empty_items(&(0..5_000).map(|level| format!("{}-\n", "  ".repeat(level))).collect::<String>())]
+#[case::nested_brackets(&format!("{}x{}", "[".repeat(100_000), "]".repeat(100_000)))]
+fn a_hostile_document_falls_back_to_one_code_block(#[case] text: &str) {
     let doc = Document::parse(text);
     assert_eq!(doc.blocks.len(), 1);
-    assert_eq!(doc.blocks[0].as_code, None);
+    assert_eq!(doc.blocks[0].as_code, Some(""));
     assert_eq!(doc.source(0), text.trim_end());
+    assert!(doc.render_text(0, &[], "", "").starts_with("```\n"));
+}
+
+#[test]
+fn many_references_render_in_linear_time() {
+    let references = "[x] ".repeat(5_000);
+    let doc = Document::parse(&format!("{references}\n\n[x]: https://a.io\n"));
+    let started = std::time::Instant::now();
+    let text = doc.render_text(0, &[], "", "");
+    assert!(text.ends_with("[x]: https://a.io\n"));
+    assert_eq!(text.matches("https://a.io").count(), 1);
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
+
+#[rstest]
+#[case::shallow("# A\n\n> quote\n\n- a\n  - b\n", true)]
+#[case::deep_quotes(&"> ".repeat(200), false)]
+#[case::deep_after_a_carriage_return(&format!("x\r{}", "> ".repeat(200)), false)]
+#[case::deep_brackets(&format!("{}x{}", "[".repeat(200), "]".repeat(200)), false)]
+fn shallow_markdown_is_told_apart(#[case] text: &str, #[case] shallow: bool) {
+    assert_eq!(review_core_is_shallow(text), shallow);
+}
+
+fn review_core_is_shallow(text: &str) -> bool {
+    crate::md_diff::is_shallow(text)
 }
 
 #[rstest]

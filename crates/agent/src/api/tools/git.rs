@@ -9,7 +9,7 @@ use super::Out;
 
 const MAX_GIT_BYTES: u64 = 4 * 1024 * 1024;
 
-pub const GIT_COMMANDS: [&str; 20] = [
+pub const GIT_COMMANDS: [&str; 19] = [
     "annotate",
     "blame",
     "cat-file",
@@ -23,7 +23,6 @@ pub const GIT_COMMANDS: [&str; 20] = [
     "ls-tree",
     "merge-base",
     "name-rev",
-    "range-diff",
     "rev-list",
     "rev-parse",
     "shortlog",
@@ -32,7 +31,7 @@ pub const GIT_COMMANDS: [&str; 20] = [
     "status",
 ];
 
-const GIT_FORBIDDEN: [&str; 12] = [
+const GIT_FORBIDDEN: [&str; 13] = [
     "--textconv",
     "--filters",
     "--output",
@@ -45,6 +44,7 @@ const GIT_FORBIDDEN: [&str; 12] = [
     "--exclude-from",
     "--pathspec-from-file",
     "--file",
+    "--submodule",
 ];
 
 const COMMAND_FORBIDDEN: [(&str, &str); 1] = [("status", "--verbose")];
@@ -227,13 +227,21 @@ pub async fn run(
         "core.fsmonitor=false",
         "-c",
         "color.ui=false",
+        "-c",
+        "diff.submodule=log",
+        "-c",
+        "gpg.program=false",
+        "-c",
+        "gpg.ssh.program=false",
+        "-c",
+        "gpg.x509.program=false",
     ]
     .map(str::to_owned)
     .to_vec();
     let mut args = args.into_iter();
     let command = args.next().unwrap_or_default();
     let guards: &[&str] = match command.as_str() {
-        "diff" | "log" | "show" | "diff-tree" | "range-diff" => &["--no-ext-diff", "--no-textconv"],
+        "diff" | "log" | "show" | "diff-tree" => &["--no-ext-diff", "--no-textconv"],
         "blame" | "annotate" => &["--no-textconv"],
         _ => &[],
     };

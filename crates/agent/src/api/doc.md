@@ -112,8 +112,8 @@ Not here: the settings fields and the sealed key (`nitpick`), the instruction te
   braces expand) and `type` filters. `files_with_matches` (default) answers `Found N files` and
   the paths by modification time, `content` answers `path:line:text` (no path for a single
   file, `-` and `--` around context), `count` answers `path:N` and a total. Brace expansion
-  stops at `MAX_BRACE_PATTERNS` (256) patterns with an error, so `{a,b}{a,b}…` cannot exhaust
-  memory. `head_limit` 250 by
+  stops at `MAX_BRACE_PATTERNS` (256) patterns or 32 brace groups with an error, so
+  `{a,b}{a,b}…` can neither exhaust memory nor recurse deep enough to overflow the stack. `head_limit` 250 by
   default (0: none) and `offset` page the entries, with a note when more follow. `Glob`
   (unoffered): the same walker and matching, at most 100 paths by modification time.
 - `Bash` runs no shell. `shell::parse` reads words with single and double quotes and backslash
@@ -137,7 +137,8 @@ Not here: the settings fields and the sealed key (`nitpick`), the instruction te
   s by default, at most 600 s).
 - Bounds, so a model or a prompt injection cannot hang or exhaust the app: a command reads at
   most 32 MiB of named files and stops writing output past 8 MiB (`sed` and the searches with a
-  note), a walk stops at 200 000 files, a `Grep` call at 20 000 entries, `ls` / `find` / `tree`
+  note), a `find` expression at 256 terms (so a chain of `!` or `-a` cannot overflow the stack
+  of the thread that parses, runs and drops it), a walk stops at 200 000 files, a `Grep` call at 20 000 entries, `ls` / `find` / `tree`
   at 20 000 entries, glob expansion at 50 000 visited entries and at the pattern's own depth
   (`**` is one level, as in a shell without `globstar`), numeric options saturate (`nl -w` is
   1–20). Each call carries a stop flag that a timeout or a stop sets (the guard is dropped with
@@ -150,7 +151,8 @@ Not here: the settings fields and the sealed key (`nitpick`), the instruction te
   value and keeps reading options after it), may be a prefix of `--textconv`, `--filters`,
   `--output`, `--no-index`,
   `--contents`, `--ext-diff`, `--open-files-in-pager`, `--ignore-revs-file`, `--orderfile`,
-  `--exclude-from`, `--pathspec-from-file`, `--file`, or `--verbose` for status (git accepts
+  `--exclude-from`, `--pathspec-from-file`, `--file`, `--submodule` (a submodule's diff runs
+  in a child git without the guards), or `--verbose` for status (git accepts
   abbreviated long options), and no short option bundle may hold, before a character that is
   neither a letter nor a digit (git reads a number inside a bundle and goes on), `O` (a pager
   program, an order file), `S` for blame / annotate (a revs file; `log -S` stays), `f` for grep
@@ -161,17 +163,23 @@ Not here: the settings fields and the sealed key (`nitpick`), the instruction te
   repository and out of any `.git` (a colon does not exempt it: on Windows every absolute path
   has one); a word that does not exist is checked lexically unless it holds a `:` (a `rev:path`
   or a pathspec). `git diff` with a path outside the work tree switches to `--no-index` by
-  itself and prints any file. Run as `git --no-pager -c safe.bareRepository=explicit -c
-  core.fsmonitor=false -c color.ui=false <command> <guards> <args>`: a folder committed in the
+  itself and prints any file. `range-diff` is not offered: its inner `log -p` runs textconv
+  whatever the guards say. Run as `git --no-pager -c safe.bareRepository=explicit -c
+  core.fsmonitor=false -c color.ui=false -c diff.submodule=log -c gpg.program=false -c
+  gpg.ssh.program=false -c gpg.x509.program=false <command> <guards> <args>` (the user's
+  `diff.submodule=diff` would run the same unguarded child; `--show-signature`, `%G?` or a
+  user's `log.showSignature` would otherwise hand the reviewed commits' signatures to gpg or
+  ssh-keygen, which may fetch keys): a folder committed in the
   reviewed code can be a bare repository, whose own `config` and `info/attributes` (a textconv
   or diff driver) would otherwise run any program when git is started inside it (`cd`, `-C`);
-  the guards are `--no-ext-diff --no-textconv` for diff, log, show, diff-tree and range-diff and
+  the guards are `--no-ext-diff --no-textconv` for diff, log, show and diff-tree and
   `--no-textconv` for blame and annotate, so a committed `.gitattributes` cannot route files to
   the user's own textconv or diff drivers either. Git still refreshes the index's stat data on
   `diff` and `status`, as it does for the user, and a clean filter the user installed (git-lfs)
   can run then, as it does for the user. With `GIT_PAGER=cat`, `PAGER=cat`,
   `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`, `GIT_NO_LAZY_FETCH=1` (a partial clone never
-  fetches a missing object), stdin
+  fetches a missing object; git 2.44 and later read it, an older git still fetches from the
+  user's own remote with prompts off), stdin
   closed, through `Process` (process group, killed on drop), 4 MiB of stdout read (output that
   fills it counts as a success, though git dies on the closed pipe).
 - Output is cut at 40 000 characters with a note; invalid JSON arguments, an unknown tool and a

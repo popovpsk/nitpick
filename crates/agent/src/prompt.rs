@@ -146,7 +146,8 @@ pattern: <glob in the gitignore syntax of the reviewer's hidden-file patterns>
 const HIDDEN_RULES: &str = "\
 Hidden-file candidates (@hidden): a changed file you are completely sure is generated from another
 file. Only with full certainty: an @generated or \"DO NOT EDIT\" header, its source next to it, changed
-together with its source. The evidence is one line. pattern: uses the gitignore syntax, without \"!\".
+together with its source. The evidence is one line. pattern: uses the gitignore syntax, without \"!\"
+or braces.
 Never suggest a file from the hidden list. Leave the entry out when no file qualifies.
 ";
 

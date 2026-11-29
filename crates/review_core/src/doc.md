@@ -84,8 +84,9 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
 - `svg.rs` — `check_svg(data, max_len, max_pixels)`: the SVG text the image preview may hand
   to gpui's renderer (svgz unpacked), or the `SvgError` that refuses it; `svg_canvas`: the
   root's size in px from `width` / `height` (a bare number, `px`, or `in`, `cm`, `mm`, `pt`,
-  `pc`, `em`, `ex` converted as usvg does; `%` or another unit counts as missing) and
-  `viewBox`, `None` when neither gives one (gpui then draws it at usvg's default).
+  `pc`, `em`, `ex` converted as usvg does; `%` of the `viewBox` side, else missing; another
+  unit counts as missing) and `viewBox`, `None` when neither gives one (usvg would then size it
+  by its content, so a caller that bounds memory refuses it).
 - `svg_tests.rs` — accepted and refused references, entity tricks, svgz limits, embedded
   picture sizes, canvas sizes.
 - `timestamp.rs` — `parse_timestamp`: an RFC 3339 / ISO 8601 date-time (`Z` or a `±HH:MM`
@@ -186,10 +187,15 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   own, so `render_text` appends the definitions whose labels the block names in brackets
   (case and whitespace folded; they render nothing) and `[x][1]` still resolves; appending
   every definition to every block would grow with blocks × definitions. A document whose
-  container nesting (`>` quotes, list markers and the indent before them, on one line) passes
-  `MAX_NESTING` (100), or whose parse panics (markdown-rs has inputs that do), is one plain
-  block: the parse runs on a background thread, where a panic or the recursive drop of a deep
-  tree overflowing the stack would end the app. Front matter and HTML comments are shown as fenced code, with a
+  nesting passes `MAX_NESTING` (100) by `is_shallow` (on one line, split at `\n` and at a bare
+  `\r`, as markdown-rs splits: `>` quotes, list markers with or without text and the indent
+  before them; and `[` brackets across the text), or whose parse panics (markdown-rs has inputs
+  that do), is one block shown as code (`code_block`), never handed to a Markdown renderer
+  again: the parse runs on a background thread, where a panic or the recursive drop of a deep
+  tree overflowing the stack would end the app, and gpui-base's renderer parses with the same
+  crate on a 512 KiB thread. `is_shallow` and `code_block` are public for the other places
+  that render untrusted Markdown. Labels over 999 characters (CommonMark's limit) are not
+  looked up, and a document without definitions skips the lookup. Front matter and HTML comments are shown as fenced code, with a
   fence longer than any backtick run inside; an unchanged comment is left out of the rows.
   Blocks are compared by their source with trailing whitespace dropped and an ordered list
   item's number read as 1 (only an item of an ordered list: a paragraph such as "2.0 is out"
@@ -294,7 +300,8 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   prompt gives.
 - `fits_one_block`: at most `BLOCK_FILES_LIMIT` files and `BLOCK_LINES_LIMIT` changed lines
   (the size hint plus 25%); `Overview::has_blocks` needs two careful or skim blocks.
-- `check_hidden` refuses a pattern that starts with `!`, does not parse, does not hide its
+- `check_hidden` refuses a pattern that starts with `!` or holds a `{` (an alternation could add
+  unrelated sets the button's count, taken over this review only, does not show), does not parse, does not hide its
   own path, names a path outside the review, or would hide every tracked file; a path already
   hidden reports `Hidden`; otherwise it counts the tracked files the pattern would hide.
 

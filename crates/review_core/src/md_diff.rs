@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
@@ -12,6 +12,7 @@ const BUDGET: Duration = Duration::from_millis(1500);
 const PAIR_BUDGET: Duration = Duration::from_millis(20);
 const WORD_BUDGET: Duration = Duration::from_millis(50);
 pub const MAX_NESTING: usize = 100;
+const MAX_LABEL: usize = 999;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
@@ -61,13 +62,13 @@ impl Document {
             text: text.to_string(),
             ..Document::default()
         };
-        let parsed = (nesting(text) <= MAX_NESTING)
+        let parsed = is_shallow(text)
             .then(|| catch_unwind(AssertUnwindSafe(|| markdown::to_mdast(text, &options))).ok())
             .flatten()
             .and_then(Result::ok);
         let Some(root) = parsed else {
             if !text.trim().is_empty() {
-                document.push(0..text.len(), 1, None, Vec::new(), false);
+                document.push(0..text.len(), 1, Some(""), Vec::new(), false);
             }
             return document;
         };
@@ -161,15 +162,17 @@ impl Document {
     ) -> String {
         let source = self.source(block);
         if let Some(language) = self.blocks[block].as_code {
-            let longest = longest_run(source, '`');
-            let fence = "`".repeat(longest.max(2) + 1);
-            return format!("{fence}{language}\n{source}\n{fence}");
+            return code_block(source, language);
         }
         let mut text = inject_marks(source, marks, open, close);
+        if self.definitions.is_empty() {
+            return text;
+        }
         let mut used: Vec<&str> = Vec::new();
-        for label in bracketed(source) {
+        let mut seen: HashSet<&str> = HashSet::new();
+        for label in bracketed(source).filter(|label| label.len() <= MAX_LABEL) {
             if let Some(definition) = self.definitions.get(&label_key(label))
-                && !used.contains(&definition.as_str())
+                && seen.insert(definition.as_str())
             {
                 used.push(definition);
             }
@@ -460,15 +463,37 @@ fn collect_runs(node: &Node, base: usize, runs: &mut Vec<Range<usize>>) {
     }
 }
 
-fn nesting(text: &str) -> usize {
-    text.lines().map(line_nesting).max().unwrap_or(0)
+pub fn is_shallow(text: &str) -> bool {
+    text.split(['\n', '\r'])
+        .all(|line| line_nesting(line) <= MAX_NESTING)
+        && bracket_nesting(text) <= MAX_NESTING
+}
+
+fn bracket_nesting(text: &str) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    for byte in text.bytes() {
+        match byte {
+            b'[' => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
+}
+
+pub fn code_block(source: &str, language: &str) -> String {
+    let fence = "`".repeat(longest_run(source, '`').max(2) + 1);
+    format!("{fence}{language}\n{source}\n{fence}")
 }
 
 fn line_nesting(line: &str) -> usize {
     let bytes = line.as_bytes();
     let (mut quotes, mut markers, mut indent, mut marker_indent) = (0, 0, 0, 0);
     let mut at = 0;
-    let spaced = |at: usize| matches!(bytes.get(at), Some(b' ' | b'\t'));
+    let spaced = |at: usize| matches!(bytes.get(at), Some(b' ' | b'\t') | None);
     while let Some(&byte) = bytes.get(at) {
         match byte {
             b'>' => quotes += 1,
@@ -510,24 +535,19 @@ fn label_key(label: &str) -> String {
         .to_lowercase()
 }
 
-fn bracketed(source: &str) -> Vec<&str> {
+fn bracketed(source: &str) -> impl Iterator<Item = &str> {
     let mut open: Vec<usize> = Vec::new();
-    let mut found = Vec::new();
     let mut escaped = false;
-    for (at, c) in source.char_indices() {
+    source.char_indices().filter_map(move |(at, c)| {
         match c {
             _ if escaped => escaped = false,
             '\\' => escaped = true,
             '[' => open.push(at + 1),
-            ']' => {
-                if let Some(start) = open.pop() {
-                    found.push(&source[start..at]);
-                }
-            }
+            ']' => return open.pop().map(|start| &source[start..at]),
             _ => {}
         }
-    }
-    found
+        None
+    })
 }
 
 fn newlines(text: &str) -> u32 {

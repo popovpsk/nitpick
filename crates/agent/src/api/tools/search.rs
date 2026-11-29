@@ -6,6 +6,7 @@ use regex::{Regex, RegexBuilder};
 
 pub const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_BRACE_PATTERNS: usize = 256;
+const MAX_BRACE_GROUPS: usize = 32;
 pub const MAX_WALK_FILES: usize = 200_000;
 const BINARY_PROBE: usize = 8192;
 const MAX_LINE_CHARS: usize = 2000;
@@ -250,7 +251,7 @@ fn glob(pattern: &str) -> Result<Glob, String> {
 
 pub fn expand_braces(pattern: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
-    if expand_into(pattern, &mut out) {
+    if pattern.matches('{').count() <= MAX_BRACE_GROUPS && expand_into(pattern, &mut out) {
         Ok(out)
     } else {
         Err(format!(

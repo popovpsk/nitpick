@@ -978,6 +978,10 @@ const FILES: &[(&str, bool)] = &[
     HiddenCheck::Hides(1)
 )]
 #[case::negation(candidate("src/gen/schema.rs", "!src/gen/**"), HiddenCheck::Refused)]
+#[case::alternation(
+    candidate("src/gen/schema.rs", "{src/gen/schema.rs,**/auth/**}"),
+    HiddenCheck::Refused
+)]
 #[case::misses_its_path(candidate("src/gen/schema.rs", "*.go"), HiddenCheck::Refused)]
 #[case::path_outside(candidate("src/other.rs", "src/**"), HiddenCheck::Refused)]
 #[case::hides_everything(candidate("src/main.rs", "*.rs"), HiddenCheck::Refused)]

@@ -88,6 +88,8 @@ fn read_only_git_commands_pass(#[case] args: &[&str]) {
 #[case::pager_after_a_count(&["grep", "-1Otouch x", "hello"])]
 #[case::pattern_file_after_a_count(&["grep", "-E", "-3f/etc/hosts"])]
 #[case::verbose_status(&["status", "-v"])]
+#[case::submodule_diff(&["diff", "--submodule=diff"])]
+#[case::range_diff(&["range-diff", "a...b"])]
 #[case::abbreviated_verbose_status(&["status", "--verb"])]
 #[case::nothing(&[])]
 fn other_git_commands_are_refused(#[case] args: &[&str]) {
@@ -536,6 +538,8 @@ fn brace_expansion_stops_at_its_limit() {
     let bomb = "{a,b}".repeat(40);
     let error = expand_braces(&bomb).unwrap_err();
     assert!(error.contains("more than 256 patterns"), "{error}");
+    let deep = "{,}".repeat(20_000);
+    assert!(expand_braces(&deep).is_err());
     let repo = sample();
     let ran = call(
         repo.path(),
@@ -544,6 +548,19 @@ fn brace_expansion_stops_at_its_limit() {
     );
     assert!(
         ran.output.contains("more than 256 patterns"),
+        "{}",
+        ran.output
+    );
+}
+
+#[rstest]
+#[case::nots(format!("find . {}-name x", "! ".repeat(5_000)))]
+#[case::ands(format!("find . -name x{}", " -a -name x".repeat(5_000)))]
+fn a_long_find_expression_is_refused(#[case] command: String) {
+    let repo = sample();
+    let ran = call(repo.path(), "Bash", json!({"command": command}));
+    assert!(
+        ran.output.contains("longer than 256 terms"),
         "{}",
         ran.output
     );

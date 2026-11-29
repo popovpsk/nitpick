@@ -597,12 +597,19 @@ pub fn render_comment_marker(
         .into_any_element()
 }
 
+const SHALLOW_CHECK_BYTES: usize = 4096;
+
 pub fn remote_markdown(
     id: impl Into<ElementId>,
     text: SharedString,
     images: &remote_images::ImageBase,
 ) -> TextView {
     let images = images.clone();
+    let text = if text.len() > SHALLOW_CHECK_BYTES && !review_core::md_diff::is_shallow(&text) {
+        tr().markdown_too_deep.clone()
+    } else {
+        text
+    };
     TextView::markdown(id, text)
         .image_source(move |uri| remote_images::source(&images, uri))
         .on_link_click(|url, event, _, cx| {

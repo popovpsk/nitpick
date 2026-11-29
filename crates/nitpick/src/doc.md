@@ -187,7 +187,9 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   the API profile the command field is labelled "API address", an "API key" field (masked,
   one key for the profile, saved with the other fields) follows it, "Check" and the model list
   ask `agent::api_models` with the typed address and key (the check shows the model count),
-  and a changed key refetches the list. The
+  and a changed key refetches the list. A changed API address drops the list instead of
+  fetching it: the stored key would otherwise go to every partial address typed (and in clear
+  text to an `http` one), so the list for a new address comes only from "Check" or refresh. The
   custom-agents field saves the parsed list and keeps the lines it ignored (reported under
   the field) until the settings change from elsewhere; the instructions field saves its
   trimmed text 400 ms after typing and is reloaded from the settings only while it is not

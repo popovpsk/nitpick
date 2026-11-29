@@ -47,6 +47,11 @@ pub fn check_svg(data: Vec<u8>, max_len: u64, max_pixels: u64) -> Result<Vec<u8>
     Ok(data)
 }
 
+enum Length {
+    Px(f64),
+    Percent(f64),
+}
+
 pub fn svg_canvas(data: &[u8]) -> Option<(f64, f64)> {
     let text = std::str::from_utf8(data).ok()?;
     let options = roxmltree::ParsingOptions {
@@ -63,6 +68,10 @@ pub fn svg_canvas(data: &[u8]) -> Option<(f64, f64)> {
             .take_while(|c| c.is_ascii_alphabetic() || *c == '%')
             .count();
         let (number, unit) = value.split_at(value.len() - unit_len);
+        let number = number.trim().parse::<f64>().ok()?;
+        if unit == "%" {
+            return Some(Length::Percent(number));
+        }
         let scale = match unit.to_ascii_lowercase().as_str() {
             "" | "px" => 1.,
             "in" => 96.,
@@ -74,12 +83,7 @@ pub fn svg_canvas(data: &[u8]) -> Option<(f64, f64)> {
             "ex" => 6.,
             _ => return None,
         };
-        number
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .map(|n| n * scale)
-            .filter(|n| n.is_finite() && *n >= 0.)
+        Some(Length::Px(number * scale))
     };
     let view_box = root.attribute("viewBox").and_then(|value| {
         let parts: Vec<f64> = value
@@ -95,7 +99,16 @@ pub fn svg_canvas(data: &[u8]) -> Option<(f64, f64)> {
             _ => None,
         }
     });
-    match (length("width"), length("height"), view_box) {
+    let resolve = |length: Option<Length>, side: Option<f64>| {
+        let px = match length? {
+            Length::Px(px) => px,
+            Length::Percent(percent) => side? * percent / 100.,
+        };
+        (px.is_finite() && px >= 0.).then_some(px)
+    };
+    let width = resolve(length("width"), view_box.map(|(w, _)| w));
+    let height = resolve(length("height"), view_box.map(|(_, h)| h));
+    match (width, height, view_box) {
         (Some(w), Some(h), _) => Some((w, h)),
         (Some(w), None, Some((vw, vh))) if vw > 0. => Some((w, w * vh / vw)),
         (None, Some(h), Some((vw, vh))) if vh > 0. => Some((h * vw / vh, h)),

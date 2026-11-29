@@ -994,7 +994,10 @@ struct FindParse<'a> {
     position: usize,
     max_depth: Option<usize>,
     min_depth: usize,
+    terms: usize,
 }
+
+const MAX_FIND_TERMS: usize = 256;
 
 const FIND_FORBIDDEN: [&str; 11] = [
     "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls",
@@ -1039,6 +1042,12 @@ impl FindParse<'_> {
     }
 
     fn unary(&mut self) -> Result<Expr, String> {
+        self.terms += 1;
+        if self.terms > MAX_FIND_TERMS {
+            return Err(format!(
+                "the expression is longer than {MAX_FIND_TERMS} terms"
+            ));
+        }
         match self.peek() {
             Some("!" | "-not") => {
                 self.position += 1;
@@ -1146,6 +1155,7 @@ fn find(args: &[String], place: &Place) -> Result<Out, String> {
         position: 0,
         max_depth: None,
         min_depth: 0,
+        terms: 0,
     };
     let expr = if args[split..].is_empty() {
         Expr::True

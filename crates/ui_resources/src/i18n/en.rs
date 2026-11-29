@@ -460,6 +460,7 @@ pub static EN: Strings = lang! {
     overview_block_t: "Block {}",
     overview_files_t: "{} file|{} files",
     overview_deleted: "Deleted files",
+    markdown_too_deep: "*This text is nested too deeply to show here. Open it in the browser.*",
     overview_impact_api: "API",
     overview_impact_data: "data",
     overview_impact_removed: "removal",

@@ -467,6 +467,7 @@ pub struct Strings {
     pub overview_block_t: SharedString,
     pub overview_files_t: SharedString,
     pub overview_deleted: SharedString,
+    pub markdown_too_deep: SharedString,
     pub overview_impact_api: SharedString,
     pub overview_impact_data: SharedString,
     pub overview_impact_removed: SharedString,
