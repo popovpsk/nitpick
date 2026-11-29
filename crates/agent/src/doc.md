@@ -45,7 +45,7 @@ Not here: UI, settings and persistence (`nitpick`, `app_db`), filling a `Brief` 
 - `acp/` — the generic ACP driver and its flavors (`mod.rs`, `wire.rs`, `normalize.rs`,
   `permission.rs`, `flavor.rs`, `history.rs`); see `acp/doc.md`.
 - `api/` — the assistant without a CLI: Chat Completions with nitpick's own read-only tools,
-  one task per session, conversations in JSON files (`mod.rs`, `wire.rs`, `tools.rs`,
+  one task per session, conversations in JSON files (`mod.rs`, `wire.rs`, `tools/`,
   `store.rs`); see `api/doc.md`.
 - `claude/` — the Claude Code driver (`mod.rs`, `wire.rs`, `normalize.rs`, `history.rs`); see
   `claude/doc.md`.

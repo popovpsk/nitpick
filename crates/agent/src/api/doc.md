@@ -16,8 +16,16 @@ Not here: the settings fields and the sealed key (`nitpick`), the instruction te
 - `wire.rs` — the request body, the stream `Decoder` (`Delta`, `Reply`, `Call`), `whole_reply`
   for servers that do not stream, error classification (`classify`, `classify_text`), the model
   list parser.
-- `tools.rs` — the tool schemas and `Tools`: `read_file`, `list_dir`, `git`; the git allowlist
-  and forbidden options (`check_git`, `git_args`), titles, the output cap.
+- `tools/mod.rs` — the tool schemas (`Bash`, `Read`, `Grep`, `Glob`), `Tools` and the name and
+  argument aliases (`tool_of`, `command_of`), `Place` (the repository bound), `Read`, `Grep`,
+  `Glob`, titles, the output cap.
+- `tools/shell.rs` — the read-only shell: `parse` (words, quotes, `|`, `&&`, `||`, `;`, the
+  allowed redirections) and `execute` (pipelines over the built-ins and git, `cd`, globs).
+- `tools/commands.rs` — the built-in commands (`BUILTINS`) and their option parser.
+- `tools/search.rs` — patterns (`PatternSpec`, `Dialect`, `basic_to_rust`), file walking with
+  `.gitignore` (`walk`, `Filter`, file types), matching and the rg / grep output shape.
+- `tools/git.rs` — the git allowlist and forbidden options (`check_git`, `path_escape`,
+  `prepare`) and running git.
 - `store.rs` — `Stored` (format version, model, messages), `load` / `save` / `prune`, `history`.
 
 ## Spec
@@ -79,42 +87,96 @@ Not here: the settings fields and the sealed key (`nitpick`), the instruction te
 - Store: one JSON file per session in `Launch.api.store` (folder created 0700), written through
   a temporary file and a rename; ids are only ASCII letters, digits, `-` and `_` (at most 64), so
   an id is never a path. Files older than 60 days are removed when a session starts.
-- Tools, relative to `Launch.cwd`: path checks compare against its canonical form, git runs in
-  the folder as given (a Windows verbatim `\\?\` path is never handed to git):
-  - `read_file {path, offset?, limit?}`: lines numbered `<n>\t<text>`, 400 by default, at most
-    2000, a note with the next offset when more follow; up to 8 MiB is read; a NUL in the first
-    8 KiB is a binary file.
-  - `list_dir {path?}`: files, then folders with `/`, sorted, at most 1000, `.git` left out.
-  - Both resolve the path (symlinks included) and refuse anything outside the repository or
-    inside its `.git` folder: no file of the user's elsewhere reaches the model, and a link in
-    the answer cannot carry one out.
-  - `git {args}` (an array, or a line split like a command): the first word must be one of
-    `GIT_COMMANDS` (reading commands only: no branch, tag, config, fetch, checkout, …); before a
-    `--`, no argument may be a prefix of `--output`, `--no-index`, `--contents`, `--ext-diff`,
-    `--open-files-in-pager`, `--ignore-revs-file`, `--orderfile`, `--exclude-from`,
-    `--pathspec-from-file`, `--file` (git accepts abbreviated long options), and no short
-    option bundle may hold `O` (a pager program, an order file), `S` for blame / annotate (a
-    revs file; `log -S` stays), `f` for grep (a pattern file) or `X` for ls-files (an exclude
-    file): each runs a program or reads a file whose text comes back in an error. Every other
-    word (before and after `--`) without a `:` (a `rev:path` or a pathspec) is taken as a path
-    and must stay inside the repository and out of `.git`, lexically and, when it exists,
-    resolved: `git diff` with a path outside the work tree switches to `--no-index` by itself
-    and prints any file. Run as `git --no-pager -c
-    core.fsmonitor=false <args>` in the repository with `GIT_PAGER=cat`, `PAGER=cat`,
-    `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`, stdin closed, through `Process` (process
-    group, killed on drop), 60 s limit (`Limits.tool`), 4 MiB of stdout read (output that fills
-    it counts as a success, though git dies on the closed pipe); a failure returns the exit code
-    and the stderr tail.
-  - Output is cut at 40 000 characters with a note; invalid JSON arguments, an unknown tool and a
-    refused command are answered to the model as a failed result, never as a turn failure.
+- Tools: the four Claude Code gives a read-only session, with its names, parameters and output
+  shapes (models are trained on them, and their training beats any tool description): `Bash
+  {command, timeout?, description?}`, `Read {file_path, offset?, limit?}`, `Grep {pattern, path?,
+  glob?, type?, output_mode?, -A/-B/-C/context?, -n?, -i?, -o?, head_limit?, offset?,
+  multiline?}`, `Glob {pattern, path?}`. Names other harnesses use are mapped onto them
+  (`shell`, `exec_command`, `read_file`, `grep`, `glob`, `list_dir`, the old `git {args}`, a
+  `functions.` prefix), and so are their argument names (`cmd`, an argv array or `bash -lc
+  <line>`, `path`, `filePath`, `include`, `literal`, `caseSensitive`).
+- Every path is resolved (symlinks included) against the canonical repository folder and refused
+  outside it or inside any `.git` folder (a nested clone's too): no file of the user's elsewhere reaches the model, and
+  a link in the answer cannot carry one out. Git runs in the folder as given, so a Windows
+  verbatim `\\?\` path never reaches it.
+- `Read`: lines as `<n>\t<text>` from `offset` (1-based), 2000 by default, lines over 2000
+  characters cut; a note gives the next offset when more follow. Without `offset` / `limit` a
+  read whose output would pass 40 000 bytes is refused with a request to read parts or search;
+  with them the output stops there with the next offset. Offsets and limits saturate. Directories, binary files
+  (a NUL in the first 8 KiB) and files over 16 MiB are refused.
+- `Grep`: ripgrep's regex syntax (the `regex` crate), files walked with ripgrep's own walker
+  (`ignore`: `.gitignore`, hidden files skipped), `glob` (a bare name matches at any depth,
+  braces expand) and `type` filters. `files_with_matches` (default) answers `Found N files` and
+  the paths by modification time, `content` answers `path:line:text` (no path for a single
+  file, `-` and `--` around context), `count` answers `path:N` and a total. `head_limit` 250 by
+  default (0: none) and `offset` page the entries, with a note when more follow. `Glob`: the
+  same walker and matching, at most 100 paths by modification time.
+- `Bash` runs no shell. `shell::parse` reads words with single and double quotes and backslash
+  escapes, `|`, `&&`, `||`, `;`, newlines and `#` comments, and only `2>/dev/null`, `>/dev/null`,
+  `&>/dev/null` and `2>&1` as redirections; variables, `$(…)`, backticks, other redirections,
+  `&` and parentheses are refused before anything runs, as is a leading `NAME=value`. Unquoted
+  `*`, `?` and `[` expand against the folder (no match keeps the word). `cd <dir>` (inside the
+  repository) holds for the rest of one call; each call starts at the root.
+- The commands are `git` and the built-ins: `rg`, `grep` / `egrep` / `fgrep` (basic, extended,
+  fixed and `-P` dialects; `-r` walks with `.gitignore` too, so a build folder is not read),
+  `find` (`-name`, `-path`, `-type`, depth, `-empty`, `-prune`, `!`, `-o`, parentheses; never
+  `-exec`, `-delete`, `-fprint*`, `-printf`), `ls`, `tree`, `cat`, `head`, `tail`, `nl`, `wc`,
+  `sed` (only `p`, `d`, `q`, `=` with line, `$`, `/re/` and `+N` addresses; never `-i`), `sort`,
+  `uniq`, `echo`, `pwd`, `basename`, `dirname`, `which`, `true`, `false`. They live in nitpick,
+  so they behave the same on every OS and need no ripgrep installed, and none of them can write.
+  `ls` and `find` never follow a symbolic link (`ls -l` shows it as `l`), and the walkers skip
+  `.git` at any depth.
+  An unknown command or option is an error naming what is available. Stages run one after
+  another (each one's output, at most 8 MiB, is the next one's input); the exit status is the
+  last stage's, and `Exit code N` closes a failed run's output. The whole call has `timeout` (120
+  s by default, at most 600 s).
+- Bounds, so a model or a prompt injection cannot hang or exhaust the app: a command reads at
+  most 32 MiB of named files and stops writing output past 8 MiB (`sed` and the searches with a
+  note), a walk stops at 200 000 files, a `Grep` call at 20 000 entries, `ls` / `find` / `tree`
+  at 20 000 entries, glob expansion at 50 000 visited entries and at the pattern's own depth
+  (`**` is one level, as in a shell without `globstar`), numeric options saturate (`nl -w` is
+  1–20). Each call carries a stop flag that a timeout or a stop sets (the guard is dropped with
+  the call's future), and every walk, file loop and line loop of the built-ins checks it, so the
+  blocking work ends too. A panic in a tool is caught and answered as a failed result instead
+  of ending the session.
+- Git: the first word must be one of `GIT_COMMANDS` (reading commands only: no branch, tag,
+  config, fetch, checkout, …), after an optional `--no-pager` and `-C <dir>` inside the
+  repository; before a `--`, no argument may be a prefix of `--textconv`, `--filters`,
+  `--output`, `--no-index`,
+  `--contents`, `--ext-diff`, `--open-files-in-pager`, `--ignore-revs-file`, `--orderfile`,
+  `--exclude-from`, `--pathspec-from-file`, `--file` (git accepts abbreviated long options), and
+  no short option bundle may hold `O` (a pager program, an order file), `S` for blame /
+  annotate (a revs file; `log -S` stays), `f` for grep (a pattern file) or `X` for ls-files (an
+  exclude file): each runs a program or reads a file whose text comes back in an error. Every
+  other word (before and after `--`) that exists on disk is resolved and must stay inside the
+  repository and out of any `.git` (a colon does not exempt it: on Windows every absolute path
+  has one); a word that does not exist is checked lexically unless it holds a `:` (a `rev:path`
+  or a pathspec). `git diff` with a path outside the work tree switches to `--no-index` by
+  itself and prints any file. Run as `git --no-pager -c safe.bareRepository=explicit -c
+  core.fsmonitor=false -c color.ui=false <command> <guards> <args>`: a folder committed in the
+  reviewed code can be a bare repository, whose own `config` and `info/attributes` (a textconv
+  or diff driver) would otherwise run any program when git is started inside it (`cd`, `-C`);
+  the guards are `--no-ext-diff --no-textconv` for diff, log, show, diff-tree and range-diff and
+  `--no-textconv` for blame and annotate, so a committed `.gitattributes` cannot route files to
+  the user's own drivers either. Git still refreshes the index's stat data on `diff` and
+  `status`, as it does for the user. With `GIT_PAGER=cat`, `PAGER=cat`, `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`, stdin
+  closed, through `Process` (process group, killed on drop), 4 MiB of stdout read (output that
+  fills it counts as a success, though git dies on the closed pipe).
+- Output is cut at 40 000 characters with a note; invalid JSON arguments, an unknown tool and a
+  refused command are answered to the model as a failed result, never as a turn failure.
 - `catalog::api_models(url, key)` asks `GET <base>/models` (10 s) and reads `data[].id` (or
   `models[].name`), deduplicated, `owned_by` as the description; the app's check button uses
   its count.
 
 ## Decisions
 
-- No shell: there is no sandbox to run one in on every platform, so the tools are read-only by
-  construction rather than by confirmation. The owner otherwise wants the agent to have a
-  terminal; this mode trades it for running without any agent CLI.
+- The tools copy Claude Code's read-only set rather than inventing names: the owner's call after
+  a weak model fought a custom `git {args}` tool and fell back to reading whole files. Codex,
+  Claude Code and OpenCode all hand the model a shell taking one command string and dedicated
+  search and read tools, so those are the shapes models know.
+- No real shell: there is no sandbox to run one in on every platform, so `Bash` is an
+  interpreter over commands that cannot write, rather than a shell behind confirmations. The
+  search commands are built in (on ripgrep's own `regex`, `globset` and `ignore` crates) so
+  nothing has to be installed; only git is a separate program.
 - File reads stay inside the repository; `git show <rev>:<path>` covers other versions.
 - Chat Completions rather than the Responses API: every compatible server speaks it.
