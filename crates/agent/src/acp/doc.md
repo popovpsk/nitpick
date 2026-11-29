@@ -51,12 +51,19 @@ argument itself (it is part of the user's command; `Driver::plan` adds no argume
   message that starts with the instructions (`prompt::is_instructions`) loses them
   (`shown::after_instructions`: the launch's own text when it matches, else up to the fixed end
   of the instructions, past a user part up to the brief that every first prompt carries).
-  Without `history`, or when only `session/resume` exists, nothing is collected. Waits: 60 s for
-  new and resume, 90 s for load.
+  Without `history`, or when only `session/resume` exists, nothing is collected. A
+  `session/resume` that fails with an RPC error that is neither a lost session nor a login
+  failure is tried once more as `session/load` when the agent declares it (DeepSeek never); "session
+  is not resumable" also gets that try before it counts as lost, so
+  the load's own answer decides: Antigravity 1.5.19 answers an unknown id on resume with
+  `-32603` "Failed to read session …; retry, or load it with session/load", and on load with
+  `-32002` "Session not found" (a lost session); an existing id resumes from a new process.
+  Waits: 60 s for new and resume, 90 s for load.
 - A lost session is reported by failing the turn with `FailureKind::SessionLost`, never by
   silently starting a fresh session: the app clears the stored id and sends the request again to a
   new session. It is raised only while resuming: for no usable method, `-32002`, a message
-  containing "session not found" (any flavor), and for OpenCode the answer `-32603` whose
+  containing "session not found" or "session is not resumable" (any flavor; DeepSeek 0.2.2
+  answers an unknown id with the latter), and for OpenCode the answer `-32603` whose
   `data.service` is `"session"`. A timeout or a broken transport while resuming is an ordinary
   failure, never a lost session. No `Event::Session` precedes it.
 - Instructions: if the agent declares `sessionCapabilities.systemPrompt`, `session/new` and the
@@ -128,13 +135,16 @@ argument itself (it is part of the user's command; `Driver::plan` adds no argume
   ends is applied the same way, so a stop is never replaced by a failure such as `SessionLost`.
   The agent's text after a cancel that is the note "The request was cancelled by the client." (either spelling, split over chunks) is not
   `Text`; any other text after a cancel is released whole.
-- Watchdog: no message of any kind from the agent for 120 s while no tool call is open (a call is
+- Watchdog: no message of any kind from the agent for 600 s while no tool call is open (a call is
   open from its first update to its `completed` / `failed`, pending included) fails the turn with
   "The assistant is not responding." and ends the session; queued prompts get the same failure.
   After `session/cancel` the agent has 12 s to answer the prompt; otherwise a `Notice` is emitted,
   the turn ends as `Interrupted`, queued prompts fail and the session ends, so the next session
   resumes in a new process. `Limits` holds every duration (defaults: initialize 30 s, session
-  60 s, load 90 s, option 15 s, idle 120 s, cancel 12 s).
+  60 s, load 90 s, option 15 s, idle 600 s, cancel 12 s). The idle limit is long because a local
+  model reading a large context can stay silent for minutes (OpenCode on a local model went 120 s
+  without a message in the middle of an overview); a hung agent still ends, and Stop is always
+  there.
 - End of stdout, a failed write or a closed connection after the handshake fails the running turn
   (open tools closed as failed) and every queued prompt, one `TurnFinished(Failed(Other))` each;
   nothing is emitted between turns. A failure before the session is ready fails each queued
@@ -160,12 +170,21 @@ argument itself (it is part of the user's command; `Driver::plan` adds no argume
   failed probe included, gets the 1.x object `{"permission":{"edit":"deny"}}`, the only dialect
   checked. The probe is injectable (`AcpDriver::with_probe`). The first word of a wrapper or
   launcher (`npx`, a script) reports its own version; only a major of exactly 2 switches the
-  dialect, so a launcher's version cannot select the 2.x form by accident.
+  dialect, so a launcher's version cannot select the 2.x form by accident. Live 2.4.2: `opencode
+  acp` runs its own server with the launch environment (it has no `--standalone`/`--server`
+  flags), the 2.x array lands as the last permission rule of every agent, after a user's own
+  `"*": allow`, and the agent in plan mode has no file-writing tool (asked to write a file it
+  reports none and nothing is written). Other 2.x commands (`models`, `debug`) talk to the
+  shared background service by default, which does not see this environment; `debug agents
+  --standalone` shows the rules as the agent gets them.
 - DeepSeek: `MISSING_CREDENTIAL` in the error message or data is `NotLoggedIn`; resume only
   through `session/resume`; the tool kind the agent reports is always `other`, so every permission
   request is allowed.
-- Generic: no environment, no mode, resume by the declared capabilities, `auth_required` text is
-  `NotLoggedIn`.
+- Generic: no environment, no mode, resume by the declared capabilities.
+- Every flavor reads `auth_required` (message or data) and, in the message only, "authentication
+  fail", "invalid api key" or "your api key … is invalid" as `NotLoggedIn` (DeepSeek 0.2.2
+  reports a bad key as "Authentication Fails, Your api key … is invalid"); a message that merely
+  mentions an API key is not a login failure.
 
 ## Verified against OpenCode 1.19.4
 
@@ -214,7 +233,7 @@ the replay tests drive the real driver with them and assert the bytes it writes.
   (the `kind` field is what is read), tool kind `other`. Whether its edits ask for permission at
   all is unknown; if they do not, the client cannot forbid them.
 - Generic agents are covered by the spec and scripted peers only. The `systemPrompt` parameter
-  name for the instruction text, the 2.x OpenCode dialect and the agents' possible deviations
+  name for the instruction text and the agents' possible deviations
   (an answer that never comes, a tool update without a call, a process that outlives its closed
   stdin) are handled by the rules above, not observed.
 

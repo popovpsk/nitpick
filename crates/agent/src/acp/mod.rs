@@ -50,7 +50,7 @@ impl Default for Limits {
             session: Duration::from_secs(60),
             load: Duration::from_secs(90),
             option: Duration::from_secs(15),
-            idle: Duration::from_secs(120),
+            idle: Duration::from_secs(600),
             cancel: Duration::from_secs(12),
         }
     }
@@ -259,18 +259,35 @@ impl Conversation {
                         message: "The agent cannot resume a session.".to_owned(),
                     }));
                 };
-                let limit = match via {
-                    ResumeVia::Resume => self.limits.session,
-                    ResumeVia::Load => self.limits.load,
+                let limits = self.limits;
+                let limit = move |via: ResumeVia| match via {
+                    ResumeVia::Resume => limits.session,
+                    ResumeVia::Load => limits.load,
                 };
                 if via == ResumeVia::Load && self.launch.history {
                     self.replay = Some(Replay::new(&id, &self.launch.instructions));
                 }
                 let params = wire::resume_params(&self.launch, &id, system_prompt);
-                let answer = self.call(via.method(), params, limit).await;
+                let mut via = via;
+                let mut answer = self.call(via.method(), params.clone(), limit(via)).await;
+                if let Err(Fault::Rpc(error)) = &answer
+                    && flavor::load_after_refused_resume(
+                        self.flavor,
+                        &self.capabilities,
+                        via,
+                        error,
+                    )
+                {
+                    log::debug!(
+                        "session/resume was refused ({}); loading instead",
+                        error.message
+                    );
+                    via = ResumeVia::Load;
+                    answer = self.call(via.method(), params, limit(via)).await;
+                }
                 let replay = self.replay.take();
-                let result =
-                    answer.map_err(|fault| self.setup_stop(via.method(), fault, limit, true))?;
+                let result = answer
+                    .map_err(|fault| self.setup_stop(via.method(), fault, limit(via), true))?;
                 if let Some(replay) = replay {
                     let _ = self.events.send(Event::History(replay.finish()));
                 }

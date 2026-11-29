@@ -111,11 +111,10 @@ fn data_text(error: &RpcError) -> String {
 }
 
 pub fn session_lost(flavor: AcpFlavor, error: &RpcError) -> bool {
+    let message = error.message.to_ascii_lowercase();
     if error.code == NOT_FOUND_CODE
-        || error
-            .message
-            .to_ascii_lowercase()
-            .contains("session not found")
+        || message.contains("session not found")
+        || message.contains("session is not resumable")
     {
         return true;
     }
@@ -128,9 +127,31 @@ pub fn session_lost(flavor: AcpFlavor, error: &RpcError) -> bool {
             == Some("session")
 }
 
+pub fn load_after_refused_resume(
+    flavor: AcpFlavor,
+    capabilities: &Capabilities,
+    via: ResumeVia,
+    error: &RpcError,
+) -> bool {
+    let not_resumable = error
+        .message
+        .to_ascii_lowercase()
+        .contains("session is not resumable");
+    via == ResumeVia::Resume
+        && capabilities.load_session
+        && flavor != AcpFlavor::DeepSeek
+        && (not_resumable || !session_lost(flavor, error))
+        && !not_logged_in(flavor, error)
+}
+
 pub fn not_logged_in(flavor: AcpFlavor, error: &RpcError) -> bool {
     let text = format!("{} {}", error.message, data_text(error));
-    if text.to_ascii_lowercase().contains("auth_required") {
+    let message = error.message.to_ascii_lowercase();
+    if text.to_ascii_lowercase().contains("auth_required")
+        || message.contains("authentication fail")
+        || message.contains("invalid api key")
+        || (message.contains("your api key") && message.contains("is invalid"))
+    {
         return true;
     }
     match flavor {

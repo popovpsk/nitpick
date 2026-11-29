@@ -308,7 +308,8 @@ async fn a_resume_error_is_classified(
 ) {
     let mut rig = Rig::start_with(flavor, resuming(), relaxed());
     rig.prompt("hi");
-    rig.initialize(RESUME_AND_LOAD).await;
+    rig.initialize(r#"{"sessionCapabilities":{"resume":{}}}"#)
+        .await;
     let (id, _) = rig.request("session/resume").await;
     rig.respond_error(id, code, message, data).await;
     assert_eq!(rig.until_finished().await, vec![failed(kind, message)]);
@@ -1257,7 +1258,7 @@ async fn closing_the_driver_closes_the_agents_input() {
 #[tokio::test]
 async fn limits_default_to_the_documented_durations() {
     let limits = Limits::default();
-    assert_eq!(limits.idle, Duration::from_secs(120));
+    assert_eq!(limits.idle, Duration::from_secs(600));
     assert_eq!(limits.cancel, Duration::from_secs(12));
     assert_eq!(limits.load, Duration::from_secs(90));
 }
@@ -1540,4 +1541,67 @@ async fn a_resumed_session_and_a_system_prompt_session_are_announced_at_once() {
     rig.new_session(json!([])).await;
     assert_eq!(rig.next().await, session(SESSION));
     rig.stop().await;
+}
+
+#[rstest]
+#[case::generic(
+    AcpFlavor::Generic,
+    "Failed to read session ses_old; retry, or load it with session/load"
+)]
+#[case::opencode(AcpFlavor::OpenCode, "disk is full")]
+#[case::not_resumable(
+    AcpFlavor::Generic,
+    "Invalid params: session is not resumable: ses_old"
+)]
+#[tokio::test]
+async fn a_refused_resume_is_loaded_instead(#[case] flavor: AcpFlavor, #[case] message: &str) {
+    let mut rig = Rig::start_with(flavor, resuming(), relaxed());
+    rig.prompt("hi");
+    rig.initialize(RESUME_AND_LOAD).await;
+    let (id, _) = rig.request("session/resume").await;
+    rig.respond_error(id, -32603, message, Value::Null).await;
+    let (id, params) = rig.request("session/load").await;
+    assert_eq!(params["sessionId"], "ses_old");
+    rig.respond(id, json!({})).await;
+    assert_eq!(rig.next().await, session("ses_old"));
+    let (prompt, _) = rig.read_prompt().await;
+    rig.finish_prompt(prompt, "end_turn").await;
+    assert_eq!(rig.until_finished().await, vec![completed()]);
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn a_refused_resume_that_load_cannot_find_is_a_lost_session() {
+    let mut rig = Rig::start_with(AcpFlavor::Generic, resuming(), relaxed());
+    rig.prompt("hi");
+    rig.initialize(RESUME_AND_LOAD).await;
+    let (id, _) = rig.request("session/resume").await;
+    rig.respond_error(id, -32603, "Failed to read session ses_old", Value::Null)
+        .await;
+    let (id, _) = rig.request("session/load").await;
+    rig.respond_error(id, -32002, "Session not found: ses_old", Value::Null)
+        .await;
+    assert_eq!(
+        rig.until_finished().await,
+        vec![failed(
+            FailureKind::SessionLost,
+            "Session not found: ses_old"
+        )]
+    );
+    rig.ends().await;
+}
+
+#[tokio::test]
+async fn a_login_failure_on_resume_is_not_loaded_again() {
+    let mut rig = Rig::start_with(AcpFlavor::Generic, resuming(), relaxed());
+    rig.prompt("hi");
+    rig.initialize(RESUME_AND_LOAD).await;
+    let (id, _) = rig.request("session/resume").await;
+    rig.respond_error(id, -32603, "auth_required", Value::Null)
+        .await;
+    assert_eq!(
+        rig.until_finished().await,
+        vec![failed(FailureKind::NotLoggedIn, "auth_required")]
+    );
+    rig.ends().await;
 }

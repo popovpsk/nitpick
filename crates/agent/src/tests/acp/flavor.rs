@@ -163,6 +163,7 @@ fn the_resume_methods_have_their_wire_names() {
 #[case::spec_code_for_deepseek(AcpFlavor::DeepSeek, error(-32002, "x", None), true)]
 #[case::text(AcpFlavor::Generic, error(-32602, "Session not found: abc", None), true)]
 #[case::text_any_case(AcpFlavor::Generic, error(-32603, "SESSION NOT FOUND", None), true)]
+#[case::not_resumable(AcpFlavor::DeepSeek, error(-32602, "Invalid params: session is not resumable: ses_1", None), true)]
 #[case::unrelated(AcpFlavor::Generic, error(-32603, "disk is full", None), false)]
 fn a_missing_session_is_recognised(
     #[case] flavor: AcpFlavor,
@@ -183,6 +184,10 @@ fn a_missing_session_is_recognised(
 #[case::deepseek_credential_in_message(AcpFlavor::DeepSeek, error(-32603, "MISSING_CREDENTIAL: DEEPSEEK_API_KEY", None), false, FailureKind::NotLoggedIn)]
 #[case::deepseek_credential_in_data(AcpFlavor::DeepSeek, error(-32603, "failed", Some(json!({"code": "MISSING_CREDENTIAL"}))), false, FailureKind::NotLoggedIn)]
 #[case::the_credential_text_is_deepseek_only(AcpFlavor::Generic, error(-32603, "MISSING_CREDENTIAL", None), false, FailureKind::Other)]
+#[case::invalid_api_key(AcpFlavor::DeepSeek, error(-32603, "Internal error: turn failed: Authentication Fails, Your api key: ****3d57 is invalid", None), false, FailureKind::NotLoggedIn)]
+#[case::invalid_api_key_generic(AcpFlavor::Generic, error(-32603, "Invalid API key", None), false, FailureKind::NotLoggedIn)]
+#[case::a_model_error_that_mentions_a_key(AcpFlavor::Generic, error(-32603, "Invalid model x; check that your API key has access", None), false, FailureKind::Other)]
+#[case::a_key_only_in_data(AcpFlavor::Generic, error(-32602, "Invalid params", Some(json!({"hint": "api key is invalid"}))), false, FailureKind::Other)]
 #[case::plain(AcpFlavor::OpenCode, error(-32603, "boom", None), false, FailureKind::Other)]
 fn an_error_is_classified_by_flavor(
     #[case] flavor: AcpFlavor,
