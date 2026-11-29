@@ -158,17 +158,34 @@ async fn fetch(
 }
 
 async fn opencode_cli(command: &str, env: Environment, cwd: &Path) -> Result<Vec<Model>, Failure> {
-    let mut invocation = Invocation::resolve_in(command, Vec::new(), &[], env, cwd)?;
-    if invocation.args.last().is_some_and(|last| last == "acp") {
-        invocation.args.pop();
+    let mut plain = Invocation::resolve_in(command, Vec::new(), &[], env, cwd)?;
+    if plain.args.last().is_some_and(|last| last == "acp") {
+        plain.args.pop();
     }
-    invocation.args.push("models".into());
-    invocation.args.push("--verbose".into());
-    let (mut process, pipes) = Process::spawn(&invocation)?;
+    plain.args.push("models".into());
+    let mut verbose = plain.clone();
+    verbose.args.push("--verbose".into());
+    let deadline = tokio::time::Instant::now() + MODELS_TIMEOUT;
+    match opencode_list(&verbose, deadline).await? {
+        Ok(models) => Ok(models),
+        Err(refused) => {
+            log::debug!("`models --verbose` was refused ({refused}); asking without it");
+            opencode_list(&plain, deadline)
+                .await?
+                .map_err(Failure::from)
+        }
+    }
+}
+
+async fn opencode_list(
+    invocation: &Invocation,
+    deadline: tokio::time::Instant,
+) -> Result<Result<Vec<Model>, String>, Failure> {
+    let (mut process, pipes) = Process::spawn(invocation)?;
     drop(pipes.stdin);
     let mut bytes = Vec::new();
-    let read = tokio::time::timeout(
-        MODELS_TIMEOUT,
+    let read = tokio::time::timeout_at(
+        deadline,
         pipes.stdout.take(MAX_OUTPUT_BYTES).read_to_end(&mut bytes),
     )
     .await;
@@ -184,9 +201,9 @@ async fn opencode_cli(command: &str, env: Environment, cwd: &Path) -> Result<Vec
     read?;
     if !exit.status.is_some_and(|status| status.success()) {
         let line = exit.stderr.lines().find(|line| !line.trim().is_empty());
-        return Err(line.unwrap_or("it did not finish").to_owned().into());
+        return Ok(Err(line.unwrap_or("it did not finish").to_owned()));
     }
-    Ok(opencode_models(&String::from_utf8_lossy(&bytes)))
+    Ok(Ok(opencode_models(&String::from_utf8_lossy(&bytes))))
 }
 
 pub async fn claude_models<R, W>(reader: R, mut writer: W) -> Result<Vec<Model>, String>

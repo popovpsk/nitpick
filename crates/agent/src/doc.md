@@ -178,7 +178,8 @@ sessions without the login shell.
   per call and a hard limit of 10 s (`MODELS_TIMEOUT`, which covers the question only: the
   login-shell snapshot before it and the shutdown after it are outside the limit, so a slow
   but answered probe is not discarded): Claude Code answers an `initialize` control request, OpenCode runs
-  `models --verbose` (never ACP, whose `session/new` leaves a session record), Codex is paged
+  `models --verbose`, or plain `models` on 2.x (never ACP, whose `session/new` leaves a session
+  record), Codex is paged
   through `model/list`, Pi answers `get_available_models`, any other ACP agent is asked for
   `session/new` and the model option or list in its answer (see the driver docs for what is
   verified: Claude Code and OpenCode live, the rest from documentation and scripted peers). It

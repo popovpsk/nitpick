@@ -79,7 +79,10 @@ argument itself (it is part of the user's command; `Driver::plan` adds no argume
 - Model list (`catalog`): OpenCode is never asked over ACP, since every `session/new` leaves a
   session record in its store: `<command without a trailing acp> models --verbose` (about 0.6 s,
   no side effects; live 1.19.4) prints `provider/model` lines each followed by a JSON block, and
-  the stored value is `providerID/id` with the block's `name` as label. Any other ACP agent
+  the stored value is `providerID/id` with the block's `name` as label. 2.x has no `--verbose`
+  (live 2.4.2: exit 1, "Unrecognized flag"), so a refused `--verbose` is asked again as plain
+  `models`, which prints only the `provider/model` lines; the id is then the label too. Both
+  tries share the one time limit; a spawn failure or a timeout is not retried. Any other ACP agent
   (DeepSeek, custom) is asked with `initialize` and `session/new {cwd: an empty scratch folder,
   mcpServers: []}`, no prompt, and the list is the `category: "model"` option (groups are
   flattened, `currentValue` marks the default) or else `models.availableModels`; either may be

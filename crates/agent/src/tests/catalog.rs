@@ -451,6 +451,30 @@ mod process {
     }
 
     #[tokio::test]
+    async fn opencode_2_without_the_verbose_flag_is_asked_plainly() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = script(
+            dir.path(),
+            "opencode",
+            "case \"$*\" in\n  'models --verbose') echo 'Unrecognized flag: --verbose' >&2; exit 1;;\n  models) printf 'opencode/big-pickle\\nllama-cpp/qwen\\n';;\n  *) exit 3;;\nesac",
+        );
+        let models = crate::catalog::models_in(
+            HarnessKind::Acp(AcpFlavor::OpenCode),
+            &format!("{command} acp"),
+            Some(environment()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            models,
+            [
+                model("opencode/big-pickle", "opencode/big-pickle", None, false),
+                model("llama-cpp/qwen", "llama-cpp/qwen", None, false),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn a_failing_command_is_reported_with_its_error_line() {
         let dir = tempfile::tempdir().unwrap();
         let command = script(dir.path(), "opencode", "echo 'boom' >&2\nexit 1");
