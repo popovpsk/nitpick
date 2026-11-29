@@ -414,4 +414,6 @@ pub(super) fn locate_in(command: &str, env: Environment) -> Lookup {
 }
 
 #[cfg(test)]
+mod live;
+#[cfg(test)]
 mod tests;

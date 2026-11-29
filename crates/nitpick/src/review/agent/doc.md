@@ -30,7 +30,8 @@ Not here: running the harness (`agent` crate), the profile table and settings
   `with_updated_instructions`, `Launching`, `classify` / `problem_text` / `exit_text`,
   `limit_text`, `coalesce`, `restored` / `Restored` (harness history to rows).
 - `context.rs` — `ReviewContext` (key, head, the `Brief`, the work-directory plan), `from_view`
-  (reads `ReviewView`), `review_key`, `local_head`, `assemble` (plain inputs to `Brief`),
+  (reads `ReviewView`), the GPUI-free pieces it is built from (`request_kind`, `file_inputs`,
+  `commit_inputs`, `discussion_input`, `assemble`), `review_key`, `local_head`,
   `resolve_workdir`, `language_name`.
 - `messages.rs` — `Role`, `Kind`, `Message`, `agent_markdown` (the link
   hook and click handler), row rendering (`render_row`, the progress row).
@@ -41,6 +42,8 @@ Not here: running the harness (`agent` crate), the profile table and settings
 - `panel.rs` — `frame` (the animated, resizable frame `ReviewView` places in the body) and
   `Render for AgentPanel` (title with "New conversation", outdated-overview banner, conversation
   or empty state, footer with the input).
+- `live/` — local-only checks against the installed agent CLIs and a real merge request
+  (`#[ignore]`, run with `cargo live`); see `live/doc.md`.
 - `tests.rs` — everything without a GPU: the program lookup against a throwaway `PATH`, phases,
   review keys, head fingerprint, brief assembly, work-directory choice on throwaway
   repositories, the overview decision table, failure texts, the changed-comments prefix,

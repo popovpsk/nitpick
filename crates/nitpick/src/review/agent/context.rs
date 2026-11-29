@@ -7,6 +7,7 @@ use review_core::{FileStatus, Side};
 use ui_resources::i18n::Lang;
 
 use crate::review::file_actions::checkout_of;
+use crate::review::model::LoadedReview;
 use crate::review::{LoadState, ReviewSource, ReviewView};
 
 pub(in crate::review) struct ReviewContext {
@@ -111,6 +112,87 @@ pub(super) fn thread_position(
         side,
         line,
     })
+}
+
+pub(super) fn request_kind(request: &forge::Request) -> brief::Kind {
+    let author = if request.author.name.is_empty() {
+        request.author.username.clone()
+    } else {
+        request.author.name.clone()
+    };
+    brief::Kind::Request(brief::Request {
+        kind: match request.kind {
+            ForgeKind::GitLab => brief::RequestKind::MergeRequest,
+            ForgeKind::GitHub => brief::RequestKind::PullRequest,
+        },
+        reference: request.reference(),
+        title: request.title.clone(),
+        url: request.web_url.clone(),
+        author,
+        source_branch: request.source_branch.clone(),
+        target_branch: request.target_branch.clone(),
+        state: match request.state {
+            forge::RequestState::Open => brief::RequestState::Open,
+            forge::RequestState::Merged => brief::RequestState::Merged,
+            forge::RequestState::Closed => brief::RequestState::Closed,
+        },
+        draft: request.draft,
+    })
+}
+
+pub(super) fn file_inputs(
+    review: &LoadedReview,
+    viewed: &[bool],
+    hidden: &[bool],
+) -> Vec<FileInput> {
+    review
+        .files
+        .iter()
+        .enumerate()
+        .map(|(ix, file)| FileInput {
+            path: file.path.to_string(),
+            old_path: Some(file.old_path.to_string()),
+            status: file.status,
+            additions: file.additions,
+            deletions: file.deletions,
+            binary: file.binary,
+            viewed: viewed.get(ix).copied().unwrap_or(false),
+            hidden: hidden.get(ix).copied().unwrap_or(false),
+        })
+        .collect()
+}
+
+pub(super) fn commit_inputs(review: &LoadedReview) -> Vec<brief::Commit> {
+    review
+        .commits
+        .iter()
+        .map(|commit| brief::Commit {
+            sha: commit.sha.clone(),
+            subject: commit.subject.clone(),
+            author: commit.author.clone(),
+        })
+        .collect()
+}
+
+pub(super) fn discussion_input(
+    id: &str,
+    resolved: bool,
+    position: Option<&forge::Position>,
+    notes: Vec<(String, String)>,
+) -> DiscussionInput {
+    DiscussionInput {
+        id: id.to_owned(),
+        resolved,
+        position: position.and_then(|position| {
+            thread_position(
+                position.old_path.as_deref(),
+                position.new_path.as_deref(),
+                position.old_line,
+                position.new_line,
+            )
+        }),
+        notes,
+    }
 }
 
 pub(super) fn assemble(inputs: BriefInputs) -> Brief {
@@ -218,31 +300,8 @@ pub(in crate::review) fn from_view(view: &ReviewView) -> Option<ReviewContext> {
     let (kind, head_sha, description, branch, local) = match (&view.source, &view.mr) {
         (ReviewSource::MergeRequest { .. }, Some(mr)) => {
             let request = &mr.request;
-            let author = if request.author.name.is_empty() {
-                request.author.username.clone()
-            } else {
-                request.author.name.clone()
-            };
-            let kind = brief::Kind::Request(brief::Request {
-                kind: match request.kind {
-                    ForgeKind::GitLab => brief::RequestKind::MergeRequest,
-                    ForgeKind::GitHub => brief::RequestKind::PullRequest,
-                },
-                reference: request.reference(),
-                title: request.title.clone(),
-                url: request.web_url.clone(),
-                author,
-                source_branch: request.source_branch.clone(),
-                target_branch: request.target_branch.clone(),
-                state: match request.state {
-                    forge::RequestState::Open => brief::RequestState::Open,
-                    forge::RequestState::Merged => brief::RequestState::Merged,
-                    forge::RequestState::Closed => brief::RequestState::Closed,
-                },
-                draft: request.draft,
-            });
             (
-                kind,
+                request_kind(request),
                 Some(mr.refs.head_sha.clone()),
                 request.description.clone().unwrap_or_default(),
                 Some(request.source_branch.clone()),
@@ -280,51 +339,24 @@ pub(in crate::review) fn from_view(view: &ReviewView) -> Option<ReviewContext> {
     } else {
         head_sha.clone().unwrap_or_default()
     };
-    let files = review
-        .files
-        .iter()
-        .enumerate()
-        .map(|(ix, file)| FileInput {
-            path: file.path.to_string(),
-            old_path: Some(file.old_path.to_string()),
-            status: file.status,
-            additions: file.additions,
-            deletions: file.deletions,
-            binary: file.binary,
-            viewed: view.viewed.get(ix).copied().unwrap_or(false),
-            hidden: view.hidden_mask.get(ix).copied().unwrap_or(false),
-        })
-        .collect();
+    let files = file_inputs(review, &view.viewed, &view.hidden_mask);
     let discussions = view
         .discussions
         .iter()
-        .map(|discussion| DiscussionInput {
-            id: discussion.id.clone(),
-            resolved: discussion.resolved,
-            position: discussion.position.as_ref().and_then(|position| {
-                thread_position(
-                    position.old_path.as_deref(),
-                    position.new_path.as_deref(),
-                    position.old_line,
-                    position.new_line,
-                )
-            }),
-            notes: discussion
-                .notes
-                .iter()
-                .map(|note| (note.author.to_string(), note.body.to_string()))
-                .collect(),
+        .map(|discussion| {
+            discussion_input(
+                &discussion.id,
+                discussion.resolved,
+                discussion.position.as_ref(),
+                discussion
+                    .notes
+                    .iter()
+                    .map(|note| (note.author.to_string(), note.body.to_string()))
+                    .collect(),
+            )
         })
         .collect();
-    let commits = review
-        .commits
-        .iter()
-        .map(|commit| brief::Commit {
-            sha: commit.sha.clone(),
-            subject: commit.subject.clone(),
-            author: commit.author.clone(),
-        })
-        .collect();
+    let commits = commit_inputs(review);
     let brief = assemble(BriefInputs {
         kind,
         base_sha: Some(review.base_sha.clone()),
