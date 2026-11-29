@@ -174,7 +174,7 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
 
 - Assistant page, four groups (they expand in the sidebar like the other pages' groups):
   General (the enabled and auto-overview switches), Overview parts (a switch per overview
-  module, today "Hidden-file candidates", written to `agent.disabled_overview_modules`; the gist
+  module, today "Impact labels" and "Hidden-file candidates", written to `agent.disabled_overview_modules`; the gist
   and the blocks are not modules and are not listed), Agents (the profile dropdown, command,
   model, "Check", the no-sandbox warning, custom agents) and Instructions. The dropdown sets
   `agent.active`; the command and model fields

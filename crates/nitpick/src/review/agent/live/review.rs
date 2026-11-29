@@ -6,7 +6,7 @@ use ::agent::{Event, Launch, Session, prompt};
 use forge::ForgeKind;
 use git_repo::Repo;
 use review_core::overview::{self, FileInput, Module};
-use review_core::{LineKind, Side, diff_link};
+use review_core::{FileStatus, LineKind, Side, diff_link};
 use rstest::rstest;
 
 use super::super::context::{
@@ -420,6 +420,7 @@ fn format_notes(text: &str, review: &LoadedReview) -> Check {
             added: file.additions,
             removed: file.deletions,
             hidden: false,
+            deleted: file.status == FileStatus::Deleted,
         })
         .collect();
     let layout = overview::resolve(&parsed, &files);
@@ -428,6 +429,7 @@ fn format_notes(text: &str, review: &LoadedReview) -> Check {
         .blocks
         .iter()
         .flat_map(|block| &block.files)
+        .chain(&layout.deleted)
         .chain(&layout.rest);
     for placement in placements {
         let atoms: Vec<Option<usize>> = if placement.runs.is_empty() {
@@ -449,7 +451,18 @@ fn format_notes(text: &str, review: &LoadedReview) -> Check {
         return Err(format!("{} of {atoms} runs placed", seen.len()));
     }
     let links: usize = parsed.blocks.iter().map(|block| block.links.len()).sum();
-    let over = layout.blocks.iter().filter(|block| block.over).count();
+    let impacts: Vec<&str> = parsed
+        .impacts
+        .iter()
+        .chain(parsed.blocks.iter().flat_map(|block| &block.impacts))
+        .map(|impact| impact.kind.keyword())
+        .collect();
+    let largest = layout
+        .blocks
+        .iter()
+        .map(|block| block.lines())
+        .max()
+        .unwrap_or(0);
     let mut notes = vec![
         format!(
             "gist: {}, {} blocks ({} careful or skim), {links} links, {} hidden candidates",
@@ -459,8 +472,18 @@ fn format_notes(text: &str, review: &LoadedReview) -> Check {
             parsed.hidden.len()
         ),
         format!(
-            "laid out: {} blocks with files, {over} over the limit, {} files in the rest",
+            "impacts: {}",
+            if impacts.is_empty() {
+                "none".to_owned()
+            } else {
+                impacts.join(", ")
+            }
+        ),
+        format!(
+            "laid out: {} blocks with files, the largest {largest} lines, {} deleted files on \
+             their own, {} files in the rest",
             layout.blocks.len(),
+            layout.deleted.len(),
             layout.rest.len()
         ),
     ];

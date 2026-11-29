@@ -139,7 +139,9 @@ pub(super) fn no_blocks(brief: &Brief) -> bool {
         brief
             .files
             .iter()
-            .filter(|file| !hidden.contains(file.path.as_str()))
+            .filter(|file| {
+                file.status != brief::Status::Deleted && !hidden.contains(file.path.as_str())
+            })
             .map(|file| file.added.unwrap_or(0) + file.removed.unwrap_or(0)),
     )
 }

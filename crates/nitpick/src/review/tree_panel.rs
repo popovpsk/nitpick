@@ -13,7 +13,6 @@ use gpui_component::{
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     popover::{Popover, PopoverState},
     switch::Switch,
-    tooltip::Tooltip,
     v_flex,
 };
 use review_core::{FileStatus, hidden};
@@ -21,7 +20,7 @@ use ui_resources::Icons;
 
 use super::diff_panel::{ProgressFit, TOOLBAR_HEIGHT_REMS};
 use super::overview::BlocksAvailable;
-use super::overview::{BlockHeading, block_tooltip};
+use super::overview::{BlockHeading, block_tooltip, impact_chip};
 use super::{
     CollapseSelected, ExpandSelected, FindFile, HiddenFile, NextFile, OpenSelected, PreviousFile,
     ReviewEvent, ReviewView, SelectNext, SelectPrevious, ToggleViewed, TreeRow, file_actions,
@@ -563,12 +562,7 @@ impl ReviewView {
         } else {
             theme.sidebar_foreground
         };
-        let meta_color = if heading.over {
-            theme.warning
-        } else {
-            theme.muted_foreground
-        };
-        let over = heading.over;
+        let meta_color = theme.muted_foreground;
         let badge = match &heading.number {
             Some(number) => div()
                 .flex_none()
@@ -626,10 +620,16 @@ impl ReviewView {
                     )
                     .child(
                         h_flex()
-                            .id(("tree-row-meta", ix))
+                            .flex_wrap()
                             .gap_1p5()
                             .text_xs()
                             .text_color(meta_color)
+                            .children(
+                                heading
+                                    .impacts
+                                    .iter()
+                                    .map(|tag| impact_chip(tag.label.clone(), cx)),
+                            )
                             .child(heading.files.clone())
                             .children(
                                 heading
@@ -642,12 +642,7 @@ impl ReviewView {
                                     .removed
                                     .clone()
                                     .map(|removed| div().text_color(theme.danger).child(removed)),
-                            )
-                            .when(over, |el| {
-                                el.tooltip(|window, cx| {
-                                    Tooltip::new(tr().overview_over.clone()).build(window, cx)
-                                })
-                            }),
+                            ),
                     ),
             )
             .children(comments)

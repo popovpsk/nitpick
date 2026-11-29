@@ -24,7 +24,7 @@ Rules:
   seen in the diff or the file; never guess them. Do not link files outside the change.
 ";
 
-const ALL: &[Module] = &[Module::Hidden];
+const ALL: &[Module] = &Module::ALL;
 
 fn expected(rules: &str, modules: &[Module], language: &str) -> String {
     format!(
@@ -135,6 +135,19 @@ fn the_example_in_the_format_parses_with_every_module() {
     assert_eq!(parsed.blocks.len(), 4);
     assert_eq!(parsed.hidden.len(), 1);
     assert!(parsed.gist.is_some());
+    let impacts: usize = parsed.blocks.iter().map(|block| block.impacts.len()).sum();
+    assert_eq!(impacts, 3);
+}
+
+#[test]
+fn without_the_impact_module_neither_the_rules_nor_the_example_mention_it() {
+    let format = overview_format(&[Module::Hidden]);
+    assert!(!format.contains("impact"));
+    let example = &format[format.find("Example:\n").unwrap()..];
+    let parsed = overview::parse(example, ALL, true).unwrap();
+    assert_eq!(parsed.blocks.len(), 4);
+    assert!(parsed.blocks.iter().all(|block| block.impacts.is_empty()));
+    assert!(overview_format(ALL).contains("\nimpact: <api|data|removed|infra|contract>"));
 }
 
 #[test]
@@ -143,6 +156,8 @@ fn a_disabled_module_is_not_in_the_instructions() {
     let without = instructions("English", true, "", &[]);
     assert!(with.contains("@hidden"));
     assert!(!without.contains("@hidden"));
+    assert!(with.contains("Impact lines"));
+    assert!(!without.contains("Impact lines"));
     assert_ne!(
         instructions_fingerprint(&with),
         instructions_fingerprint(&without)

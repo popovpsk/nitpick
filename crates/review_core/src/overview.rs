@@ -9,6 +9,8 @@ pub const BLOCK_FILES_LIMIT: usize = 8;
 pub const GIST_CHARS: usize = 200;
 pub const TITLE_CHARS: usize = 60;
 pub const WHY_CHARS: usize = 300;
+pub const EVIDENCE_CHARS: usize = 140;
+pub const MAX_IMPACTS: usize = 2;
 
 const RANGE: u8 = 0;
 const FILE: u8 = 1;
@@ -16,21 +18,24 @@ const FOLDER: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Module {
+    Impact,
     Hidden,
 }
 
 impl Module {
-    pub const ALL: [Module; 1] = [Module::Hidden];
+    pub const ALL: [Module; 2] = [Module::Impact, Module::Hidden];
 
     pub fn id(self) -> &'static str {
         match self {
+            Module::Impact => "impact",
             Module::Hidden => "hidden",
         }
     }
 
-    pub fn tag(self) -> &'static str {
+    pub fn tag(self) -> Option<&'static str> {
         match self {
-            Module::Hidden => "hidden",
+            Module::Impact => None,
+            Module::Hidden => Some("hidden"),
         }
     }
 
@@ -60,7 +65,7 @@ impl Depth {
         }
     }
 
-    pub fn has_limit(self) -> bool {
+    pub fn substantive(self) -> bool {
         self != Depth::Glance
     }
 
@@ -69,6 +74,53 @@ impl Depth {
             .into_iter()
             .find(|depth| depth.keyword().eq_ignore_ascii_case(word))
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImpactKind {
+    Api,
+    Data,
+    Removed,
+    Infra,
+    Contract,
+}
+
+impl ImpactKind {
+    pub const ALL: [ImpactKind; 5] = [
+        ImpactKind::Api,
+        ImpactKind::Data,
+        ImpactKind::Removed,
+        ImpactKind::Infra,
+        ImpactKind::Contract,
+    ];
+
+    pub fn keyword(self) -> &'static str {
+        match self {
+            ImpactKind::Api => "api",
+            ImpactKind::Data => "data",
+            ImpactKind::Removed => "removed",
+            ImpactKind::Infra => "infra",
+            ImpactKind::Contract => "contract",
+        }
+    }
+
+    fn from_word(word: &str) -> Option<ImpactKind> {
+        let word = word.to_ascii_lowercase();
+        let word = match word.as_str() {
+            "config" => "infra",
+            "removal" => "removed",
+            word => word,
+        };
+        ImpactKind::ALL
+            .into_iter()
+            .find(|kind| kind.keyword() == word)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Impact {
+    pub kind: ImpactKind,
+    pub evidence: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +135,7 @@ pub struct Block {
     pub depth: Depth,
     pub title: Option<String>,
     pub why: String,
+    pub impacts: Vec<Impact>,
     pub links: Vec<Link>,
 }
 
@@ -96,6 +149,7 @@ pub struct HiddenCandidate {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Overview {
     pub gist: Option<String>,
+    pub impacts: Vec<Impact>,
     pub blocks: Vec<Block>,
     pub hidden: Vec<HiddenCandidate>,
 }
@@ -104,7 +158,7 @@ impl Overview {
     pub fn substantive_blocks(&self) -> usize {
         self.blocks
             .iter()
-            .filter(|block| block.depth.has_limit())
+            .filter(|block| block.depth.substantive())
             .count()
     }
 
@@ -123,8 +177,15 @@ enum Tag {
 enum Open {
     Nothing,
     Gist,
-    Block { linked: bool },
+    Block { linked: bool, wrap: Wrap },
     Hidden,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wrap {
+    No,
+    Evidence,
+    Drop,
 }
 
 pub fn parse(text: &str, enabled: &[Module], complete: bool) -> Option<Overview> {
@@ -133,8 +194,10 @@ pub fn parse(text: &str, enabled: &[Module], complete: bool) -> Option<Overview>
     } else {
         text.rfind('\n').map_or("", |at| &text[..at])
     };
+    let impacts_on = enabled.contains(&Module::Impact);
     let mut overview = Overview::default();
     let mut open = Open::Nothing;
+    let mut promoted: Vec<usize> = Vec::new();
     for raw in body.lines() {
         let line = raw.trim();
         if is_fence(line) {
@@ -149,7 +212,10 @@ pub fn parse(text: &str, enabled: &[Module], complete: bool) -> Option<Overview>
                 Tag::Gist => Open::Nothing,
                 Tag::Block => {
                     overview.blocks.push(block_header(rest));
-                    Open::Block { linked: false }
+                    Open::Block {
+                        linked: false,
+                        wrap: Wrap::No,
+                    }
                 }
                 Tag::Module(module) if enabled.contains(&module) => match module {
                     Module::Hidden => match hidden_header(rest) {
@@ -159,10 +225,38 @@ pub fn parse(text: &str, enabled: &[Module], complete: bool) -> Option<Overview>
                         }
                         None => Open::Nothing,
                     },
+                    Module::Impact => Open::Nothing,
                 },
                 Tag::Module(_) => Open::Nothing,
             };
             continue;
+        }
+        match impact_of(line) {
+            Some(Some(impact)) => {
+                match &mut open {
+                    Open::Block { wrap, .. } => {
+                        promoted.push(overview.blocks.len().saturating_sub(1));
+                        let stored = impacts_on
+                            && overview
+                                .blocks
+                                .last_mut()
+                                .is_some_and(|block| add_impact(&mut block.impacts, impact));
+                        *wrap = if stored { Wrap::Evidence } else { Wrap::Drop };
+                    }
+                    Open::Gist | Open::Nothing if impacts_on && overview.blocks.is_empty() => {
+                        add_impact(&mut overview.impacts, impact);
+                    }
+                    _ => {}
+                }
+                if matches!(open, Open::Gist)
+                    && overview.gist.as_deref().is_some_and(|g| !g.is_empty())
+                {
+                    open = Open::Nothing;
+                }
+                continue;
+            }
+            Some(None) if impacts_on => continue,
+            _ => {}
         }
         match &mut open {
             Open::Nothing => {}
@@ -176,14 +270,21 @@ pub fn parse(text: &str, enabled: &[Module], complete: bool) -> Option<Overview>
                     append(gist, line);
                 }
             }
-            Open::Block { linked } => {
+            Open::Block { linked, wrap } => {
                 let Some(block) = overview.blocks.last_mut() else {
                     continue;
                 };
                 if let Some(link) = link_of(line) {
                     block.links.push(link);
                     *linked = true;
-                } else if !*linked && !line.is_empty() {
+                    *wrap = Wrap::No;
+                } else if line.is_empty() {
+                    *wrap = Wrap::No;
+                } else if *wrap == Wrap::Evidence {
+                    if let Some(last) = block.impacts.last_mut() {
+                        append(&mut last.evidence, line);
+                    }
+                } else if *wrap == Wrap::No && !*linked {
                     append(&mut block.why, line);
                 }
             }
@@ -206,7 +307,64 @@ pub fn parse(text: &str, enabled: &[Module], complete: bool) -> Option<Overview>
         .gist
         .map(|gist| gist.trim().to_owned())
         .filter(|gist| !gist.is_empty());
+    for ix in promoted {
+        if let Some(block) = overview.blocks.get_mut(ix)
+            && block.depth == Depth::Glance
+        {
+            block.depth = Depth::Skim;
+        }
+    }
     (overview.gist.is_some() || !overview.blocks.is_empty()).then_some(overview)
+}
+
+fn impact_of(line: &str) -> Option<Option<Impact>> {
+    let marks = ['*', '`', '_'];
+    let line = strip_list_marker(line).trim_start_matches(marks);
+    let (at, line) = match line.strip_prefix('@') {
+        Some(line) => (true, line),
+        None => (false, line),
+    };
+    let after = strip_prefix_ignore_case(line, "impact")?.trim_start_matches(marks);
+    let rest = match after.trim_start().strip_prefix(':') {
+        Some(rest) => rest,
+        None if at && after.starts_with(char::is_whitespace) => after,
+        None => return None,
+    };
+    let rest = rest
+        .trim_start_matches(marks)
+        .trim_start()
+        .trim_start_matches(marks);
+    let end = rest
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(rest.len());
+    let Some(kind) = ImpactKind::from_word(&rest[..end]) else {
+        return Some(None);
+    };
+    let after_kind = &rest[end..];
+    let closed = after_kind.trim_start_matches(marks);
+    let after_kind = if closed.is_empty() || closed.starts_with(char::is_whitespace) {
+        closed
+    } else {
+        after_kind
+    };
+    let evidence = after_kind
+        .trim_start_matches(|c: char| {
+            c.is_whitespace() || matches!(c, '—' | '–' | '-' | ':' | '|' | '·' | ',')
+        })
+        .trim();
+    Some(Some(Impact {
+        kind,
+        evidence: evidence.to_owned(),
+    }))
+}
+
+fn add_impact(impacts: &mut Vec<Impact>, impact: Impact) -> bool {
+    let fits =
+        impacts.len() < MAX_IMPACTS && !impacts.iter().any(|known| known.kind == impact.kind);
+    if fits {
+        impacts.push(impact);
+    }
+    fits
 }
 
 fn append(text: &mut String, line: &str) {
@@ -231,11 +389,11 @@ fn tag_of(line: &str) -> Option<(Tag, &str)> {
     } else if word.eq_ignore_ascii_case("block") {
         Tag::Block
     } else {
-        Tag::Module(
-            Module::ALL
-                .into_iter()
-                .find(|module| module.tag().eq_ignore_ascii_case(word))?,
-        )
+        Tag::Module(Module::ALL.into_iter().find(|module| {
+            module
+                .tag()
+                .is_some_and(|tag| tag.eq_ignore_ascii_case(word))
+        })?)
     };
     let tail = rest[end..].trim().trim_matches('*').trim();
     Some((tag, tail))
@@ -261,6 +419,7 @@ fn block_header(rest: &str) -> Block {
         depth,
         title: (!title.is_empty()).then(|| title.to_owned()),
         why: String::new(),
+        impacts: Vec::new(),
         links: Vec::new(),
     }
 }
@@ -369,6 +528,7 @@ pub struct FileInput {
     pub added: u32,
     pub removed: u32,
     pub hidden: bool,
+    pub deleted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -385,7 +545,6 @@ pub struct PlacedBlock {
     pub files: Vec<Placement>,
     pub added: u32,
     pub removed: u32,
-    pub over: bool,
 }
 
 impl PlacedBlock {
@@ -397,6 +556,7 @@ impl PlacedBlock {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Layout {
     pub blocks: Vec<PlacedBlock>,
+    pub deleted: Vec<Placement>,
     pub rest: Vec<Placement>,
     pub hidden: Vec<usize>,
 }
@@ -457,7 +617,23 @@ fn link_targets(link: &Link, files: &[FileInput]) -> (Vec<usize>, u8) {
             return (found, if link.range.is_some() { RANGE } else { FILE });
         }
     }
-    (under_folder(files, &link.path), FOLDER)
+    let under = under_folder(files, &link.path);
+    let kept: Vec<usize> = under
+        .iter()
+        .copied()
+        .filter(|&file| !files[file].deleted && !files[file].hidden)
+        .collect();
+    if kept.is_empty() {
+        (under, FOLDER)
+    } else {
+        (
+            under
+                .into_iter()
+                .filter(|&file| !files[file].deleted)
+                .collect(),
+            FOLDER,
+        )
+    }
 }
 
 pub fn resolve(overview: &Overview, files: &[FileInput]) -> Layout {
@@ -500,10 +676,12 @@ pub fn resolve(overview: &Overview, files: &[FileInput]) -> Layout {
         }
     }
     let mut per_block: Vec<Vec<(usize, Option<usize>)>> = vec![Vec::new(); overview.blocks.len()];
+    let mut deleted = Vec::new();
     let mut rest = Vec::new();
     for (atom, claim) in atoms.iter().zip(&best) {
         match claim {
             Some((_, block)) => per_block[*block].push(*atom),
+            None if files[atom.0].deleted => deleted.push(*atom),
             None => rest.push(*atom),
         }
     }
@@ -515,19 +693,17 @@ pub fn resolve(overview: &Overview, files: &[FileInput]) -> Layout {
             let placed = placements(atoms, files);
             let added: u32 = placed.iter().map(|placement| placement.added).sum();
             let removed: u32 = placed.iter().map(|placement| placement.removed).sum();
-            let over = overview.blocks[block].depth.has_limit()
-                && (added + removed > BLOCK_LINES_LIMIT || placed.len() > BLOCK_FILES_LIMIT);
             PlacedBlock {
                 block,
                 files: placed,
                 added,
                 removed,
-                over,
             }
         })
         .collect();
     Layout {
         blocks,
+        deleted: placements(&deleted, files),
         rest: placements(&rest, files),
         hidden: files
             .iter()

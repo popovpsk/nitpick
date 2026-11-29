@@ -315,9 +315,9 @@ means and keeps the pending selection.
 ### Overview turns and the card
 
 - An overview or update request carries the threshold: `logic::no_blocks` counts the `+`/`-`
-  of the brief's files that are not hidden (viewed ones included: it is the size of the change,
-  not of what is left), and under `review_core::overview::fits_one_block` the request is sent
-  with `no-blocks`. The turn remembers it (`Turn::no_blocks`).
+  of the brief's files that are neither hidden nor wholly deleted (viewed ones included: it is
+  the size of the change, not of what is left; deleted files are not its meaningful part), and
+  under `review_core::overview::fits_one_block` the request is sent with `no-blocks`. The turn remembers it (`Turn::no_blocks`).
 - While an overview turn streams, its assistant message is a marker row ("Writing the
   overview…") and every text batch re-parses the message (`complete` false) into `draft`,
   which the card shows without sizes. When the turn ends the text is parsed whole (`complete`
@@ -338,16 +338,18 @@ means and keeps the pending selection.
   overview turn starts. The gist (200
   characters, a click shows the rest; Markdown unless the card is folded to its one line) and the
   reasons are rendered as Markdown, as the model writes code spans in them. A chevron that folds the card to the gist, block rows
-  (the number in a small badge, the title wrapped to at most two lines with the depth, title and
-  reason in the row's tooltip, `block_tooltip`, under it the file count and the block's `+`/`−`,
-  warning-colored over the limit with a tooltip saying so, viewed progress or a check; no depth
-  marks, a glance block's title is muted), the reason
-  under each row's chevron (300 characters, a click shows the rest), "Everything else" with its
-  file count, and the hidden-file candidates folded under their count: path, evidence,
+  (the number in a small badge, the title wrapped to at most two lines with the depth, title,
+  reason and impacts in the row's tooltip, `block_tooltip`, under it the impact chips
+  (`impact_chip`: the localized kind, warning-colored), the file count and the block's `+`/`−`,
+  viewed progress or a check; no depth marks, a glance block's title is muted), the reason and
+  each impact's evidence (140 characters) under each row's chevron (300 characters, a click
+  shows the rest), "Deleted files" and "Everything else" with their file counts and progress,
+  the whole change's impacts under the gist (an overview without blocks writes them there),
+  and the hidden-file candidates folded under their count: path, evidence,
   pattern, and "Hide N files in this repository"
   (`add_hide_pattern(HideScope::Repository)`), "Hidden" once the path is hidden, or a muted row
   when `check_hidden` refuses it. Nothing from the model is applied without that click. A stored
-  overview without blocks shows the gist and the modules only. A click on a block row of the
+  overview without blocks shows the gist, its impacts and the modules only. A click on a block row of the
   stored summary emits `AgentEvent::OpenBlock`; the ⋯ menu's "Rebuild the overview" sends a
   fresh `Request::Overview` whenever a request can be sent, and is the way to get a module
   turned on after the overview was written. "New conversation" and another profile leave the

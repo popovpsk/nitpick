@@ -85,7 +85,8 @@ tests (`../tests.rs`).
   restored history without an overview row for the head or whose selection question does not
   decode back to the question and its link.
 - Model quality is a note: the overview's shape (gist, blocks and how many are careful or skim,
-  links, hidden candidates; blocks with files, blocks over the limit, files left in the rest),
+  links, hidden candidates; the impact kinds written; blocks with files, the largest block's
+  lines, deleted files on their own, files left in the rest),
   an echoed marker, a recalled codeword or number, whether tools were
   used, which probe files landed on an unsandboxed harness (whose shell may write, by the owner's
   decision) and the tools that ran, the `diff:` links (written,

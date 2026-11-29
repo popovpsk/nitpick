@@ -1,6 +1,4 @@
-use review_core::overview::{
-    BLOCK_FILES, BLOCK_FILES_LIMIT, BLOCK_LINES, BLOCK_LINES_LIMIT, Module,
-};
+use review_core::overview::{BLOCK_FILES, BLOCK_LINES, Module};
 use review_core::{DiffLink, Side, diff_link};
 
 use crate::brief::{self, Brief, Thread};
@@ -49,14 +47,20 @@ const INSTRUCTIONS_LINKS: &str = "\
 const FORMAT_HEAD: &str = "\
 Overviews. A request whose task (after the review context) starts with the line
 [nitpick:overview], [nitpick:overview no-blocks] or [nitpick:update] asks for an overview of the
-change. Answer it with the overview only, in the line format below: no introduction, no closing remark, no Markdown, no code fence. The keywords (@gist,
-@block, the depths careful, skim and glance, pattern:) stay in English; write titles and reasons in
-the answer language. In overview entries write bare diff: lines, never Markdown links.
+change. Answer it with the overview only, in the line format below: no introduction, no closing remark, no Markdown, no code fence. Keywords (the words after @, the words before a colon, and
+the choices in angle brackets) stay in English; write titles, reasons and evidence in the answer
+language. In overview entries write bare diff: lines, never Markdown links.
 
 @gist <one sentence: what the change does>
 
 @block <careful|skim|glance> <title>
 <why: one or two lines, at most two or three short sentences>
+";
+
+const IMPACT_GRAMMAR: &str =
+    "impact: <api|data|removed|infra|contract> <evidence: what in the change shows it>\n";
+
+const LINK_GRAMMAR: &str = "\
 diff:<path>                  the whole file
 diff:<path>#R<a>-R<b>        lines of the new version (L instead of R for the old version)
 diff:<folder>/               every changed file under the folder
@@ -64,6 +68,13 @@ diff:<folder>/               every changed file under the folder
 
 const FORMAT_BLOCKS: &str = "\
 Blocks:
+- A block is one idea the reviewer holds in mind at once: a contract with its implementation and
+  callers, one feature path, one mechanical change. Grouping comes first. Cutting one idea into
+  several blocks is the worst mistake an overview can make: the reviewer loses the thread and stops
+  trusting the overview. A block that is too big is far better than an idea cut into pieces.
+";
+
+const FORMAT_ORDER: &str = "\
 - Order the blocks the way the reviewer should read them: first what the rest depends on; inside a
   block the contract, then the implementation, then its callers; tests next to the code they check;
   mechanical changes last.
@@ -72,25 +83,48 @@ Blocks:
 ";
 
 const FORMAT_RULES: &str = "\
-- When one file has edits on different topics, split it across blocks with line ranges. Use only line
+- When one file has edits for different ideas, split it across blocks with line ranges. Use only line
   numbers you have seen in the diff.
 - Leave out files the reviewer already viewed or hid, unless a block cannot be understood without them.
+- Leave out wholly deleted files: the app lists them on their own. Put one in a block only when its
+  removal changes behaviour the reviewer has to check.
 - No findings, verdicts, severities or lists of places to check: the overview says how much attention
   each block deserves, not what is wrong in it.
 ";
 
-const EXAMPLE_HEAD: &str = "\
+const IMPACT_RULES: &str = "\
+Impact lines (impact:) say what kind of consequences a block carries, so the reviewer reads it early
+and with care. They name the kind of change, not whether it is right. Kinds:
+- api: changes the signature or behaviour of code, an endpoint or a message that other code or
+  clients already use.
+- data: changes a database schema, a migration, or a stored, serialized or wire format.
+- removed: removes or weakens a check, validation, error handling, a fallback, or an assertion of an
+  existing test.
+- infra: changes CI, the build, deployment, runtime configuration, feature flags or defaults.
+- contract: adds a public interface, endpoint, protocol, schema or extension point that others will
+  build on and that will have to be maintained.
+Write one only when the change itself shows it, and name what shows it in a few words. At most two
+per block. A block with an impact line is careful or skim, never glance. Leave them out when nothing
+qualifies; a block without one is not declared safe. Among blocks that do not depend on each other,
+put the ones with impact lines first. In an overview without @block entries, write them right after
+@gist.
+";
+
+const EXAMPLE: &str = "\
 Example:
 
 @gist Moves sessions from cookies to JWT; the old path stays behind a flag.
 
 @block careful New token type
 Everything else is built on it. Look at how the lifetime is set.
+impact: contract new public Token type that handlers and middleware build on
 diff:src/auth/token.rs
 diff:src/auth/claims.rs#R1-R60
 
 @block careful Middleware check
 Decides who gets in; handlers trust it.
+impact: api requests without a bearer token are rejected unless the legacy flag is on
+impact: infra new legacy_cookies flag, off by default
 diff:src/auth/middleware.rs
 diff:src/auth/claims.rs#R61-R120
 
@@ -188,48 +222,65 @@ pub fn instructions(
 }
 
 pub fn overview_format(modules: &[Module]) -> String {
+    let impact = modules.contains(&Module::Impact);
+    let enabled = || Module::ALL.into_iter().filter(|m| modules.contains(m));
     let mut out = String::from(FORMAT_HEAD);
-    for module in Module::ALL.into_iter().filter(|m| modules.contains(m)) {
+    if impact {
+        out.push_str(IMPACT_GRAMMAR);
+    }
+    out.push_str(LINK_GRAMMAR);
+    for grammar in enabled().filter_map(module_grammar) {
         out.push('\n');
-        out.push_str(module_grammar(module));
+        out.push_str(grammar);
     }
     out.push('\n');
     out.push_str(FORMAT_BLOCKS);
     out.push_str(&format!(
-        "- A careful or skim block aims at up to {BLOCK_LINES} changed lines and {BLOCK_FILES} files; up \
-         to 25% over\n  ({BLOCK_LINES_LIMIT} lines, {BLOCK_FILES_LIMIT} files) is allowed, but stay \
-         inside when you can. A glance block has no limit.\n  Use as many blocks as the change \
-         needs. Count lines from the +/- numbers in the changed files list.\n"
+        "- Size only hints where a seam may be: about {BLOCK_LINES} changed lines and {BLOCK_FILES} \
+         files read in one sitting.\n  When one idea is bigger, keep it whole, or split it only at a \
+         seam where each part reads on its own.\n  Never split a new file: it is read top to \
+         bottom.\n- Use as few blocks as the ideas need: most changes need two to eight, and even a \
+         very large one\n  rarely needs more than twelve. Count lines from the +/- numbers in the \
+         changed files list.\n"
     ));
+    out.push_str(FORMAT_ORDER);
     out.push_str(FORMAT_RULES);
-    for module in Module::ALL.into_iter().filter(|m| modules.contains(m)) {
+    for module in enabled() {
         out.push('\n');
         out.push_str(module_rules(module));
     }
     out.push('\n');
-    out.push_str(EXAMPLE_HEAD);
-    for module in Module::ALL.into_iter().filter(|m| modules.contains(m)) {
+    for line in EXAMPLE.lines() {
+        if impact || !line.starts_with("impact:") {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    for example in enabled().filter_map(module_example) {
         out.push('\n');
-        out.push_str(module_example(module));
+        out.push_str(example);
     }
     out
 }
 
-fn module_grammar(module: Module) -> &'static str {
+fn module_grammar(module: Module) -> Option<&'static str> {
     match module {
-        Module::Hidden => HIDDEN_GRAMMAR,
+        Module::Impact => None,
+        Module::Hidden => Some(HIDDEN_GRAMMAR),
     }
 }
 
 fn module_rules(module: Module) -> &'static str {
     match module {
+        Module::Impact => IMPACT_RULES,
         Module::Hidden => HIDDEN_RULES,
     }
 }
 
-fn module_example(module: Module) -> &'static str {
+fn module_example(module: Module) -> Option<&'static str> {
     match module {
-        Module::Hidden => HIDDEN_EXAMPLE,
+        Module::Impact => None,
+        Module::Hidden => Some(HIDDEN_EXAMPLE),
     }
 }
 

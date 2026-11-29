@@ -429,7 +429,7 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   row again and takes it when its `created_at` is newer than the one held, so another window on
   the review sees it at its next load. The text is parsed with the enabled modules and laid out
   (`review_core::overview::resolve`) on the background executor over owned copies of each
-  file's path, old path, `changes`, `+`/`-` and hidden flag; a result whose generation or
+  file's path, old path, `changes`, `+`/`-`, hidden flag and whether it is deleted; a result whose generation or
   install is not the current one is dropped. It is laid out again on install (a new head, a
   whitespace change, the work tree's reload), on a hidden-files change, on a new stored
   overview and when the disabled modules change; never in the single-commit view, whose file
@@ -437,7 +437,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   carries the old one over to the new review's file indices by path (`remap_layout`; runs past
   a file's new count are dropped), so the tree stays in block mode and never points at another
   review's files. The card summary (`overview_card`:
-  blocks with sizes and viewed counts, the rest, hidden candidates) is built
+  the whole change's impacts, blocks with impacts, sizes and viewed counts, the deleted files,
+  the rest, hidden candidates) is built
   in `from_view`, so viewed changes reach it through `sync_agent`; the candidates' `check_hidden`
   results are computed with the layout off the UI thread (`hidden_checks`), since each compiles
   a matcher and walks every file, and a hidden-files change lays it out again; nothing of it is
@@ -447,16 +448,16 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   stored overview has blocks (`blocks` stored with it), its layout has a block, and no single
   commit is shown; otherwise the switch is disabled with its reason (blocks are for the whole
   review, the change fits in one block, no overview yet). Sections are the laid-out blocks in
-  the overview's order, then "Everything else" (the rest; with "Show hidden files" also the
-  hidden files, muted); each has its own `FileTree` built with the current shape, over the
+  the overview's order, then "Deleted files" (the wholly deleted files no block claims), then
+  "Everything else" (the rest; with "Show hidden files" also the hidden files, muted); each has its own `FileTree` built with the current shape, over the
   tracked files it got atoms of, so a file split by ranges appears in every block that got a run
   of it. Rows come from `review_core::section_rows`: a header (`TreeRow::heading`: the number
-  in a small badge, the title wrapped to at most two lines, under it the file count and the
-  block's `+`/`−` in the success and danger colors, the meta line warning-colored with a
-  tooltip when over the limit; the depth, title and reason in the header's tooltip
+  in a small badge, the title wrapped to at most two lines, under it the impact chips, the file
+  count and the block's `+`/`−` in the success and danger colors, wrapping when the panel is
+  narrow; the depth, title, reason and impacts with their evidence in the header's tooltip
   (`block_tooltip`, shared with the card: at most `TIP_WIDTH_REMS` wide and wrapped, the
   title and the reason rendered as Markdown, since the model writes code spans); a glance
-  block and the rest have a muted title; viewed progress at the right; a border above every
+  block, the deleted files and the rest have a muted title; viewed progress at the right; a border above every
   header but the first), then the section's rows indented one level. A header's height
   depends on its title, so in block mode the tree is a `list` (`tree_list`, a `ListState`)
   instead of the `uniform_list` (`tree_scroll`) the plain tree keeps: `rebuild_rows` splices
@@ -469,8 +470,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   belongs to, and every consumer of a node goes through `section_tree` (`toggle_dir`,
   `toggle_row_viewed`, `visible_row_of`, `tree_node` and the row menu). Section collapse is
   `ReviewOverview::collapsed` and folders `folded`, both keyed by `SectionKey` (the overview's
-  block index, or the rest) and path, held by the window, reset when the stored text changes
-  (glance blocks start collapsed) and kept across reloads with the same text. Expanding a block
+  block index, the deleted files or the rest) and path, held by the window, reset when the
+  stored text changes (glance blocks and the deleted files start collapsed) and kept across reloads with the same text. Expanding a block
   (its header, or opening a file in it) unfolds every folder inside it (`expand_section`): a
   block holds a few files, and its folders were folded only as it was finished or by a click,
   so reopening it should not need clicking through them. A header toggles

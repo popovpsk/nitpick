@@ -5,18 +5,21 @@ use rstest::rstest;
 use crate::line_map::{Change, LineKind, Side, Span, line_maps};
 use crate::overview::*;
 
-const ALL: &[Module] = &[Module::Hidden];
+const ALL: &[Module] = &[Module::Impact, Module::Hidden];
 
 const EXAMPLE: &str = "\
 @gist Moves sessions from cookies to JWT; the old path stays behind a flag.
 
 @block careful New token type
 Everything else is built on it. Look at how the lifetime is set.
+impact: contract new public Token type that handlers and middleware build on
 diff:src/auth/token.rs
 diff:src/auth/claims.rs#R1-R60
 
 @block careful Middleware check
 Decides who gets in; handlers trust it.
+impact: api requests without a bearer token are rejected unless the legacy flag is on
+impact: infra new legacy_cookies flag, off by default
 diff:src/auth/middleware.rs
 diff:src/auth/claims.rs#R61-R120
 
@@ -61,6 +64,17 @@ fn parsed(text: &str) -> Overview {
     parse(text, ALL, true).expect("an overview")
 }
 
+fn impact(kind: ImpactKind, evidence: &str) -> Impact {
+    Impact {
+        kind,
+        evidence: evidence.to_owned(),
+    }
+}
+
+fn kinds(impacts: &[Impact]) -> Vec<ImpactKind> {
+    impacts.iter().map(|impact| impact.kind).collect()
+}
+
 #[test]
 fn the_example_parses_into_its_parts() {
     let overview = parsed(EXAMPLE);
@@ -83,6 +97,18 @@ fn the_example_parses_into_its_parts() {
             ranged("src/auth/claims.rs", Side::New, 1, 60)
         ]
     );
+    assert_eq!(
+        first.impacts,
+        vec![impact(
+            ImpactKind::Contract,
+            "new public Token type that handlers and middleware build on"
+        )]
+    );
+    assert_eq!(
+        kinds(&overview.blocks[1].impacts),
+        vec![ImpactKind::Api, ImpactKind::Infra]
+    );
+    assert!(overview.impacts.is_empty());
     assert_eq!(overview.blocks[2].depth, Depth::Skim);
     assert_eq!(overview.blocks[3].depth, Depth::Glance);
     assert_eq!(overview.blocks[3].links, vec![folder("src/handlers")]);
@@ -241,6 +267,187 @@ fn a_disabled_module_is_filtered_out() {
     let overview = parse(EXAMPLE, &[], true).unwrap();
     assert!(overview.hidden.is_empty());
     assert_eq!(overview.blocks.len(), 4);
+    assert!(overview.blocks.iter().all(|block| block.impacts.is_empty()));
+    assert_eq!(
+        overview.blocks[0].why,
+        "Everything else is built on it. Look at how the lifetime is set."
+    );
+}
+
+#[rstest]
+#[case::plain(
+    "impact: api pub fn parse gets a required argument",
+    ImpactKind::Api,
+    "pub fn parse gets a required argument"
+)]
+#[case::dash(
+    "- impact: data — adds the users.tier column",
+    ImpactKind::Data,
+    "adds the users.tier column"
+)]
+#[case::bold(
+    "**impact:** removed drops the size check",
+    ImpactKind::Removed,
+    "drops the size check"
+)]
+#[case::capitalised(
+    "Impact: Contract new /v2/tokens endpoint",
+    ImpactKind::Contract,
+    "new /v2/tokens endpoint"
+)]
+#[case::alias(
+    "impact: config retries default to 5",
+    ImpactKind::Infra,
+    "retries default to 5"
+)]
+#[case::no_space("impact:infra", ImpactKind::Infra, "")]
+#[case::code_kept(
+    "impact: api `parse(*args)` changes",
+    ImpactKind::Api,
+    "`parse(*args)` changes"
+)]
+#[case::identifier(
+    "impact: removed _check_size is gone",
+    ImpactKind::Removed,
+    "_check_size is gone"
+)]
+#[case::dunder(
+    "impact: api __init__ takes a mode",
+    ImpactKind::Api,
+    "__init__ takes a mode"
+)]
+#[case::kind_in_backticks(
+    "impact: `api` parse() takes a mode",
+    ImpactKind::Api,
+    "parse() takes a mode"
+)]
+#[case::as_a_tag(
+    "@impact api parse() takes a mode",
+    ImpactKind::Api,
+    "parse() takes a mode"
+)]
+fn impact_lines_are_read_leniently(
+    #[case] line: &str,
+    #[case] kind: ImpactKind,
+    #[case] evidence: &str,
+) {
+    let overview = parsed(&format!("@block careful A\nWhy.\n{line}\ndiff:a.rs\n"));
+    assert_eq!(overview.blocks[0].impacts, vec![impact(kind, evidence)]);
+    assert_eq!(overview.blocks[0].why, "Why.");
+}
+
+#[rstest]
+#[case::unknown_kind("impact: dep adds serde_yaml")]
+#[case::empty("impact:")]
+fn an_impact_line_with_an_unknown_kind_is_dropped(#[case] line: &str) {
+    let overview = parsed(&format!("@block careful A\nWhy.\n{line}\ndiff:a.rs\n"));
+    assert!(overview.blocks[0].impacts.is_empty());
+    assert_eq!(overview.blocks[0].why, "Why.");
+}
+
+#[rstest]
+#[case::sentence("Impact on callers: none, the signature stays.")]
+#[case::longer_word("Impactful: it touches every handler.")]
+fn a_reason_that_starts_with_impact_stays_a_reason(#[case] line: &str) {
+    let overview = parsed(&format!("@block careful A\n{line}\ndiff:a.rs\n"));
+    assert!(overview.blocks[0].impacts.is_empty());
+    assert_eq!(overview.blocks[0].why, line);
+}
+
+#[test]
+fn a_wrapped_impact_line_continues_its_evidence() {
+    let overview = parsed(
+        "@block careful A\nWhy.\nimpact: api requests without a token are\nrejected unless the flag is on\ndiff:a.rs\n",
+    );
+    assert_eq!(
+        overview.blocks[0].impacts,
+        vec![impact(
+            ImpactKind::Api,
+            "requests without a token are rejected unless the flag is on"
+        )]
+    );
+    assert_eq!(overview.blocks[0].why, "Why.");
+}
+
+#[test]
+fn the_wrap_of_an_impact_that_was_not_kept_is_dropped() {
+    let overview = parsed(
+        "@block careful A\nWhy.\nimpact: api one\nimpact: api two\nmore of two\ndiff:a.rs\n",
+    );
+    assert_eq!(
+        overview.blocks[0].impacts,
+        vec![impact(ImpactKind::Api, "one")]
+    );
+    assert_eq!(overview.blocks[0].why, "Why.");
+}
+
+#[test]
+fn with_the_module_off_impact_lines_go_but_a_reason_that_starts_with_impact_stays() {
+    let text = "@block careful A\nImpact: handlers now reject unsigned tokens.\nimpact: api parse() changes\nmore of it\ndiff:a\n@block glance B\nimpact: infra CI image\ndiff:b\n";
+    let off = parse(text, &[Module::Hidden], true).unwrap();
+    assert_eq!(
+        off.blocks[0].why,
+        "Impact: handlers now reject unsigned tokens."
+    );
+    assert!(off.blocks.iter().all(|block| block.impacts.is_empty()));
+    let on = parsed(text);
+    assert_eq!(on.blocks[0].why, "");
+    assert_eq!(off.blocks[1].depth, Depth::Skim);
+    assert_eq!(on.blocks[1].depth, Depth::Skim);
+    assert_eq!(off.has_blocks(), on.has_blocks());
+}
+
+#[test]
+fn a_block_keeps_two_impacts_of_different_kinds() {
+    let overview = parsed(
+        "@block careful A\nWhy.\nimpact: api one\nimpact: api two\nimpact: data three\nimpact: infra four\ndiff:a.rs\n",
+    );
+    assert_eq!(
+        overview.blocks[0].impacts,
+        vec![
+            impact(ImpactKind::Api, "one"),
+            impact(ImpactKind::Data, "three")
+        ]
+    );
+}
+
+#[test]
+fn an_impact_after_the_links_still_belongs_to_its_block() {
+    let overview = parsed("@block careful A\nWhy.\ndiff:a.rs\nimpact: data new column\n");
+    assert_eq!(
+        overview.blocks[0].impacts,
+        vec![impact(ImpactKind::Data, "new column")]
+    );
+}
+
+#[test]
+fn a_glance_block_with_an_impact_becomes_skim() {
+    let overview =
+        parsed("@block glance A\nimpact: infra CI image\ndiff:a\n@block glance B\ndiff:b\n");
+    assert_eq!(overview.blocks[0].depth, Depth::Skim);
+    assert_eq!(overview.blocks[1].depth, Depth::Glance);
+}
+
+#[rstest]
+#[case::right_after("@gist Adds a column.\nimpact: data users.tier column\n")]
+#[case::after_a_blank_line("@gist Adds a column.\n\nimpact: data users.tier column\n")]
+fn without_blocks_impacts_belong_to_the_whole_change(#[case] text: &str) {
+    let overview = parsed(text);
+    assert_eq!(overview.gist.as_deref(), Some("Adds a column."));
+    assert_eq!(
+        overview.impacts,
+        vec![impact(ImpactKind::Data, "users.tier column")]
+    );
+}
+
+#[test]
+fn an_impact_outside_a_block_after_the_blocks_began_is_dropped() {
+    let overview = parsed(
+        "@gist G.\n@block careful A\ndiff:a.rs\n@hidden gen.rs\nimpact: data x\nGenerated.\n",
+    );
+    assert!(overview.impacts.is_empty());
+    assert!(overview.blocks[0].impacts.is_empty());
+    assert_eq!(overview.hidden[0].evidence, "Generated.");
 }
 
 #[test]
@@ -278,14 +485,18 @@ fn a_hidden_entry_without_a_pattern_hides_the_exact_path() {
 
 #[test]
 fn modules_are_enabled_unless_listed() {
-    assert_eq!(Module::enabled(&[]), vec![Module::Hidden]);
+    assert_eq!(Module::enabled(&[]), vec![Module::Impact, Module::Hidden]);
     assert_eq!(
         Module::enabled(&["hidden".to_owned()]),
+        vec![Module::Impact]
+    );
+    assert_eq!(
+        Module::enabled(&["hidden".to_owned(), " impact ".to_owned()]),
         Vec::<Module>::new()
     );
     assert_eq!(
         Module::enabled(&["future".to_owned()]),
-        vec![Module::Hidden]
+        vec![Module::Impact, Module::Hidden]
     );
 }
 
@@ -314,6 +525,7 @@ fn input(path: &str, runs: Vec<Change>) -> FileInput {
         added,
         removed,
         hidden: false,
+        deleted: false,
     }
 }
 
@@ -322,6 +534,7 @@ fn block(depth: Depth, links: Vec<Link>) -> Block {
         depth,
         title: None,
         why: String::new(),
+        impacts: Vec::new(),
         links,
     }
 }
@@ -329,6 +542,7 @@ fn block(depth: Depth, links: Vec<Link>) -> Block {
 fn overview(blocks: Vec<Block>) -> Overview {
     Overview {
         gist: Some("G".to_owned()),
+        impacts: Vec::new(),
         blocks,
         hidden: Vec::new(),
     }
@@ -554,7 +768,67 @@ fn hidden_files_are_not_laid_out() {
 }
 
 #[test]
-fn sizes_and_the_over_mark_come_from_the_atoms() {
+fn deleted_files_no_block_claims_are_laid_out_on_their_own() {
+    let mut gone = input("old/a.rs", vec![run((1, 40), (0, 0))]);
+    gone.deleted = true;
+    let mut kept = input("old/b.rs", vec![run((1, 10), (0, 0))]);
+    kept.deleted = true;
+    let files = vec![gone, kept, input("src/c.rs", two_runs())];
+    let layout = resolve(
+        &overview(vec![block(
+            Depth::Careful,
+            vec![link("old/b.rs"), ranged("src/c.rs", Side::New, 10, 12)],
+        )]),
+        &files,
+    );
+    assert_eq!(placed(&layout), vec![(0, vec![(1, vec![0]), (2, vec![0])])]);
+    let deleted: Vec<(usize, Vec<usize>)> = layout
+        .deleted
+        .iter()
+        .map(|placement| (placement.file, placement.runs.clone()))
+        .collect();
+    assert_eq!(deleted, vec![(0, vec![0])]);
+    assert_eq!(rest(&layout), vec![(2, vec![1])]);
+    assert_every_run_once(&layout, &files);
+}
+
+#[rstest]
+#[case::mixed_folder(vec![("old/a.rs", true), ("old/b.rs", false)], vec![1], vec![0])]
+#[case::deleted_folder(vec![("old/a.rs", true), ("old/c.rs", true)], vec![0, 1], vec![])]
+fn a_folder_link_takes_deleted_files_only_when_it_holds_nothing_else(
+    #[case] given: Vec<(&str, bool)>,
+    #[case] in_block: Vec<usize>,
+    #[case] deleted: Vec<usize>,
+) {
+    let files: Vec<FileInput> = given
+        .iter()
+        .map(|(path, gone)| {
+            let mut file = input(path, vec![run((1, 5), (1, 1))]);
+            file.deleted = *gone;
+            file
+        })
+        .collect();
+    let layout = resolve(
+        &overview(vec![block(Depth::Glance, vec![folder("old")])]),
+        &files,
+    );
+    let claimed: Vec<usize> = layout
+        .blocks
+        .iter()
+        .flat_map(|block| &block.files)
+        .map(|placement| placement.file)
+        .collect();
+    let listed: Vec<usize> = layout
+        .deleted
+        .iter()
+        .map(|placement| placement.file)
+        .collect();
+    assert_eq!((claimed, listed), (in_block, deleted));
+    assert_every_run_once(&layout, &files);
+}
+
+#[test]
+fn sizes_come_from_the_atoms() {
     let big = vec![run((1, 100), (1, 130))];
     let files: Vec<FileInput> = (0..3)
         .map(|ix| input(&format!("f{ix}.rs"), big.clone()))
@@ -571,9 +845,7 @@ fn sizes_and_the_over_mark_come_from_the_atoms() {
         (layout.blocks[0].added, layout.blocks[0].removed),
         (130, 100)
     );
-    assert!(layout.blocks[0].over);
     assert_eq!(layout.blocks[1].lines(), 460);
-    assert!(!layout.blocks[1].over);
 }
 
 fn patch(files: &[(&str, &str)]) -> String {
@@ -607,6 +879,7 @@ fn assert_every_run_once(layout: &Layout, files: &[FileInput]) {
         .blocks
         .iter()
         .flat_map(|block| &block.files)
+        .chain(&layout.deleted)
         .chain(&layout.rest);
     for placement in all {
         if placement.runs.is_empty() {

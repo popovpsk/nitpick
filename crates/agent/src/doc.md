@@ -247,11 +247,18 @@ sessions without the login shell.
 - The overview format (`overview_format(modules)`) sits after the link rule and before the
   `Answer in <language>. Be concise; use Markdown.` line, whose tail must stay as written:
   `shown::after_instructions` and the older end of `strip_updated_instructions` look for it, so
-  the format text never contains it. It holds the grammar, the block rules (reading order, the
-  depths, the size target from `review_core::overview`'s limits, splitting a file by ranges,
-  no findings), each enabled module's grammar line, rules and part of the example (in
-  `Module::ALL` order), and the example. Keywords are English; titles and reasons are in the
-  answer language, which the language line already asks for. A disabled module is absent from
+  the format text never contains it. It holds the grammar, the block rules (one idea per
+  block, cutting an idea being the worst mistake and a too-big block acceptable; the size hint
+  from `review_core::overview` only as a seam hint; a new file never split; two to eight blocks
+  for most changes, rarely over twelve; reading order, the depths, splitting a file by ranges,
+  deleted files left to the app's own list, no findings), each enabled module's grammar line
+  (the `impact:` line sits inside the block grammar, a module with entries of its own after
+  it), rules and part of the example (in `Module::ALL` order; with the impact module off the
+  example's `impact:` lines are left out), and the example. Keywords are English; titles,
+  reasons and evidence are in the answer language, which the language line already asks for.
+  The impact rules ask for a line only when the change shows it, at most two per block, never
+  on a glance block, blocks with impacts first among independent ones, and after `@gist` when
+  there are no blocks. A disabled module is absent from
   the text, so a toggle changes the fingerprint and reaches a resumed session as updated
   instructions. Every profile gets the same text.
 - A request's task (after the brief and any prefix) starts with a fixed line:

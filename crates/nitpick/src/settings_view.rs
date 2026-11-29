@@ -1616,6 +1616,16 @@ fn agent_page(view: &Entity<SettingsView>, profile: &Profile, s: &Strings) -> Se
         .title(s.assistant_overview_parts.clone())
         .item(
             SettingItem::new(
+                s.assistant_module_impact.clone(),
+                SettingField::switch(
+                    |cx| overview_module_on(cx, Module::Impact),
+                    |value, cx| set_overview_module(cx, Module::Impact, value),
+                ),
+            )
+            .description(s.assistant_module_impact_desc.clone()),
+        )
+        .item(
+            SettingItem::new(
                 s.assistant_module_hidden.clone(),
                 SettingField::switch(
                     |cx| overview_module_on(cx, Module::Hidden),

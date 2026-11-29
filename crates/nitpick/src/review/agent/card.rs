@@ -12,16 +12,16 @@ use gpui_component::{
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     text::TextView,
-    tooltip::Tooltip,
     v_flex,
 };
-use review_core::overview::{self, Depth, HiddenCheck, Overview};
+use review_core::overview::{self, Depth, HiddenCheck, Impact, Overview};
 
 use super::AgentPanel;
 use super::messages::Kind;
 use crate::localization::tr;
 use crate::review::overview::{
-    BlockTip, OverviewCard, block_tip, block_title, block_tooltip, changed_labels,
+    BlockTip, CardRest, ImpactTag, OverviewCard, block_tip, block_title, block_tooltip,
+    changed_labels, depth_label, impact_chip, impact_evidence, impact_tags,
 };
 use crate::settings_store::{HideScope, add_hide_pattern};
 
@@ -46,12 +46,12 @@ pub(super) struct CardRow {
     pub block: Option<usize>,
     pub number: Option<SharedString>,
     pub title: SharedString,
-    pub tip: BlockTip,
+    pub tip: Rc<BlockTip>,
     pub why: Option<Clipped>,
+    pub impacts: Vec<ImpactTag>,
     pub files: Option<SharedString>,
     pub added: Option<SharedString>,
     pub removed: Option<SharedString>,
-    pub over: bool,
     pub quiet: bool,
     pub progress: Option<SharedString>,
     pub complete: bool,
@@ -76,26 +76,52 @@ pub(super) struct HiddenRow {
 pub(super) struct CardView {
     pub live: bool,
     pub gist: Option<Clipped>,
+    pub impacts: Vec<ImpactTag>,
     pub rows: Vec<CardRow>,
     pub hidden: Vec<HiddenRow>,
     pub hidden_label: SharedString,
 }
 
-fn block_row(block: usize, number: usize, depth: Depth, title: Option<&str>, why: &str) -> CardRow {
+fn block_row(
+    block: usize,
+    number: usize,
+    depth: Depth,
+    title: Option<&str>,
+    why: &str,
+    impacts: &[Impact],
+) -> CardRow {
     let title = block_title(number, title);
     CardRow {
         block: Some(block),
         number: Some(number.to_string().into()),
-        tip: block_tip(Some(depth), Some(&title), why),
+        tip: block_tip(depth_label(Some(depth)), Some(&title), why, impacts),
         title: title.into(),
         why: (!why.is_empty()).then(|| Clipped::new(why, overview::WHY_CHARS)),
+        impacts: impact_tags(impacts),
         files: None,
         added: None,
         removed: None,
-        over: false,
         quiet: depth == Depth::Glance,
         progress: None,
         complete: false,
+    }
+}
+
+fn group_row(title: SharedString, group: &CardRest) -> CardRow {
+    let (progress, complete) = progress(group.viewed, group.files);
+    CardRow {
+        block: None,
+        number: None,
+        tip: block_tip(title.clone(), None, "", &[]),
+        title,
+        why: None,
+        impacts: Vec::new(),
+        files: Some(tr().overview_files(group.files).into()),
+        added: None,
+        removed: None,
+        quiet: true,
+        progress,
+        complete,
     }
 }
 
@@ -116,32 +142,21 @@ pub(super) fn from_card(card: &OverviewCard) -> CardView {
                 block.depth,
                 block.title.as_deref(),
                 &block.why,
+                &block.impacts,
             );
             row.files = Some(tr().overview_files(block.files).into());
             (row.added, row.removed) = changed_labels(block.added, block.removed);
-            row.over = block.over;
             (row.progress, row.complete) = progress(block.viewed, block.files);
             row
         })
         .collect();
-    if let Some(rest) = &card.rest {
-        let (label, complete) = progress(rest.viewed, rest.files);
-        rows.push(CardRow {
-            block: None,
-            number: None,
-            title: tr().overview_rest.clone(),
-            tip: block_tip(None, None, ""),
-            why: None,
-            files: Some(tr().overview_files(rest.files).into()),
-            added: None,
-            removed: None,
-            over: false,
-            quiet: true,
-            progress: label,
-            complete,
-        });
-    }
     let s = tr();
+    if let Some(deleted) = &card.deleted {
+        rows.push(group_row(s.overview_deleted.clone(), deleted));
+    }
+    if let Some(rest) = &card.rest {
+        rows.push(group_row(s.overview_rest.clone(), rest));
+    }
     let hidden: Vec<HiddenRow> = card
         .hidden
         .iter()
@@ -162,6 +177,7 @@ pub(super) fn from_card(card: &OverviewCard) -> CardView {
             .gist
             .as_deref()
             .map(|gist| Clipped::new(gist, overview::GIST_CHARS)),
+        impacts: impact_tags(&card.impacts),
         hidden_label: s.overview_hidden(hidden.len()).into(),
         rows,
         hidden,
@@ -186,12 +202,20 @@ pub(super) fn from_draft(draft: &Overview) -> CardView {
             .gist
             .as_deref()
             .map(|gist| Clipped::new(gist, overview::GIST_CHARS)),
+        impacts: impact_tags(&draft.impacts),
         rows: draft
             .blocks
             .iter()
             .enumerate()
             .map(|(ix, block)| {
-                block_row(ix, ix + 1, block.depth, block.title.as_deref(), &block.why)
+                block_row(
+                    ix,
+                    ix + 1,
+                    block.depth,
+                    block.title.as_deref(),
+                    &block.why,
+                    &block.impacts,
+                )
             })
             .collect(),
         hidden_label: s.overview_hidden(hidden.len()).into(),
@@ -316,6 +340,17 @@ impl AgentPanel {
             );
         let mut body = v_flex().w_full().gap_0p5();
         if !collapsed {
+            if !card.impacts.is_empty() {
+                body = body.child(
+                    v_flex()
+                        .w_full()
+                        .gap_1()
+                        .pl(rems(1.75))
+                        .pr_1()
+                        .pb_1()
+                        .children(card.impacts.iter().map(|tag| impact_evidence(tag, cx))),
+                );
+            }
             for (ix, row) in card.rows.iter().enumerate() {
                 body = body.child(self.render_card_row(ix, row, card.live, cx));
             }
@@ -360,12 +395,8 @@ impl AgentPanel {
         } else {
             theme.foreground
         };
-        let meta_color = if row.over {
-            theme.warning
-        } else {
-            theme.muted_foreground
-        };
-        let over = row.over;
+        let meta_color = theme.muted_foreground;
+        let details = row.why.is_some() || row.impacts.iter().any(|tag| tag.evidence.is_some());
         let badge = match &row.number {
             Some(number) => div()
                 .flex_none()
@@ -384,10 +415,15 @@ impl AgentPanel {
         };
         let meta = row.files.clone().map(|files| {
             h_flex()
-                .id(("overview-row-meta", ix))
+                .flex_wrap()
                 .gap_1p5()
                 .text_xs()
                 .text_color(meta_color)
+                .children(
+                    row.impacts
+                        .iter()
+                        .map(|tag| impact_chip(tag.label.clone(), cx)),
+                )
                 .child(files)
                 .children(
                     row.added
@@ -400,11 +436,6 @@ impl AgentPanel {
                         .map(|removed| div().text_color(theme.danger).child(removed)),
                 )
                 .children(row.progress.clone())
-                .when(over, |el| {
-                    el.tooltip(|window, cx| {
-                        Tooltip::new(tr().overview_over.clone()).build(window, cx)
-                    })
-                })
         });
         let line = h_flex()
             .id(("overview-row", ix))
@@ -449,7 +480,7 @@ impl AgentPanel {
                     ),
                 )
             })
-            .when(row.why.is_some(), |el| {
+            .when(details, |el| {
                 el.child(
                     Button::new(("overview-row-why", ix))
                         .ghost()
@@ -479,9 +510,6 @@ impl AgentPanel {
             div()
                 .id(("overview-row-reason", ix))
                 .w_full()
-                .pl(rems(2.25))
-                .pr_1()
-                .pb_1()
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(TextView::markdown(("overview-row-reason-text", ix), text).selectable(false))
@@ -495,10 +523,28 @@ impl AgentPanel {
                         }))
                 })
         });
+        let evidence = open && row.impacts.iter().any(|tag| tag.evidence.is_some());
+        let reason = (why.is_some() || evidence).then(|| {
+            v_flex()
+                .w_full()
+                .gap_1()
+                .pl(rems(2.25))
+                .pr_1()
+                .pb_1()
+                .children(why)
+                .when(evidence, |el| {
+                    el.children(
+                        row.impacts
+                            .iter()
+                            .filter(|tag| tag.evidence.is_some())
+                            .map(|tag| impact_evidence(tag, cx)),
+                    )
+                })
+        });
         v_flex()
             .w_full()
             .child(line)
-            .children(why)
+            .children(reason)
             .into_any_element()
     }
 

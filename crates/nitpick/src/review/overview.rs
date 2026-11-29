@@ -4,15 +4,15 @@ use std::sync::Arc;
 
 use app_db::StoredOverview;
 use gpui::{
-    AnyView, App, AppContext as _, Context, ParentElement as _, SharedString, Styled as _, Task,
-    Window, div, prelude::FluentBuilder as _, rems,
+    AnyView, App, AppContext as _, Context, Div, ParentElement as _, SharedString, Styled as _,
+    Task, Window, div, prelude::FluentBuilder as _, rems,
 };
-use gpui_component::{ActiveTheme as _, text::TextView, tooltip::Tooltip, v_flex};
+use gpui_component::{ActiveTheme as _, h_flex, text::TextView, tooltip::Tooltip, v_flex};
 use review_core::overview::{
-    self, Depth, FileInput, HiddenCheck, Layout, Module, Overview, PlacedBlock, Placement,
-    check_hidden,
+    self, Depth, FileInput, HiddenCheck, Impact, ImpactKind, Layout, Module, Overview, PlacedBlock,
+    Placement, check_hidden,
 };
-use review_core::{FileTree, Progress, section_entries};
+use review_core::{FileStatus, FileTree, Progress, section_entries};
 
 use super::model::ReviewFile;
 use super::scope::ViewedState;
@@ -34,10 +34,10 @@ pub(in crate::review) struct CardBlock {
     pub depth: Depth,
     pub title: Option<String>,
     pub why: String,
+    pub impacts: Vec<Impact>,
     pub files: usize,
     pub added: u32,
     pub removed: u32,
-    pub over: bool,
     pub viewed: usize,
 }
 
@@ -58,7 +58,9 @@ pub(in crate::review) struct CardHidden {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(in crate::review) struct OverviewCard {
     pub gist: Option<String>,
+    pub impacts: Vec<Impact>,
     pub blocks: Vec<CardBlock>,
+    pub deleted: Option<CardRest>,
     pub rest: Option<CardRest>,
     pub hidden: Vec<CardHidden>,
 }
@@ -66,6 +68,7 @@ pub(in crate::review) struct OverviewCard {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum SectionKey {
     Block(usize),
+    Deleted,
     Rest,
 }
 
@@ -75,10 +78,10 @@ pub(super) struct Section {
     pub number: usize,
     pub title: Option<String>,
     pub why: String,
+    pub impacts: Vec<Impact>,
     pub added: u32,
     pub removed: u32,
     pub files: usize,
-    pub over: bool,
     pub tree: Arc<FileTree>,
     pub runs: HashMap<usize, Vec<usize>>,
 }
@@ -90,21 +93,28 @@ impl Section {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImpactTag {
+    pub label: SharedString,
+    pub evidence: Option<SharedString>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockTip {
     pub depth: SharedString,
     pub title: Option<SharedString>,
     pub why: Option<SharedString>,
+    pub impacts: Vec<ImpactTag>,
 }
 
 #[derive(Clone)]
 pub struct BlockHeading {
     pub number: Option<SharedString>,
     pub title: SharedString,
-    pub tip: BlockTip,
+    pub tip: Rc<BlockTip>,
+    pub impacts: Vec<ImpactTag>,
     pub files: SharedString,
     pub added: Option<SharedString>,
     pub removed: Option<SharedString>,
-    pub over: bool,
     pub quiet: bool,
 }
 
@@ -150,6 +160,59 @@ pub(super) fn depth_label(depth: Option<Depth>) -> SharedString {
     }
 }
 
+pub(in crate::review) fn impact_label(kind: ImpactKind) -> SharedString {
+    let s = tr();
+    match kind {
+        ImpactKind::Api => s.overview_impact_api.clone(),
+        ImpactKind::Data => s.overview_impact_data.clone(),
+        ImpactKind::Removed => s.overview_impact_removed.clone(),
+        ImpactKind::Infra => s.overview_impact_infra.clone(),
+        ImpactKind::Contract => s.overview_impact_contract.clone(),
+    }
+}
+
+pub(in crate::review) fn impact_tags(impacts: &[Impact]) -> Vec<ImpactTag> {
+    impacts
+        .iter()
+        .map(|impact| ImpactTag {
+            label: impact_label(impact.kind),
+            evidence: (!impact.evidence.is_empty()).then(|| {
+                SharedString::from(overview::clip(&impact.evidence, overview::EVIDENCE_CHARS).0)
+            }),
+        })
+        .collect()
+}
+
+pub(in crate::review) fn impact_chip(label: SharedString, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .flex_none()
+        .px_1()
+        .rounded(theme.radius)
+        .bg(theme.warning.opacity(0.15))
+        .text_xs()
+        .text_color(theme.warning)
+        .child(label)
+}
+
+pub(in crate::review) fn impact_evidence(tag: &ImpactTag, cx: &App) -> Div {
+    h_flex()
+        .w_full()
+        .items_start()
+        .gap_1p5()
+        .child(impact_chip(tag.label.clone(), cx))
+        .when_some(tag.evidence.clone(), |el, evidence| {
+            el.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(evidence),
+            )
+        })
+}
+
 pub(super) fn changed_labels(
     added: u32,
     removed: u32,
@@ -163,19 +226,21 @@ pub(super) fn changed_labels(
 const TIP_WIDTH_REMS: f32 = 24.;
 
 pub(in crate::review) fn block_tip(
-    depth: Option<Depth>,
+    label: SharedString,
     title: Option<&str>,
     why: &str,
-) -> BlockTip {
-    BlockTip {
-        depth: depth_label(depth),
+    impacts: &[Impact],
+) -> Rc<BlockTip> {
+    Rc::new(BlockTip {
+        depth: label,
         title: title.map(|title| SharedString::from(format!("**{}**", title.trim()))),
         why: (!why.trim().is_empty()).then(|| SharedString::from(why.to_owned())),
-    }
+        impacts: impact_tags(impacts),
+    })
 }
 
 pub(in crate::review) fn block_tooltip(
-    tip: &BlockTip,
+    tip: &Rc<BlockTip>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyView {
@@ -196,6 +261,7 @@ pub(in crate::review) fn block_tooltip(
             .when_some(tip.why.clone(), |el, why| {
                 el.child(TextView::markdown("block-tip-why", why).selectable(false))
             })
+            .children(tip.impacts.iter().map(|tag| impact_evidence(tag, cx)))
     })
     .max_w(rems(TIP_WIDTH_REMS))
     .build(window, cx)
@@ -244,6 +310,7 @@ pub(super) fn remap_layout(layout: &Layout, old: &[ReviewFile], new: &[ReviewFil
                 })
             })
             .collect(),
+        deleted: layout.deleted.iter().filter_map(remap).collect(),
         rest: layout.rest.iter().filter_map(remap).collect(),
         hidden: layout
             .hidden
@@ -372,6 +439,7 @@ impl ReviewView {
                 added: file.additions,
                 removed: file.deletions,
                 hidden: !self.is_tracked(ix),
+                deleted: file.status == FileStatus::Deleted,
             })
             .collect();
         let install = self.install_generation;
@@ -425,6 +493,7 @@ impl ReviewView {
                 .enumerate()
                 .filter(|(_, block)| block.depth == Depth::Glance)
                 .map(|(ix, _)| SectionKey::Block(ix))
+                .chain([SectionKey::Deleted])
                 .collect();
         }
         self.overview.disabled = disabled;
@@ -520,12 +589,38 @@ impl ReviewView {
                 number: ix + 1,
                 title: block.title.clone(),
                 why: block.why.clone(),
+                impacts: block.impacts.clone(),
                 added: placed.added,
                 removed: placed.removed,
                 files: runs.len(),
-                over: placed.over,
                 tree: Arc::new(tree),
                 runs,
+            });
+        }
+        let deleted: HashMap<usize, Vec<usize>> = layout
+            .deleted
+            .iter()
+            .filter(|placement| self.is_tracked(placement.file))
+            .map(|placement| (placement.file, placement.runs.clone()))
+            .collect();
+        if !deleted.is_empty() {
+            let tree = FileTree::build_shaped(&files, |file| deleted.contains_key(&file), shape);
+            sections.push(Section {
+                key: SectionKey::Deleted,
+                depth: None,
+                number: 0,
+                title: None,
+                why: String::new(),
+                impacts: Vec::new(),
+                added: 0,
+                removed: layout
+                    .deleted
+                    .iter()
+                    .map(|placement| placement.removed)
+                    .sum(),
+                files: deleted.len(),
+                tree: Arc::new(tree),
+                runs: deleted,
             });
         }
         let mut runs: HashMap<usize, Vec<usize>> = layout
@@ -546,10 +641,10 @@ impl ReviewView {
                 number: 0,
                 title: None,
                 why: String::new(),
+                impacts: Vec::new(),
                 added: layout.rest.iter().map(|placement| placement.added).sum(),
                 removed: layout.rest.iter().map(|placement| placement.removed).sum(),
                 files: tracked,
-                over: false,
                 tree: Arc::new(tree),
                 runs,
             });
@@ -725,26 +820,34 @@ impl ReviewView {
 
     pub(super) fn heading(&self, section: usize) -> Option<BlockHeading> {
         let section = self.overview.sections.get(section)?;
-        let (number, title) = match section.key {
+        let s = tr();
+        let (number, title, label) = match section.key {
             SectionKey::Block(_) => (
                 Some(SharedString::from(section.number.to_string())),
                 block_title(section.number, section.title.as_deref()),
+                depth_label(section.depth),
             ),
-            SectionKey::Rest => (None, tr().overview_rest.to_string()),
+            SectionKey::Deleted => (
+                None,
+                s.overview_deleted.to_string(),
+                s.overview_deleted.clone(),
+            ),
+            SectionKey::Rest => (None, s.overview_rest.to_string(), s.overview_rest.clone()),
         };
         let (added, removed) = changed_labels(section.added, section.removed);
         Some(BlockHeading {
             number,
             tip: block_tip(
-                section.depth,
+                label,
                 section.depth.is_some().then_some(title.as_str()),
                 &section.why,
+                &section.impacts,
             ),
+            impacts: impact_tags(&section.impacts),
             title: title.into(),
-            files: tr().overview_files(section.files).into(),
+            files: s.overview_files(section.files).into(),
             added,
             removed,
-            over: section.over,
             quiet: matches!(section.depth, Some(Depth::Glance) | None),
         })
     }
@@ -930,7 +1033,7 @@ impl ReviewView {
             let runs = (!placement.runs.is_empty()).then_some(placement.runs.as_slice());
             self.scope_state(placement.file, runs) == ViewedState::Viewed
         };
-        let (blocks, rest) = if self.overview.blocks && !layout.blocks.is_empty() {
+        let (blocks, deleted, rest) = if self.overview.blocks && !layout.blocks.is_empty() {
             let blocks = layout
                 .blocks
                 .iter()
@@ -943,21 +1046,23 @@ impl ReviewView {
                         depth: block.depth,
                         title: block.title.clone(),
                         why: block.why.clone(),
+                        impacts: block.impacts.clone(),
                         files: placed.files.len(),
                         added: placed.added,
                         removed: placed.removed,
-                        over: placed.over,
                         viewed: placed.files.iter().filter(|p| viewed(p)).count(),
                     })
                 })
                 .collect();
-            let rest = (!layout.rest.is_empty()).then(|| CardRest {
-                files: layout.rest.len(),
-                viewed: layout.rest.iter().filter(|p| viewed(p)).count(),
-            });
-            (blocks, rest)
+            let rest = |placements: &[Placement]| {
+                (!placements.is_empty()).then(|| CardRest {
+                    files: placements.len(),
+                    viewed: placements.iter().filter(|p| viewed(p)).count(),
+                })
+            };
+            (blocks, rest(&layout.deleted), rest(&layout.rest))
         } else {
-            (Vec::new(), None)
+            (Vec::new(), None, None)
         };
         let hidden = parsed
             .hidden
@@ -972,7 +1077,9 @@ impl ReviewView {
             .collect();
         Some(OverviewCard {
             gist: parsed.gist.clone(),
+            impacts: parsed.impacts.clone(),
             blocks,
+            deleted,
             rest,
             hidden,
         })

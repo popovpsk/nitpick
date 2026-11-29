@@ -9,11 +9,12 @@ use ::agent::{Entry, EntryRole, Event, Failure, FailureKind, Outcome, prompt};
 use forge::ForgeKind;
 use git_repo::Repo;
 use gpui::SharedString;
-use review_core::overview::Module;
+use review_core::overview::{Depth, Impact, ImpactKind, Module};
 use review_core::{DiffLink, FileStatus, Side};
 use rstest::rstest;
 use ui_resources::i18n::Lang;
 
+use super::card;
 use super::claims::{self, Claim};
 use super::context::{
     BriefInputs, DiscussionInput, FileInput, WorkdirPlan, assemble, disk_matches, language_name,
@@ -29,7 +30,9 @@ use super::logic::{
 use super::messages::{Kind, Role};
 use super::{LinkPlan, Lookup, PendingSelection, Phase, locate_in, unread_after};
 use crate::agent_profiles::LoginHint;
+use crate::localization::tr;
 use crate::review::ReviewSource;
+use crate::review::overview::{CardBlock, CardRest, OverviewCard};
 
 fn environment_with_path(path: &std::path::Path) -> Environment {
     Environment::merge(
@@ -1687,6 +1690,89 @@ fn the_threshold_counts_the_tracked_files_of_the_brief(
         None,
     );
     assert_eq!(text.contains("[nitpick:overview no-blocks]\n"), fits);
+}
+
+#[test]
+fn deleted_files_do_not_count_toward_the_threshold() {
+    let mut given = sized_brief(&[("a.rs", 100), ("old.rs", 0)], &[]);
+    given.files[1].status = brief::Status::Deleted;
+    given.files[1].removed = Some(900);
+    assert!(logic::no_blocks(&given));
+    given.files[1].status = brief::Status::Modified;
+    assert!(!logic::no_blocks(&given));
+}
+
+#[test]
+fn the_card_shows_impacts_and_lists_deleted_files_before_the_rest() {
+    let card = OverviewCard {
+        gist: Some("G.".into()),
+        impacts: vec![Impact {
+            kind: ImpactKind::Data,
+            evidence: "users.tier column".into(),
+        }],
+        blocks: vec![CardBlock {
+            block: 0,
+            number: 1,
+            depth: Depth::Careful,
+            title: Some("Parser".into()),
+            why: String::new(),
+            impacts: vec![
+                Impact {
+                    kind: ImpactKind::Api,
+                    evidence: "parse() takes a mode".into(),
+                },
+                Impact {
+                    kind: ImpactKind::Contract,
+                    evidence: String::new(),
+                },
+            ],
+            files: 2,
+            added: 10,
+            removed: 1,
+            viewed: 0,
+        }],
+        deleted: Some(CardRest {
+            files: 3,
+            viewed: 3,
+        }),
+        rest: Some(CardRest {
+            files: 2,
+            viewed: 1,
+        }),
+        hidden: Vec::new(),
+    };
+    let view = card::from_card(&card);
+    let s = tr();
+    let labels: Vec<SharedString> = view.rows[0]
+        .impacts
+        .iter()
+        .map(|tag| tag.label.clone())
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            s.overview_impact_api.clone(),
+            s.overview_impact_contract.clone()
+        ]
+    );
+    assert_eq!(
+        view.rows[0].impacts[0].evidence.as_deref(),
+        Some("parse() takes a mode")
+    );
+    assert_eq!(view.rows[0].impacts[1].evidence, None);
+    assert_eq!(view.rows[0].tip.impacts, view.rows[0].impacts);
+    assert_eq!(view.impacts[0].label, s.overview_impact_data);
+    let groups: Vec<(SharedString, Option<usize>, bool)> = view.rows[1..]
+        .iter()
+        .map(|row| (row.title.clone(), row.block, row.complete))
+        .collect();
+    assert_eq!(
+        groups,
+        vec![
+            (s.overview_deleted.clone(), None, true),
+            (s.overview_rest.clone(), None, false)
+        ]
+    );
 }
 
 #[test]
