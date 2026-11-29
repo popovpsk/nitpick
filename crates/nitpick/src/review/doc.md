@@ -81,10 +81,12 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   next time discussions load; any other failure (401 from a sign-in-only GitLab, not a
   picture) stays initials until the next launch, logged once.
 - `comments.rs` — discussion cards and the composer as `Diff` annotations, also used on the
-  sheet. Remote markdown (notes, the description) goes through `remote_markdown`: a text over
-  4 KiB that is not `review_core::md_diff::is_shallow` is replaced by a short notice
-  (gpui-base parses such a text on a 512 KiB thread, where deep nesting overflows the stack and
-  ends the app; a static notice keeps render free of allocations); a link
+  sheet. Remote markdown (notes, the description) goes through `remote_markdown`: a text that
+  is not `review_core::md_diff::is_shallow` is replaced by a short notice (gpui-base parses
+  every text again on a 512 KiB thread, where deep nesting overflows the stack and ends the app;
+  the check scans without allocating, and a static notice keeps render free of allocations;
+  the overview card's and tooltips' model-written text goes through `shallow_or_code` when it
+  is built); a link
   opens only for http, https or mailto (`opens_in_browser`; a `file:` or custom-scheme link
   in someone's comment could launch a program), and images go through `remote_images`
   (see below), so a `data:` image is never decoded (gpui-component would decode it inline
@@ -597,7 +599,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   A body is capped at 20 MB; a raster at 16384 px a side and 40 Mpx before decoding, and
   anything over 2048 px a side, a GIF or a WebP is decoded once and stored as a PNG within
   2048 px (its first frame); an SVG goes through `review_core::check_svg` and is refused when
-  its canvas (`svg_canvas`) is over 4096 px a side or 4 Mpx, or has no size to check. Decoded images count against a
+  usvg's size for it (`usvg::Tree::size`, the version gpui draws with) is over 4096 px a side
+  or 4 Mpx, or it declares no width, height or viewBox (`svg_canvas`; usvg would size it by
+  its content, text included, which needs the fonts gpui has). Decoded images count against a
   256 MB budget per session, after which no more load: each image reserves its size before it
   is decoded (a raster's full pixels, an SVG's canvas drawn at 2×; refunded on a failure) and
   settles to the decoded frames after, so the images of one comment, loading together, cannot

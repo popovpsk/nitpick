@@ -31,7 +31,7 @@ pub const GIT_COMMANDS: [&str; 19] = [
     "status",
 ];
 
-const GIT_FORBIDDEN: [&str; 13] = [
+const GIT_FORBIDDEN: [&str; 15] = [
     "--textconv",
     "--filters",
     "--output",
@@ -45,6 +45,8 @@ const GIT_FORBIDDEN: [&str; 13] = [
     "--pathspec-from-file",
     "--file",
     "--submodule",
+    "--remerge-diff",
+    "--diff-merges",
 ];
 
 const COMMAND_FORBIDDEN: [(&str, &str); 1] = [("status", "--verbose")];
@@ -229,6 +231,8 @@ pub async fn run(
         "color.ui=false",
         "-c",
         "diff.submodule=log",
+        "-c",
+        "log.diffMerges=first-parent",
         "-c",
         "gpg.program=false",
         "-c",

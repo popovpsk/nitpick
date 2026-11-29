@@ -816,13 +816,10 @@ impl SettingsView {
             });
         }
         let api = self.agent.profile.kind == agent::HarnessKind::Api;
-        if command_changed && api {
+        if (command_changed || key_changed) && api {
             self.forget_models(window, cx);
         } else if command_changed {
             self.refresh_models(false, window, cx);
-        } else if key_changed && api {
-            let wanted = self.agent.models_requested.get();
-            self.refresh_models(wanted, window, cx);
         } else {
             self.sync_model_select(window, cx);
         }

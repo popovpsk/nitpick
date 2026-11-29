@@ -222,9 +222,13 @@ impl Drop for Reservation {
 fn decode(bytes: Vec<u8>, svg: SvgRenderer) -> anyhow::Result<(Arc<RenderImage>, Reservation)> {
     if looks_like_svg(&bytes) {
         let checked = review_core::check_svg(bytes, MAX_BYTES as u64, MAX_PIXELS)?;
-        let Some((width, height)) = review_core::svg_canvas(&checked) else {
-            bail!("the SVG has no width, height or viewBox to check its size by");
-        };
+        if review_core::svg_canvas(&checked).is_none() {
+            bail!("the SVG declares no width, height or viewBox to check its size by");
+        }
+        let size = usvg::Tree::from_data(&checked, &usvg::Options::default())
+            .map_err(|err| anyhow!("the SVG does not parse: {err}"))?
+            .size();
+        let (width, height) = (f64::from(size.width()), f64::from(size.height()));
         if width > MAX_SVG_SIDE || height > MAX_SVG_SIDE || width * height > MAX_SVG_AREA {
             bail!("the SVG canvas is {width}×{height}, too large to draw");
         }

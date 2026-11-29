@@ -65,12 +65,11 @@ impl Message {
     }
 
     pub(super) fn append(&mut self, delta: &str, cx: &mut gpui::App) {
-        let line_start = self.text.rfind(['\n', '\r']).map_or(0, |at| at + 1);
         self.text.push_str(delta);
         let Some(view) = &self.view else {
             return;
         };
-        if !self.as_code && !review_core::md_diff::is_shallow(&self.text[line_start..]) {
+        if !self.as_code && !review_core::md_diff::is_shallow(&self.text) {
             self.as_code = true;
         }
         if self.as_code {

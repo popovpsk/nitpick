@@ -83,10 +83,12 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
 - `hidden_tests.rs` — gitignore cases, re-include, bad patterns, suggestions.
 - `svg.rs` — `check_svg(data, max_len, max_pixels)`: the SVG text the image preview may hand
   to gpui's renderer (svgz unpacked), or the `SvgError` that refuses it; `svg_canvas`: the
-  root's size in px from `width` / `height` (a bare number, `px`, or `in`, `cm`, `mm`, `pt`,
-  `pc`, `em`, `ex` converted as usvg does; `%` of the `viewBox` side, else missing; another
-  unit counts as missing) and `viewBox`, `None` when neither gives one (usvg would then size it
-  by its content, so a caller that bounds memory refuses it).
+  root's declared size in px from `width` / `height` (a bare number, `px`, or `in`, `cm`, `mm`,
+  `pt`, `pc`, `em`, `ex`; `%` of the `viewBox` side, else missing; another unit counts as
+  missing) and `viewBox`, `None` when it declares none (usvg then sizes it by its content). It
+  is an estimate, not usvg's own rules (a missing side, `font-size`, CSS, rejected values);
+  a caller that bounds memory checks usvg's `Tree::size` and uses this only to refuse an SVG
+  that declares no size.
 - `svg_tests.rs` — accepted and refused references, entity tricks, svgz limits, embedded
   picture sizes, canvas sizes.
 - `timestamp.rs` — `parse_timestamp`: an RFC 3339 / ISO 8601 date-time (`Z` or a `±HH:MM`
@@ -187,14 +189,22 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   own, so `render_text` appends the definitions whose labels the block names in brackets
   (case and whitespace folded; they render nothing) and `[x][1]` still resolves; appending
   every definition to every block would grow with blocks × definitions. A document whose
-  nesting passes `MAX_NESTING` (100) by `is_shallow` (on one line, split at `\n` and at a bare
-  `\r`, as markdown-rs splits: `>` quotes, list markers with or without text and the indent
-  before them; and `[` brackets across the text), or whose parse panics (markdown-rs has inputs
-  that do), is one block shown as code (`code_block`), never handed to a Markdown renderer
-  again: the parse runs on a background thread, where a panic or the recursive drop of a deep
-  tree overflowing the stack would end the app, and gpui-base's renderer parses with the same
-  crate on a 512 KiB thread. `is_shallow` and `code_block` are public for the other places
-  that render untrusted Markdown. Labels over 999 characters (CommonMark's limit) are not
+  `is_shallow` refuses, or whose parse panics (markdown-rs has inputs that do), is one block
+  shown as code (`code_block`), never handed to a Markdown renderer again: the parse runs on a
+  background thread, where a panic or the recursive drop of a deep tree overflowing the stack
+  would end the app, and gpui-base's renderer parses with the same crate on a 512 KiB thread
+  (texts of any size: a short one is parsed again there after the synchronous pass).
+  `is_shallow` scans once, without allocating, lines split at `\n` and at a bare `\r` (as
+  markdown-rs splits): per line the container depth (`>` quotes, list markers with or without
+  text, footnote definitions `[^x]:`, the indent before a marker) is at most `MAX_NESTING`
+  (32); per paragraph (reset at a blank line and at a list item, which emphasis cannot cross)
+  the `*` and `_` delimiters (not an intraword `_`, not inside a code span matched on the same
+  line, not escaped) are at most `MAX_EMPHASIS` (96, so at most 48 levels; gpui-base dies near
+  100) and `[` nesting at most `MAX_NESTING`. The lines of a fence opened at column 0 are
+  skipped (such a fence is top level, so only its closing fence or the end ends it; an indented
+  fence may close with its list item and is scanned), which keeps code in comments from
+  counting and lets a refused document shown as code pass. `is_shallow`, `shallow_or_code` and
+  `code_block` are public for the other places that render untrusted Markdown. Labels over 999 characters (CommonMark's limit) are not
   looked up, and a document without definitions skips the lookup. Front matter and HTML comments are shown as fenced code, with a
   fence longer than any backtick run inside; an unchanged comment is left out of the rows.
   Blocks are compared by their source with trailing whitespace dropped and an ordered list

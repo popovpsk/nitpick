@@ -256,6 +256,21 @@ fn many_references_render_in_linear_time() {
 #[case::deep_quotes(&"> ".repeat(200), false)]
 #[case::deep_after_a_carriage_return(&format!("x\r{}", "> ".repeat(200)), false)]
 #[case::deep_brackets(&format!("{}x{}", "[".repeat(200), "]".repeat(200)), false)]
+#[case::deep_emphasis(&format!("{}a{}", "*".repeat(210), "*".repeat(210)), false)]
+#[case::deep_underscores(&format!("# {}a{}", "_".repeat(210), "_".repeat(210)), false)]
+#[case::alternating_emphasis(&format!("{}b{}", "*a **a ".repeat(120), " a** a*".repeat(120)), false)]
+#[case::mixed_delimiters(&format!("{}a{}", "*_".repeat(2_000), "_*".repeat(2_000)), false)]
+#[case::emphasis_over_lines(&"> *a\n".repeat(200), false)]
+#[case::footnote_lists(&"[^a]: - ".repeat(400), false)]
+#[case::footnote_quotes(&"[^a]: > ".repeat(600), false)]
+#[case::many_quotes(&format!("{}x", ">".repeat(1_000)), false)]
+#[case::an_unmatched_backtick_hides_nothing(&format!("` {}a{}", "*".repeat(210), "*".repeat(210)), false)]
+#[case::a_fence_inside_a_list_item_ends_with_it(&format!("- item\n  ```\n{}a{}\n", "*".repeat(210), "*".repeat(210)), false)]
+#[case::code_in_a_fence(&format!("Text\n\n```\n{}```\n", "a * b * c\n".repeat(300)), true)]
+#[case::a_long_list_of_bold_items(&"- **name**: value\n".repeat(200), true)]
+#[case::snake_case_identifiers(&"Use foo_bar_baz and qux_quux here. ".repeat(60), true)]
+#[case::matched_code_spans(&"`a*b` ".repeat(200), true)]
+#[case::many_backticks(&"` ".repeat(100_000), true)]
 fn shallow_markdown_is_told_apart(#[case] text: &str, #[case] shallow: bool) {
     assert_eq!(review_core_is_shallow(text), shallow);
 }
@@ -270,4 +285,11 @@ fn review_core_is_shallow(text: &str) -> bool {
 #[case::nested_list("# Title\n\n- a\n  - b\n    - c\n      - d\n")]
 fn ordinary_documents_are_still_parsed(#[case] text: &str) {
     assert!(Document::parse(text).blocks.len() > 1);
+}
+
+#[test]
+fn a_refused_document_shown_as_code_is_shallow() {
+    let hostile = format!("{}x\n", "> ".repeat(10_000));
+    let doc = Document::parse(&hostile);
+    assert!(crate::md_diff::is_shallow(&doc.render_text(0, &[], "", "")));
 }

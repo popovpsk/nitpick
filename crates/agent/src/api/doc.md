@@ -152,7 +152,9 @@ Not here: the settings fields and the sealed key (`nitpick`), the instruction te
   `--output`, `--no-index`,
   `--contents`, `--ext-diff`, `--open-files-in-pager`, `--ignore-revs-file`, `--orderfile`,
   `--exclude-from`, `--pathspec-from-file`, `--file`, `--submodule` (a submodule's diff runs
-  in a child git without the guards), or `--verbose` for status (git accepts
+  in a child git without the guards), `--remerge-diff` or `--diff-merges` (re-merging runs the
+  merge driver a committed `.gitattributes` names, and writes temporary objects), or
+  `--verbose` for status (git accepts
   abbreviated long options), and no short option bundle may hold, before a character that is
   neither a letter nor a digit (git reads a number inside a bundle and goes on), `O` (a pager
   program, an order file), `S` for blame / annotate (a revs file; `log -S` stays), `f` for grep
@@ -165,9 +167,11 @@ Not here: the settings fields and the sealed key (`nitpick`), the instruction te
   or a pathspec). `git diff` with a path outside the work tree switches to `--no-index` by
   itself and prints any file. `range-diff` is not offered: its inner `log -p` runs textconv
   whatever the guards say. Run as `git --no-pager -c safe.bareRepository=explicit -c
-  core.fsmonitor=false -c color.ui=false -c diff.submodule=log -c gpg.program=false -c
+  core.fsmonitor=false -c color.ui=false -c diff.submodule=log -c log.diffMerges=first-parent
+  -c gpg.program=false -c
   gpg.ssh.program=false -c gpg.x509.program=false <command> <guards> <args>` (the user's
-  `diff.submodule=diff` would run the same unguarded child; `--show-signature`, `%G?` or a
+  `diff.submodule=diff` would run the same unguarded child, a `log.diffMerges=remerge` the merge
+  drivers; `--show-signature`, `%G?` or a
   user's `log.showSignature` would otherwise hand the reviewed commits' signatures to gpg or
   ssh-keygen, which may fetch keys): a folder committed in the
   reviewed code can be a bare repository, whose own `config` and `info/attributes` (a textconv

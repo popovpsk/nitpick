@@ -90,6 +90,8 @@ fn read_only_git_commands_pass(#[case] args: &[&str]) {
 #[case::verbose_status(&["status", "-v"])]
 #[case::submodule_diff(&["diff", "--submodule=diff"])]
 #[case::range_diff(&["range-diff", "a...b"])]
+#[case::remerge_diff(&["log", "--remerge-diff", "-1"])]
+#[case::diff_merges(&["show", "--diff-merges=r", "HEAD"])]
 #[case::abbreviated_verbose_status(&["status", "--verb"])]
 #[case::nothing(&[])]
 fn other_git_commands_are_refused(#[case] args: &[&str]) {

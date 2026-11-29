@@ -11,7 +11,8 @@ const MAX_PAIRING_WORK: usize = 256;
 const BUDGET: Duration = Duration::from_millis(1500);
 const PAIR_BUDGET: Duration = Duration::from_millis(20);
 const WORD_BUDGET: Duration = Duration::from_millis(50);
-pub const MAX_NESTING: usize = 100;
+pub const MAX_NESTING: usize = 32;
+pub const MAX_EMPHASIS: usize = 96;
 const MAX_LABEL: usize = 999;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -464,24 +465,47 @@ fn collect_runs(node: &Node, base: usize, runs: &mut Vec<Range<usize>>) {
 }
 
 pub fn is_shallow(text: &str) -> bool {
-    text.split(['\n', '\r'])
-        .all(|line| line_nesting(line) <= MAX_NESTING)
-        && bracket_nesting(text) <= MAX_NESTING
-}
-
-fn bracket_nesting(text: &str) -> usize {
-    let (mut depth, mut deepest) = (0usize, 0usize);
-    for byte in text.bytes() {
-        match byte {
-            b'[' => {
-                depth += 1;
-                deepest = deepest.max(depth);
+    let mut fence: Option<(u8, usize)> = None;
+    let mut emphasis = 0usize;
+    let mut brackets = Brackets::default();
+    for line in text.split(['\n', '\r']) {
+        if let Some((mark, length)) = fence {
+            if closes_fence(line, mark, length) {
+                fence = None;
             }
-            b']' => depth = depth.saturating_sub(1),
-            _ => {}
+            continue;
+        }
+        if let Some(opened) = opens_fence(line) {
+            fence = Some(opened);
+            continue;
+        }
+        if line.trim().is_empty() {
+            emphasis = 0;
+            brackets = Brackets::default();
+            continue;
+        }
+        let prefix = container_prefix(line);
+        if prefix.depth > MAX_NESTING {
+            return false;
+        }
+        if prefix.item {
+            emphasis = 0;
+            brackets = Brackets::default();
+        }
+        scan_inline(&line.as_bytes()[prefix.end..], &mut emphasis, &mut brackets);
+        if emphasis > MAX_EMPHASIS || brackets.deepest > MAX_NESTING {
+            return false;
         }
     }
-    deepest
+    true
+}
+
+pub fn shallow_or_code(text: &str) -> String {
+    if is_shallow(text) {
+        text.to_owned()
+    } else {
+        code_block(text, "")
+    }
 }
 
 pub fn code_block(source: &str, language: &str) -> String {
@@ -489,11 +513,50 @@ pub fn code_block(source: &str, language: &str) -> String {
     format!("{fence}{language}\n{source}\n{fence}")
 }
 
-fn line_nesting(line: &str) -> usize {
+#[derive(Default)]
+struct Brackets {
+    depth: usize,
+    deepest: usize,
+}
+
+struct Prefix {
+    depth: usize,
+    end: usize,
+    item: bool,
+}
+
+fn fence_run(line: &str) -> Option<(u8, usize, &str)> {
+    let indent = line.bytes().take_while(|b| *b == b' ').count();
+    if indent > 3 {
+        return None;
+    }
+    let rest = &line[indent..];
+    let mark = *rest.as_bytes().first()?;
+    if mark != b'`' && mark != b'~' {
+        return None;
+    }
+    let length = rest.bytes().take_while(|b| *b == mark).count();
+    (length >= 3).then(|| (mark, length, &rest[length..]))
+}
+
+fn opens_fence(line: &str) -> Option<(u8, usize)> {
+    if line.starts_with(' ') {
+        return None;
+    }
+    let (mark, length, info) = fence_run(line)?;
+    (mark != b'`' || !info.contains('`')).then_some((mark, length))
+}
+
+fn closes_fence(line: &str, mark: u8, length: usize) -> bool {
+    fence_run(line)
+        .is_some_and(|(found, run, rest)| found == mark && run >= length && rest.trim().is_empty())
+}
+
+fn container_prefix(line: &str) -> Prefix {
     let bytes = line.as_bytes();
     let (mut quotes, mut markers, mut indent, mut marker_indent) = (0, 0, 0, 0);
-    let mut at = 0;
     let spaced = |at: usize| matches!(bytes.get(at), Some(b' ' | b'\t') | None);
+    let mut at = 0;
     while let Some(&byte) = bytes.get(at) {
         match byte {
             b'>' => quotes += 1,
@@ -516,15 +579,82 @@ fn line_nesting(line: &str) -> usize {
                 marker_indent = indent;
                 at = next;
             }
+            b'[' if bytes.get(at + 1) == Some(&b'^') => {
+                let Some(close) = line[at..].find("]:").map(|end| at + end) else {
+                    break;
+                };
+                if !spaced(close + 2) {
+                    break;
+                }
+                markers += 1;
+                marker_indent = indent;
+                at = close + 1;
+            }
             _ => break,
         }
         at += 1;
     }
-    if markers > 0 {
+    let depth = if markers > 0 {
         quotes + markers + marker_indent / 2
     } else {
         quotes
+    };
+    Prefix {
+        depth,
+        end: at,
+        item: markers > 0,
     }
+}
+
+fn scan_inline(bytes: &[u8], emphasis: &mut usize, brackets: &mut Brackets) {
+    let mut at = 0;
+    let mut unmatched = 0u64;
+    while let Some(&byte) = bytes.get(at) {
+        match byte {
+            b'\\' => at += 1,
+            b'`' => {
+                let run = bytes[at..].iter().take_while(|b| **b == b'`').count();
+                at += run;
+                if run < 64 && unmatched & (1 << run) == 0 {
+                    match closing_run(&bytes[at..], run) {
+                        Some(close) => at += close + run,
+                        None => unmatched |= 1 << run,
+                    }
+                }
+                continue;
+            }
+            b'*' => *emphasis += 1,
+            b'_' => {
+                let word = |b: Option<&u8>| b.is_some_and(u8::is_ascii_alphanumeric);
+                if !(at > 0 && word(bytes.get(at - 1)) && word(bytes.get(at + 1))) {
+                    *emphasis += 1;
+                }
+            }
+            b'[' => {
+                brackets.depth += 1;
+                brackets.deepest = brackets.deepest.max(brackets.depth);
+            }
+            b']' => brackets.depth = brackets.depth.saturating_sub(1),
+            _ => {}
+        }
+        at += 1;
+    }
+}
+
+fn closing_run(bytes: &[u8], run: usize) -> Option<usize> {
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'`' {
+            let found = bytes[at..].iter().take_while(|b| **b == b'`').count();
+            if found == run {
+                return Some(at);
+            }
+            at += found;
+        } else {
+            at += 1;
+        }
+    }
+    None
 }
 
 fn label_key(label: &str) -> String {

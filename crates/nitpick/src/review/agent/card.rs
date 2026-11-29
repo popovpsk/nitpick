@@ -33,10 +33,11 @@ pub(super) struct Clipped {
 
 impl Clipped {
     fn new(text: &str, max: usize) -> Self {
-        let (short, cut) = overview::clip(text, max);
+        let text = review_core::md_diff::shallow_or_code(text);
+        let (short, cut) = overview::clip(&text, max);
         Self {
-            short: short.into(),
-            full: cut.then(|| SharedString::from(text.to_owned())),
+            short: review_core::md_diff::shallow_or_code(&short).into(),
+            full: cut.then(|| SharedString::from(text)),
         }
     }
 }

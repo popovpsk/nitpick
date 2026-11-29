@@ -4171,6 +4171,7 @@ dependencies = [
  "tree-sitter-vue-next",
  "ui_resources",
  "updater",
+ "usvg 0.46.0",
  "winresource",
 ]
 

@@ -231,10 +231,11 @@ pub(in crate::review) fn block_tip(
     why: &str,
     impacts: &[Impact],
 ) -> Rc<BlockTip> {
+    let shallow = review_core::md_diff::shallow_or_code;
     Rc::new(BlockTip {
         depth: label,
-        title: title.map(|title| SharedString::from(format!("**{}**", title.trim()))),
-        why: (!why.trim().is_empty()).then(|| SharedString::from(why.to_owned())),
+        title: title.map(|title| SharedString::from(shallow(&format!("**{}**", title.trim())))),
+        why: (!why.trim().is_empty()).then(|| SharedString::from(shallow(why))),
         impacts: impact_tags(impacts),
     })
 }
