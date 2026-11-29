@@ -28,7 +28,7 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   one if that fails, so nothing breaks but nothing is kept), `db`, `barrier` for quit.
 - `app_menu.rs` — menu bar actions and `set_menus` (rebuilt on a language change).
 - `settings_store.rs` — `Settings` (serde, `settings.json` in the config dir, the GitLab and
-  GitHub tokens sealed by `secret_store`; `forge_url` (normalised by `ForgeKind::web_url`: an empty GitHub URL is github.com),
+  GitHub tokens and the assistant's API key (`agent.api_key`) sealed by `secret_store`; `forge_url` (normalised by `ForgeKind::web_url`: an empty GitHub URL is github.com),
   `forge_configured`, `forge_hosts`, `forge_client`), `app_dir`, `restrict_to_owner` (mode 0700 on
   Unix, a no-op elsewhere), the `SettingsStore` global, `update_settings`,
   `apply_theme` (the System choice follows the OS with One Light / One Dark, falling back to
@@ -52,10 +52,13 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   the profile's default, what the fetch is keyed on) and `ModelCache` (fetched lists per kind
   and command, kept for the process).
 - `agent_profiles.rs` — the assistant's profile model over `AgentSettings`, GPUI-free: the
-  built-in table (`claude`, `codex`, `opencode`, `deepseek`, `pi`), custom profiles
+  built-in table (`claude`, `codex`, `opencode`, `deepseek`, `pi`, `antigravity` as
+  `agy acp --sandbox`, `hermes` (the Hermes flavor), `openai` (`API_PROFILE`, the API mode,
+  whose "command" is the base URL)), custom profiles
   (`custom:<name>`, generic ACP), `profiles`, `profile`, `active_profile` (falls back to
   `claude`), `command` (the override when not blank, else the default), `model` (`None` when
-  blank), `Profile::has_sandbox` (Claude Code off Windows and Codex have one),
+  blank), `Profile::has_sandbox` (Claude Code off Windows, Codex and the API mode, whose tools
+  cannot write, count as sandboxed),
   `Profile::login_hint`, `set_override`, and `parse_custom_agents` / `format_custom_agents`
   for the settings text field (`name = command` per line).
 - `agent_profiles_tests.rs` — the table, fallbacks, overrides, sandbox and login hints per
@@ -174,7 +177,11 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   both values for the profile on screen, read when the timer fires, so a profile switch never
   carries one profile's text to another. Switching flushes the pending text to the old
   profile first, then reloads both fields and clears the "Check" status. "Check" runs
-  `agent::probe` on what is typed (the default when empty), so it works before the save. The
+  `agent::probe` on what is typed (the default when empty), so it works before the save. For
+  the API profile the command field is labelled "API address", an "API key" field (masked,
+  one key for the profile, saved with the other fields) follows it, "Check" and the model list
+  ask `agent::api_models` with the typed address and key (the check shows the model count),
+  and a changed key refetches the list. The
   custom-agents field saves the parsed list and keeps the lines it ignored (reported under
   the field) until the settings change from elsewhere; the instructions field saves its
   trimmed text 400 ms after typing and is reloaded from the settings only while it is not

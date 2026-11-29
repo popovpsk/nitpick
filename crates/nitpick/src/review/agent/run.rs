@@ -55,6 +55,10 @@ fn scratch_root() -> PathBuf {
     app_dir(dirs::data_dir()).join("agent")
 }
 
+fn api_store() -> PathBuf {
+    app_dir(dirs::data_dir()).join("assistant-api")
+}
+
 fn scratch_dir() -> PathBuf {
     let counter = SCRATCH_COUNTER.fetch_add(1, Ordering::Relaxed);
     scratch_root().join(format!("{:x}-{}-{counter}", now(), std::process::id()))
@@ -423,6 +427,10 @@ impl AgentPanel {
         let kind = self.profile.kind;
         let command = self.command.clone();
         let model = self.model.clone();
+        let api = (kind == ::agent::HarnessKind::Api).then(|| ::agent::ApiAccess {
+            key: self.api_key.clone(),
+            store: api_store(),
+        });
         let profile_id = self.profile.id.clone();
         let language = context::language_name(localization::resolve(cx));
         let user_instructions = self.instructions.clone();
@@ -505,6 +513,7 @@ impl AgentPanel {
                     history,
                     instructions: instructions.clone(),
                     scratch: scratch.clone(),
+                    api,
                 };
                 let started = net_runtime::unblock(move || {
                     Session::start(launch).map(|(session, receiver)| {

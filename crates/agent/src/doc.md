@@ -1,20 +1,22 @@
 # agent
 
 Runs the review assistant: starts an installed agent CLI (Claude Code, Codex, an ACP agent,
-Pi) as a child process in the repository, feeds it prompts and turns its output into one
-stream of `Event`s. It holds the shared machinery (process handling, line reading, JSON-RPC
-framing, the session and registry), the seam a harness driver plugs into, the drivers
-(Claude Code, Codex, the ACP agents OpenCode, DeepSeek and any other, Pi) and the texts the app
-sends (`prompt`, `brief`). GPUI-free.
+Pi) as a child process in the repository, or talks to an OpenAI-compatible API itself (`api`),
+feeds it prompts and turns its output into one stream of `Event`s. It holds the shared
+machinery (process handling, line reading, JSON-RPC framing, the session and registry), the
+seam a harness driver plugs into, the drivers (Claude Code, Codex, the ACP agents OpenCode,
+DeepSeek, Hermes and any other, Pi), the in-process API session and the texts the app sends
+(`prompt`, `brief`). GPUI-free.
 
 Not here: UI, settings and persistence (`nitpick`, `app_db`), filling a `Brief` from review data
 (`nitpick`), the `diff:` link format (`review_core`, which `prompt` calls).
 
 ## Files
 
-- `lib.rs` — the contract: `HarnessKind`, `AcpFlavor`, `Launch`, `Event`, `Entry`,
-  `EntryRole`, `Outcome`, `Failure`, `FailureKind`, `Error`, `probe`; re-exports `Session`,
-  `shutdown_all` and `quit`. The app uses only these, `prompt`, `brief` and `shown`.
+- `lib.rs` — the contract: `HarnessKind`, `AcpFlavor`, `Launch`, `ApiAccess`, `Event`,
+  `Entry`, `EntryRole`, `Outcome`, `Failure`, `FailureKind`, `Error`, `probe`; re-exports
+  `Session`, `models`, `api_models`, `shutdown_all` and `quit`. The app uses only these,
+  `prompt`, `brief`, `shown` and `api::DEFAULT_URL`.
 - `process.rs` — command splitting, login-shell environment snapshot, environment merge and
   scrub, program lookup, `Invocation`, `Process` (spawn in a process group / job object, soft
   shutdown, stderr tail), the quit-time reaper (`reap`, `reaper_args`), `drain`, `probe_version`,
@@ -26,10 +28,11 @@ Not here: UI, settings and persistence (`nitpick`, `app_db`), filling a `Brief` 
   notifications and server requests).
 - `registry.rs` — `Registry` of live sessions, `shutdown_all` and `quit`.
 - `session.rs` — `Session`, and the driver seam: `Driver`, `Plan`, `Transport`, `Channels`,
-  `Command`, `driver_for`, `start_in`, the supervisor task.
-- `catalog.rs` — `models(kind, command)` and the `Model` it returns (`id`, `name`,
-  `description`, `is_default`); the per-harness question and its parsers (`claude_models`,
-  `acp_models`, `codex_models`, `pi_models`, `opencode_models`).
+  `Command`, `driver_for`, `start_in`, the supervisor task; `start_task` for a session without
+  a process (`api`).
+- `catalog.rs` — `models(kind, command)`, `api_models(url, key)` and the `Model` they return
+  (`id`, `name`, `description`, `is_default`); the per-harness question and its parsers
+  (`claude_models`, `acp_models`, `codex_models`, `pi_models`, `opencode_models`).
 - `prompt.rs` — system instructions (`instructions(language, disk_matches_head, user)`,
   `is_instructions`), `updated_instructions` and `instructions_fingerprint` (what a resumed
   session is told when its instructions changed), the overview and update tasks, `with_brief`,
@@ -40,14 +43,16 @@ Not here: UI, settings and persistence (`nitpick`, `app_db`), filling a `Brief` 
 - `brief.rs` — `Brief` and its parts (plain data), `render`, `render_threads`, thread digest and
   fingerprint (`Thread::digest`, `Thread::fingerprint`, `fingerprints`, `changed_since`), the limits.
 - `acp/` — the generic ACP driver and its flavors (`mod.rs`, `wire.rs`, `normalize.rs`,
-  `permission.rs`, `flavor.rs`, `history.rs`); see `acp/doc.md`. OpenCode is verified live,
-  DeepSeek is not.
+  `permission.rs`, `flavor.rs`, `history.rs`); see `acp/doc.md`.
+- `api/` — the assistant without a CLI: Chat Completions with nitpick's own read-only tools,
+  one task per session, conversations in JSON files (`mod.rs`, `wire.rs`, `tools.rs`,
+  `store.rs`); see `api/doc.md`.
 - `claude/` — the Claude Code driver (`mod.rs`, `wire.rs`, `normalize.rs`, `history.rs`); see
   `claude/doc.md`.
 - `codex/` — the Codex driver (`mod.rs`, `wire.rs`, `normalize.rs`, `classify.rs`,
-  `history.rs`); see `codex/doc.md`. Written from documentation, not run against a real CLI.
+  `history.rs`); see `codex/doc.md`.
 - `pi/` — the Pi driver (`mod.rs`, `wire.rs`, `normalize.rs`, `classify.rs`, `history.rs`); see
-  `pi/doc.md`. Written from documentation, not run against a real CLI.
+  `pi/doc.md`.
 - `fixtures/` — recorded harness sessions (`claude/*.jsonl` stdout, `opencode/*.jsonl` with the
   `.sent.jsonl` requests) that drive the driver tests; they are never edited by hand.
   `claude/history.jsonl` is a session file Claude Code wrote, cut down to the fields the
@@ -65,7 +70,10 @@ time, as the OpenCode flavor's version probe does); `run(Launch, Transport, Chan
 whole conversation, a future that reads the harness's stdout and writes its stdin through the boxed `Transport` and returns when
 the session is over. `Channels` carries the `flume::Receiver<Command>` (prompt, interrupt,
 shutdown, in call order) and the `flume::Sender<Event>`. `driver_for` is the only place that
-maps a `HarnessKind` to a driver. A `Plan` may carry a `refusal` (a `Failure`) instead of
+maps a `HarnessKind` to a driver; `HarnessKind::Api` has none (`Error::Unsupported`):
+`Session::start` hands it to `api::start_in`, which runs the conversation as a task through
+`session::start_task` (same `Control`, registry entry and `Exited` rule as the supervisor, no
+process group). A `Plan` may carry a `refusal` (a `Failure`) instead of
 arguments: `start_in` then launches nothing and returns a session that has already ended, whose
 stream holds `TurnFinished(Failed(..))` and `Exited(Some(message))`, so a failure the app handles
 by `FailureKind` (a resume that cannot work: `SessionLost`) never needs a process. Tests run a
@@ -181,8 +189,9 @@ sessions without the login shell.
   `models --verbose`, or plain `models` on 2.x (never ACP, whose `session/new` leaves a session
   record), Codex is paged
   through `model/list`, Pi answers `get_available_models`, any other ACP agent is asked for
-  `session/new` and the model option or list in its answer (see the driver docs for what is
-  verified: Claude Code and OpenCode live, the rest from documentation and scripted peers). It
+  `session/new` and the model option or list in its answer (Hermes and Antigravity keep that
+  session in their store); the API mode asks `GET <base>/models` (`api_models` takes the key,
+  `models(Api, url)` only the environment's). See the driver docs for what is verified live. It
   reuses `driver_for(kind).plan` (so the read-only launch flags are the session's), the
   environment merge and scrub, `Process` and the drivers' framing. No prompt is ever sent.
 - The process runs in an empty scratch folder (`cwd` and the driver's files in a sibling),

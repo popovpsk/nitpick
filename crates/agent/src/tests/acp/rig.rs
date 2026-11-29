@@ -31,6 +31,7 @@ pub fn launch() -> Launch {
         history: false,
         instructions: String::new(),
         scratch: PathBuf::new(),
+        api: None,
     }
 }
 

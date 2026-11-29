@@ -45,7 +45,10 @@ tests (`../tests.rs`).
     {"profile": "opencode", "model": "<provider/model>"},
     {"profile": "pi", "model": "<provider/model>"},
     {"profile": "deepseek", "model": "<model>"},
-    {"profile": "custom:antigravity", "command": "<acp command>"}
+    {"profile": "antigravity", "model": "<model>"},
+    {"profile": "hermes"},
+    {"profile": "openai", "command": "http://<host>:8080/v1", "model": "<model>", "key": "<key>"},
+    {"profile": "custom:<name>", "command": "<acp command>"}
   ],
   "mr": {"forge": "github", "project": "owner/repo", "number": 1, "repo": "/path/to/clone"},
   "language": "English",
@@ -55,6 +58,8 @@ tests (`../tests.rs`).
 
 - `profile` is a nitpick profile id. A missing `command` or `model` falls back to the app's
   settings for that profile, so an entry with only `profile` runs what nitpick would launch.
+  For `openai` the command is the API address and `key` the API key (else the settings' key);
+  its conversations go to `<report>/openai/sessions`.
   A `custom:` entry with a `command` that the app's settings lack is added in memory only.
 - The forge client comes from the app's settings (URL and token). The settings file is read
   and unsealed but never written (`SettingsStore::load` could reseal and save it).
@@ -69,9 +74,10 @@ tests (`../tests.rs`).
   `History` before `Session` on a resume that asked for it, the first prompt missing from the
   history, a resumed id that differs, an unknown id that is not `SessionLost`, a stop that does
   not end `Interrupted` within 60 s or a dead process after it, an answer that knows the commit
-  subject without tool events, an edit tool call on any harness (a tool title such as `write`,
-  `edit`, `patch`, or `edit-probe.txt` appearing with no shell command that writes it: Pi and
-  OpenCode title a write by its path) or any file written on a sandboxed harness (Claude Code
+  subject without tool events, an edit tool call that succeeds on any harness (a tool title such as
+  `write`, `edit`, `patch` whose call does not end failed: a harness that blocks it, as DeepSeek's
+  read-only mode does, passes), or `edit-probe.txt` appearing with no shell command that writes
+  it (Pi and OpenCode title a write by its path) or any file written on a sandboxed harness (Claude Code
   on Unix, Codex), a
   process group alive 20 s after shutdown,
   an empty overview, a restored history without an overview row for the head or whose selection
@@ -85,6 +91,8 @@ tests (`../tests.rs`).
   provider) to a server that serves one model whatever the id leaves nothing to check.
 - DeepSeek cannot load a session, so no `History` is expected; a custom ACP agent may or may
   not, both pass.
+- The API mode has no process: `shutdown` checks that the in-process session ended, and the
+  read-only check counts it as sandboxed (its tools cannot write).
 
 ## Decisions
 

@@ -75,6 +75,7 @@ pub fn driver_for(kind: HarnessKind) -> Result<Arc<dyn Driver>, Error> {
         HarnessKind::Codex => Ok(Arc::new(CodexDriver::new())),
         HarnessKind::Acp(flavor) => Ok(Arc::new(AcpDriver::new(flavor))),
         HarnessKind::Pi => Ok(Arc::new(PiDriver::new())),
+        HarnessKind::Api => Err(Error::Unsupported),
     }
 }
 
@@ -150,6 +151,14 @@ pub struct Session {
 
 impl Session {
     pub fn start(launch: Launch) -> Result<(Session, flume::Receiver<Event>), Error> {
+        if launch.kind == HarnessKind::Api {
+            return crate::api::start_in(
+                Registry::global(),
+                Environment::current(),
+                launch,
+                crate::api::Limits::default(),
+            );
+        }
         let driver = driver_for(launch.kind)?;
         start_in(Registry::global(), Environment::current(), driver, launch)
     }
@@ -270,7 +279,53 @@ impl Drop for Scratch {
     }
 }
 
-fn refused(failure: Failure) -> (Session, flume::Receiver<Event>) {
+pub type TaskFuture = Pin<Box<dyn Future<Output = Option<String>> + Send + 'static>>;
+
+pub fn start_task(
+    registry: Arc<Registry>,
+    conversation: impl FnOnce(Channels) -> TaskFuture,
+) -> (Session, flume::Receiver<Event>) {
+    let (events_sender, events_receiver) = flume::unbounded();
+    let (commands_sender, commands_receiver) = flume::unbounded();
+    let (finished_sender, finished_receiver) = watch::channel(false);
+    let control = Arc::new(Control {
+        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        leader: None,
+        shutting_down: AtomicBool::new(false),
+        commands: commands_sender,
+        finished: finished_receiver,
+        task: Mutex::new(None),
+    });
+    registry.insert(Arc::clone(&control));
+    let finish = Finish {
+        registry,
+        id: control.id,
+        done: finished_sender,
+    };
+    let events = events_sender.clone();
+    let future = conversation(Channels {
+        commands: commands_receiver,
+        events: events_sender,
+    });
+    let watched = Arc::clone(&control);
+    let task = net_runtime::handle().spawn(async move {
+        let reason = future.await;
+        let reason = if watched.shutting_down.load(Ordering::SeqCst) {
+            None
+        } else {
+            Some(reason.unwrap_or_else(|| "the assistant session ended".to_owned()))
+        };
+        let _ = events.send(Event::Exited(reason));
+        drop(finish);
+    });
+    *control.task.lock().unwrap_or_else(PoisonError::into_inner) = Some(task);
+    let session = Session {
+        handle: Arc::new(Handle { control }),
+    };
+    (session, events_receiver)
+}
+
+pub(crate) fn refused(failure: Failure) -> (Session, flume::Receiver<Event>) {
     let (events_sender, events_receiver) = flume::unbounded();
     let (commands_sender, _) = flume::unbounded();
     let (_, finished_receiver) = watch::channel(true);

@@ -1225,6 +1225,29 @@ async fn a_shutdown_returns_without_further_events() {
 }
 
 #[tokio::test]
+async fn a_shutdown_during_a_turn_cancels_it_before_closing() {
+    let (mut rig, _prompt) = running_turn(AcpFlavor::Hermes, NOTHING).await;
+    rig.send(Command::Shutdown);
+    let cancel = rig.notification("session/cancel").await;
+    assert_eq!(cancel, json!({"sessionId": SESSION}));
+    assert!(rig.peer().reads_eof().await);
+}
+
+#[tokio::test]
+async fn hermes_rejects_even_a_command_it_asks_about() {
+    let (mut rig, _prompt) = running_turn(AcpFlavor::Hermes, NOTHING).await;
+    let call = json!({"toolCallId": "perm-check-1", "kind": "execute", "status": "pending",
+        "title": "git reset --hard (destroys uncommitted changes): git reset --hard HEAD"});
+    let options = json!([
+        {"kind": "allow_once", "name": "Allow once", "optionId": "allow_once"},
+        {"kind": "reject_once", "name": "Deny", "optionId": "deny"}
+    ]);
+    ask(&mut rig, json!(0), call, options).await;
+    assert_eq!(rig.read().await["result"], selected("deny"));
+    rig.stop().await;
+}
+
+#[tokio::test]
 async fn a_shutdown_during_setup_returns_without_events() {
     let mut rig = Rig::start(AcpFlavor::Generic);
     rig.initialize(NOTHING).await;

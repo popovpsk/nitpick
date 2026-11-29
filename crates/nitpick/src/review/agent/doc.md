@@ -70,6 +70,10 @@ Not here: running the harness (`agent` crate), the profile table and settings
 - `ReviewView` observes the entity and re-renders on every `cx.notify()` of the panel; the panel
   forwards `AgentEvent::OpenSettings` and `ReviewView` re-emits it as `ReviewEvent::OpenAssistantSettings`,
   which opens the settings window on its Assistant page.
+- The API profile has no CLI: its lookup is found at once, and the launch carries
+  `Launch.api` with the settings' key and the conversation store `assistant-api/` in the data
+  folder (`agent::api` keeps one JSON file per session there and prunes old ones); a changed key
+  counts as a changed launch.
 - The CLI lookup resolves the active profile's command with `agent::process::Invocation`, the
   same lookup a launch uses, on `net_runtime::unblock` (the first call captures the login
   shell's environment and may take seconds). A path with a separator counts as found only when

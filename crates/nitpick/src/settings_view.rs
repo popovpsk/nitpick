@@ -250,8 +250,10 @@ struct AgentForm {
     profile_name: SharedString,
     command: Entity<InputState>,
     model: Entity<InputState>,
+    api_key: Entity<InputState>,
     command_baseline: String,
     model_baseline: String,
+    api_key_baseline: String,
     custom: Entity<TextareaState>,
     custom_baseline: Vec<CustomAgent>,
     custom_invalid: Option<SharedString>,
@@ -270,7 +272,7 @@ struct AgentForm {
     catalog_generation: u64,
     _models: Task<()>,
     _check: Task<()>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -358,6 +360,13 @@ impl AgentForm {
                 .placeholder(tr().assistant_model_placeholder.clone())
                 .default_value(model_text.clone())
         });
+        let api_key_text = current.api_key.trim().to_string();
+        let api_key = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr().assistant_api_key_placeholder.clone())
+                .masked(true)
+                .default_value(api_key_text.clone())
+        });
         let custom_text = format_custom_agents(&current.custom);
         let custom_empty = custom_text.is_empty();
         let custom = cx.new(|cx| {
@@ -393,6 +402,7 @@ impl AgentForm {
         let subscriptions = [
             cx.subscribe_in(&command, window, on_fields),
             cx.subscribe_in(&model, window, on_fields),
+            cx.subscribe_in(&api_key, window, on_fields),
             cx.subscribe_in(
                 &model_select,
                 window,
@@ -422,8 +432,10 @@ impl AgentForm {
             profile,
             command,
             model,
+            api_key,
             command_baseline: command_text,
             model_baseline: model_text,
+            api_key_baseline: api_key_text,
             custom,
             custom_baseline: current.custom,
             custom_invalid: None,
@@ -785,18 +797,29 @@ impl SettingsView {
         let id = self.agent.profile.id.clone();
         let command = self.agent.command.read(cx).value().trim().to_string();
         let model = self.agent.model.read(cx).value().trim().to_string();
+        let api_key = self.agent.api_key.read(cx).value().trim().to_string();
         let command_changed = self.agent.command_baseline != command;
+        let key_changed = self.agent.api_key_baseline != api_key;
         self.agent.command_baseline = command.clone();
         self.agent.model_baseline = model.clone();
+        self.agent.api_key_baseline = api_key.clone();
         let current = &settings(cx).agent;
-        if stored(&current.commands, &id) != command || stored(&current.models, &id) != model {
+        if stored(&current.commands, &id) != command
+            || stored(&current.models, &id) != model
+            || current.api_key.trim() != api_key
+        {
             update_settings(cx, move |s| {
                 set_override(&mut s.agent.commands, &id, &command);
                 set_override(&mut s.agent.models, &id, &model);
+                s.agent.api_key = api_key;
             });
         }
+        let api = self.agent.profile.kind == agent::HarnessKind::Api;
         if command_changed {
             self.refresh_models(false, window, cx);
+        } else if key_changed && api {
+            let wanted = self.agent.models_requested.get();
+            self.refresh_models(wanted, window, cx);
         } else {
             self.sync_model_select(window, cx);
         }
@@ -829,8 +852,13 @@ impl SettingsView {
         }
         self.agent.catalog = Catalog::Loading;
         self.agent.fetched.clear();
+        let key = self.agent.api_key.read(cx).value().trim().to_string();
         self.agent._models = cx.spawn_in(window, async move |this, cx| {
-            let result = agent::models(kind, &command).await;
+            let result = if kind == agent::HarnessKind::Api {
+                agent::api_models(&command, &key).await
+            } else {
+                agent::models(kind, &command).await
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.agent.catalog_generation != generation {
                     return;
@@ -953,6 +981,7 @@ impl SettingsView {
         let id = self.agent.profile.id.as_str();
         let command = stored(&current.commands, id).to_string();
         let model = stored(&current.models, id).to_string();
+        let api_key = current.api_key.trim().to_string();
         for (input, baseline, saved) in [
             (
                 &self.agent.command,
@@ -960,6 +989,11 @@ impl SettingsView {
                 command,
             ),
             (&self.agent.model, &mut self.agent.model_baseline, model),
+            (
+                &self.agent.api_key,
+                &mut self.agent.api_key_baseline,
+                api_key,
+            ),
         ] {
             let focused = input.read(cx).focus_handle(cx).contains_focused(window, cx);
             if (focused && !switched) || *baseline == saved {
@@ -1016,8 +1050,15 @@ impl SettingsView {
         } else {
             typed
         };
+        let key = self.agent.api_key.read(cx).value().trim().to_string();
         self.agent._check = cx.spawn(async move |this, cx| {
-            let result = agent::probe(&command, kind).await;
+            let result = if kind == agent::HarnessKind::Api {
+                agent::api_models(&command, &key)
+                    .await
+                    .map(|models| tr().assistant_api_ok(models.len()))
+            } else {
+                agent::probe(&command, kind).await
+            };
             let _ = this.update(cx, |this, cx| {
                 this.agent.status = match result {
                     Ok(version) => ForgeStatus::Ok(version.into()),
@@ -1428,6 +1469,21 @@ fn agent_page(view: &Entity<SettingsView>, profile: &Profile, s: &Strings) -> Se
     let check_view = view.clone();
     let custom_view = view.clone();
     let instructions_view = view.clone();
+    let key_view = view.clone();
+    let api = profile.kind == agent::HarnessKind::Api;
+    let (command_label, command_desc, model_desc) = if api {
+        (
+            s.assistant_api_url.clone(),
+            s.assistant_api_url_desc.clone(),
+            s.assistant_api_model_desc.clone(),
+        )
+    } else {
+        (
+            s.assistant_command.clone(),
+            s.assistant_command_desc.clone(),
+            s.assistant_model_desc.clone(),
+        )
+    };
     let general = SettingGroup::new()
         .title(s.general.clone())
         .description(s.assistant_desc.clone())
@@ -1462,7 +1518,7 @@ fn agent_page(view: &Entity<SettingsView>, profile: &Profile, s: &Strings) -> Se
         )
         .item(
             SettingItem::new(
-                s.assistant_command.clone(),
+                command_label,
                 SettingField::render(move |_, _, cx| {
                     div()
                         .w_full()
@@ -1471,8 +1527,24 @@ fn agent_page(view: &Entity<SettingsView>, profile: &Profile, s: &Strings) -> Se
                 }),
             )
             .layout(Axis::Vertical)
-            .description(s.assistant_command_desc.clone()),
-        )
+            .description(command_desc),
+        );
+    if api {
+        agents = agents.item(
+            SettingItem::new(
+                s.assistant_api_key.clone(),
+                SettingField::render(move |_, _, cx| {
+                    div()
+                        .w_full()
+                        .max_w(px(FIELD_MAX_WIDTH))
+                        .child(Input::new(&key_view.read(cx).agent.api_key).small())
+                }),
+            )
+            .layout(Axis::Vertical)
+            .description(s.assistant_api_key_desc.clone()),
+        );
+    }
+    agents = agents
         .item(
             SettingItem::new(
                 s.assistant_model.clone(),
@@ -1481,7 +1553,7 @@ fn agent_page(view: &Entity<SettingsView>, profile: &Profile, s: &Strings) -> Se
                 }),
             )
             .layout(Axis::Vertical)
-            .description(s.assistant_model_desc.clone()),
+            .description(model_desc),
         )
         .item(SettingItem::render(move |_, _, cx| {
             let status = check_view.read(cx).agent.status.clone();

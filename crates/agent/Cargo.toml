@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 dirs = "6"
 flume = "0.12.0"
+http_client = { path = "../http_client" }
 log = { workspace = true }
 net_runtime = { path = "../net_runtime" }
 process-wrap = { version = "10", default-features = false, features = [
@@ -16,12 +17,13 @@ process-wrap = { version = "10", default-features = false, features = [
     "job-object",
     "creation-flags",
 ] }
+reqwest = { version = "0.13.5", default-features = false }
 review_core = { path = "../review_core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -29,6 +31,7 @@ windows = { version = "0.62", features = ["Win32_System_Threading"] }
 
 [dev-dependencies]
 rstest = "0.28"
+tokio = { version = "1", features = ["net"] }
 
 [lints]
 workspace = true

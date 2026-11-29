@@ -12,6 +12,15 @@ const AUTH_CODE: i64 = -32000;
 const NOT_FOUND_CODE: i64 = -32002;
 const MISSING_CREDENTIAL: &str = "MISSING_CREDENTIAL";
 
+pub const DEEPSEEK_MODE: &str = "DSH_PERMISSION_MODE";
+
+pub const HERMES_UNSET: [&str; 4] = [
+    "HERMES_YOLO_MODE",
+    "HERMES_ACCEPT_HOOKS",
+    "HERMES_SAFE_MODE",
+    "HERMES_IGNORE_USER_CONFIG",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dialect {
     V1,
@@ -58,8 +67,17 @@ pub fn environment(flavor: AcpFlavor, dialect: Dialect) -> Vec<(String, String)>
             (OPENCODE_CONFIG.to_owned(), opencode_config(dialect)),
             (OPENCODE_NO_PROJECT_CONFIG.to_owned(), "1".to_owned()),
         ],
-        AcpFlavor::DeepSeek | AcpFlavor::Generic => Vec::new(),
+        AcpFlavor::Hermes => HERMES_UNSET
+            .iter()
+            .map(|name| ((*name).to_owned(), String::new()))
+            .collect(),
+        AcpFlavor::DeepSeek => vec![(DEEPSEEK_MODE.to_owned(), "read-only".to_owned())],
+        AcpFlavor::Generic => Vec::new(),
     }
+}
+
+pub fn rejects_every_permission(flavor: AcpFlavor) -> bool {
+    matches!(flavor, AcpFlavor::Hermes | AcpFlavor::DeepSeek)
 }
 
 pub fn needs_version(flavor: AcpFlavor) -> bool {
@@ -115,6 +133,12 @@ pub fn session_lost(flavor: AcpFlavor, error: &RpcError) -> bool {
     if error.code == NOT_FOUND_CODE
         || message.contains("session not found")
         || message.contains("session is not resumable")
+        || error
+            .data
+            .as_ref()
+            .and_then(|data| data.get("details"))
+            .and_then(Value::as_str)
+            == Some("not_found")
     {
         return true;
     }
@@ -157,7 +181,7 @@ pub fn not_logged_in(flavor: AcpFlavor, error: &RpcError) -> bool {
     match flavor {
         AcpFlavor::OpenCode => error.code == AUTH_CODE,
         AcpFlavor::DeepSeek => text.contains(MISSING_CREDENTIAL),
-        AcpFlavor::Generic => false,
+        AcpFlavor::Hermes | AcpFlavor::Generic => false,
     }
 }
 

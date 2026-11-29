@@ -125,9 +125,11 @@ version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
  "flume",
+ "http_client",
  "log",
  "net_runtime",
  "process-wrap",
+ "reqwest",
  "review_core",
  "rstest 0.28.0",
  "serde",

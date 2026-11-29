@@ -18,6 +18,7 @@ fn launch() -> Launch {
         history: false,
         instructions: "Be brief.".into(),
         scratch: PathBuf::from("/scratch"),
+        api: None,
     }
 }
 
@@ -105,6 +106,7 @@ fn no_edit_tool_and_no_long_text_in_the_arguments() {
     let launch = Launch {
         instructions: "{\"long\": \"text\"}\nsecond line".into(),
         scratch: PathBuf::from(r"C:\Users\me\scratch"),
+        api: None,
         ..launch()
     };
     let args = arguments(&launch, ID);
@@ -126,6 +128,7 @@ fn plan_writes_the_instructions_file_and_picks_a_fresh_id() {
     let scratch = tempfile::tempdir().unwrap();
     let launch = Launch {
         scratch: scratch.path().to_path_buf(),
+        api: None,
         instructions: "Be brief.\nRead only.".into(),
         ..launch()
     };
@@ -161,6 +164,7 @@ fn plan_resumes_by_the_stored_id() {
     let scratch = tempfile::tempdir().unwrap();
     let launch = Launch {
         scratch: scratch.path().to_path_buf(),
+        api: None,
         resume: Some("nitpick-stored".into()),
         history: false,
         ..launch()
@@ -179,6 +183,7 @@ fn an_empty_resume_id_starts_a_new_session() {
     let scratch = tempfile::tempdir().unwrap();
     let launch = Launch {
         scratch: scratch.path().to_path_buf(),
+        api: None,
         resume: Some(String::new()),
         history: false,
         ..launch()
@@ -197,6 +202,7 @@ fn an_id_pi_cannot_accept_is_a_lost_session_without_a_process() {
     let scratch = tempfile::tempdir().unwrap();
     let launch = Launch {
         scratch: scratch.path().to_path_buf(),
+        api: None,
         resume: Some("--mode".into()),
         history: false,
         ..launch()
@@ -211,6 +217,7 @@ fn an_id_pi_cannot_accept_is_a_lost_session_without_a_process() {
 fn a_missing_scratch_folder_is_an_error() {
     let launch = Launch {
         scratch: PathBuf::new(),
+        api: None,
         ..launch()
     };
     assert!(PiDriver::new().plan(&launch).is_err());

@@ -18,6 +18,7 @@ fn launch(flavor: AcpFlavor, command: &str) -> Launch {
         history: false,
         instructions: "Be brief.".into(),
         scratch: PathBuf::new(),
+        api: None,
     }
 }
 
@@ -97,14 +98,20 @@ fn an_empty_command_is_not_probed() {
 }
 
 #[rstest]
-#[case::deepseek(AcpFlavor::DeepSeek)]
-#[case::generic(AcpFlavor::Generic)]
-fn other_flavors_need_no_probe_and_no_environment(#[case] flavor: AcpFlavor) {
+#[case::deepseek(AcpFlavor::DeepSeek, "dsh acp", &["DSH_PERMISSION_MODE"])]
+#[case::hermes(AcpFlavor::Hermes, "hermes acp", &crate::acp::flavor::HERMES_UNSET)]
+#[case::generic(AcpFlavor::Generic, "agy acp", &[])]
+fn other_flavors_need_no_probe_and_only_their_own_environment(
+    #[case] flavor: AcpFlavor,
+    #[case] command: &str,
+    #[case] names: &[&str],
+) {
     let (probe, asked) = probing(Some("2.0.0"));
     let driver = AcpDriver::new(flavor).with_probe(probe);
-    let plan = driver.plan(&launch(flavor, "dsh acp")).unwrap();
+    let plan = driver.plan(&launch(flavor, command)).unwrap();
     assert!(asked.lock().unwrap().is_empty());
-    assert!(plan.env.is_empty());
+    let set: Vec<&str> = plan.env.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(set, names);
     assert!(plan.args.is_empty());
     assert!(plan.refusal.is_none());
 }

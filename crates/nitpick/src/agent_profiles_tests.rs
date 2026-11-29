@@ -52,6 +52,24 @@ fn built_in_profiles_come_first_in_the_documented_order() {
                 "dsh acp"
             ),
             ("pi", "Pi", HarnessKind::Pi, "pi"),
+            (
+                "antigravity",
+                "Antigravity",
+                HarnessKind::Acp(AcpFlavor::Generic),
+                "agy acp --sandbox"
+            ),
+            (
+                "hermes",
+                "Hermes Agent",
+                HarnessKind::Acp(AcpFlavor::Hermes),
+                "hermes acp"
+            ),
+            (
+                "openai",
+                "OpenAI API",
+                HarnessKind::Api,
+                "https://api.openai.com/v1"
+            ),
         ]
     );
     assert!(profiles.iter().all(|p| !p.custom));
@@ -81,8 +99,13 @@ fn unusable_custom_entries_in_the_file_are_not_profiles() {
         ("empty", "  "),
         (" padded", "x"),
     ]);
-    let ids: Vec<String> = settings.profiles().into_iter().map(|p| p.id).collect();
-    assert_eq!(ids[5..], ["custom:good".to_string()]);
+    let ids: Vec<String> = settings
+        .profiles()
+        .into_iter()
+        .filter(|p| p.custom)
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(ids, ["custom:good".to_string()]);
 }
 
 #[rstest]
@@ -154,8 +177,12 @@ fn the_model_is_none_when_blank(#[case] stored: Option<&str>, #[case] expected: 
 #[case::deepseek("deepseek", false, false)]
 #[case::pi("pi", false, false)]
 #[case::pi_windows("pi", true, false)]
+#[case::antigravity("antigravity", false, false)]
+#[case::hermes("hermes", false, false)]
+#[case::api("openai", false, true)]
+#[case::api_windows("openai", true, true)]
 #[case::custom("custom:mine", false, false)]
-fn only_claude_and_codex_have_a_sandbox(
+fn only_claude_codex_and_the_api_are_sandboxed(
     #[case] id: &str,
     #[case] windows: bool,
     #[case] expected: bool,
@@ -170,6 +197,9 @@ fn only_claude_and_codex_have_a_sandbox(
 #[case::codex("codex", Some(LoginHint::Command("codex login")))]
 #[case::opencode("opencode", Some(LoginHint::Command("opencode auth login")))]
 #[case::deepseek("deepseek", Some(LoginHint::EnvVar("DEEPSEEK_API_KEY")))]
+#[case::antigravity("antigravity", Some(LoginHint::Command("agy acp --login")))]
+#[case::hermes("hermes", Some(LoginHint::Command("hermes model")))]
+#[case::api("openai", Some(LoginHint::ApiKey))]
 #[case::pi("pi", Some(LoginHint::Command("pi auth login")))]
 #[case::custom("custom:mine", None)]
 fn every_built_in_profile_has_a_login_hint(#[case] id: &str, #[case] expected: Option<LoginHint>) {

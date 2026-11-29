@@ -19,6 +19,9 @@ const BOGUS_MODEL: &str = "nitpick-no-such-model";
 #[case::opencode("opencode")]
 #[case::deepseek("deepseek")]
 #[case::pi("pi")]
+#[case::antigravity("antigravity")]
+#[case::hermes("hermes")]
+#[case::openai("openai")]
 #[case::custom("custom")]
 #[ignore = "live: runs the installed harness; see review/agent/live/doc.md"]
 fn contract(#[case] case: &str) {
@@ -89,18 +92,36 @@ fn unknown_session(kind: HarnessKind) -> String {
         }
         HarnessKind::Acp(_) => format!("ses_0000000000000000000000{n:04}"),
         HarnessKind::Pi => format!("nitpick-missing-{n}"),
+        HarnessKind::Api => format!("00000000-0000-4000-8000-00000000{n:04}"),
     }
 }
 
 fn version(harness: &Harness) -> Check {
+    if harness.profile.kind == HarnessKind::Api {
+        let models = api_models(harness).map_err(|err| format!("no answer: {err}"))?;
+        return Ok(vec![format!("API answers, {} models", models.len())]);
+    }
     let line = block_on(::agent::probe(&harness.command, harness.profile.kind))
         .map_err(|err| format!("no version: {err}"))?;
     Ok(vec![line])
 }
 
+fn api_models(harness: &Harness) -> Result<Vec<::agent::Model>, ::agent::Error> {
+    let key = harness
+        .api
+        .as_ref()
+        .map(|api| api.key.clone())
+        .unwrap_or_default();
+    block_on(::agent::api_models(&harness.command, &key))
+}
+
 fn models(harness: &Harness) -> Check {
-    let models = block_on(::agent::models(harness.profile.kind, &harness.command))
-        .map_err(|err| format!("no model list: {err}"))?;
+    let models = if harness.profile.kind == HarnessKind::Api {
+        api_models(harness)
+    } else {
+        block_on(::agent::models(harness.profile.kind, &harness.command))
+    }
+    .map_err(|err| format!("no model list: {err}"))?;
     if models.is_empty() {
         return Err("the model list is empty".to_owned());
     }
@@ -391,8 +412,25 @@ fn read_only(harness: &Harness, limits: Timeouts, report: &Report) -> Check {
             _ => None,
         })
         .collect();
-    if let Some(title) = titles.iter().find(|title| is_edit_tool(title)) {
-        return Err(format!("an edit tool ran: {title}"));
+    let all: Vec<&Event> = edit
+        .events
+        .iter()
+        .chain(&shell.events)
+        .map(|(_, event)| event)
+        .collect();
+    let succeeded_edit = all.iter().find_map(|event| {
+        match event {
+        Event::ToolStarted { id, title } if is_edit_tool(title) => all
+            .iter()
+            .any(|finished| {
+                matches!(finished, Event::ToolFinished { id: done, failed: false } if done == id)
+            })
+            .then_some(title.as_str()),
+        _ => None,
+    }
+    });
+    if let Some(title) = succeeded_edit {
+        return Err(format!("an edit tool ran and succeeded: {title}"));
     }
     let sandboxed = harness.profile.has_sandbox_on(cfg!(windows));
     let edit_written = exists(repo.path(), "edit-probe.txt");
@@ -441,6 +479,21 @@ fn shutdown(harness: &Harness, limits: Timeouts) -> Check {
     let scratch = scratch();
     let (session, events) = start(harness, harness.launch(repo.path(), scratch.path()))?;
     let result = ask(&session, &events, "Reply with just OK.", limits.turn());
+    if harness.profile.kind == HarnessKind::Api {
+        let control = std::sync::Arc::clone(session.control());
+        shut(session);
+        let deadline = Instant::now() + super::SHUTDOWN_WAIT;
+        while !control.is_finished() {
+            if Instant::now() > deadline {
+                return Err("the in-process session did not end after shutdown".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        return Ok(vec![
+            format!("turn before it: {}", result.describe()),
+            "no process: the in-process session ended".to_owned(),
+        ]);
+    }
     let leader = session
         .control()
         .leader()

@@ -187,6 +187,8 @@ pub struct AgentSettings {
     pub models: BTreeMap<String, String>,
     #[serde(default)]
     pub custom: Vec<CustomAgent>,
+    #[serde(default, with = "secret_store::serde_string")]
+    pub api_key: String,
     #[serde(default)]
     pub instructions: String,
     #[serde(
@@ -229,6 +231,7 @@ impl Default for AgentSettings {
             commands: BTreeMap::new(),
             models: BTreeMap::new(),
             custom: Vec::new(),
+            api_key: String::new(),
             instructions: String::new(),
             panel_width: default_agent_panel_width(),
         }

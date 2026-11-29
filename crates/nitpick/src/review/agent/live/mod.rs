@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ::agent::{Entry, Event, FailureKind, Launch, Outcome, Session};
+use ::agent::{ApiAccess, Entry, Event, FailureKind, HarnessKind, Launch, Outcome, Session};
 use serde::Deserialize;
 
 use crate::agent_profiles::Profile;
@@ -40,6 +40,7 @@ struct HarnessEntry {
     profile: String,
     command: Option<String>,
     model: Option<String>,
+    key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -80,6 +81,7 @@ struct Harness {
     profile: Profile,
     command: String,
     model: Option<String>,
+    api: Option<ApiAccess>,
 }
 
 impl Harness {
@@ -97,6 +99,7 @@ impl Harness {
             history: false,
             instructions: String::new(),
             scratch: scratch.to_path_buf(),
+            api: self.api.clone(),
         }
     }
 }
@@ -157,12 +160,22 @@ fn harnesses(config: &Config, settings: &Settings, case: &str) -> Vec<Harness> {
             let profile = agents
                 .profile(&entry.profile)
                 .unwrap_or_else(|| panic!("{}: no such nitpick profile", entry.profile));
+            let api = (profile.kind == HarnessKind::Api).then(|| ApiAccess {
+                key: entry
+                    .key
+                    .clone()
+                    .unwrap_or_else(|| agents.api_key.trim().to_owned()),
+                store: run_dir()
+                    .join(profile.id.replace(':', "-"))
+                    .join("sessions"),
+            });
             Harness {
                 command: entry
                     .command
                     .clone()
                     .unwrap_or_else(|| agents.command(&profile)),
                 model: entry.model.clone().or_else(|| agents.model(&profile)),
+                api,
                 profile,
             }
         })

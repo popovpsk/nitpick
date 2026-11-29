@@ -51,6 +51,7 @@ impl Rig {
             history: false,
             instructions: String::new(),
             scratch: PathBuf::new(),
+            api: None,
         };
         let driver = tokio::spawn(ClaudeDriver::new().run(
             launch,

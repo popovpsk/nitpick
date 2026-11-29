@@ -24,6 +24,7 @@ fn launch() -> Launch {
         history: false,
         instructions: "Be brief.".into(),
         scratch: PathBuf::from("/scratch"),
+        api: None,
     }
 }
 
@@ -126,6 +127,7 @@ fn windows_settings_have_no_sandbox_block() {
 fn windows_arguments_carry_paths_only() {
     let launch = Launch {
         scratch: PathBuf::from(r"C:\Users\me\scratch"),
+        api: None,
         instructions: "{\"long\": \"text\"}\nsecond line".into(),
         ..launch()
     };
@@ -172,6 +174,7 @@ fn planning_a_new_session_writes_the_files_and_picks_an_id() {
     let scratch = tempfile::tempdir().unwrap();
     let launch = Launch {
         scratch: scratch.path().to_path_buf(),
+        api: None,
         ..launch()
     };
     let plan = driver(Os::Unix, &[]).plan(&launch).unwrap();
@@ -200,6 +203,7 @@ fn two_new_sessions_get_different_ids() {
     let scratch = tempfile::tempdir().unwrap();
     let launch = Launch {
         scratch: scratch.path().to_path_buf(),
+        api: None,
         ..launch()
     };
     let driver = driver(Os::Unix, &[]);
@@ -216,6 +220,7 @@ fn planning_a_known_session_resumes_it() {
     let scratch = tempfile::tempdir().unwrap();
     let launch = Launch {
         scratch: scratch.path().to_path_buf(),
+        api: None,
         resume: Some(ID.into()),
         history: false,
         ..launch()
@@ -235,6 +240,7 @@ fn planning_a_missing_session_refuses_without_writing() {
     let scratch = tempfile::tempdir().unwrap();
     let launch = Launch {
         scratch: scratch.path().to_path_buf(),
+        api: None,
         resume: Some(ID.into()),
         history: false,
         ..launch()
@@ -251,6 +257,7 @@ fn planning_a_missing_session_refuses_without_writing() {
 fn an_empty_scratch_folder_is_an_error() {
     let launch = Launch {
         scratch: PathBuf::new(),
+        api: None,
         ..launch()
     };
     assert!(driver(Os::Unix, &[]).plan(&launch).is_err());
@@ -262,6 +269,7 @@ async fn a_missing_session_is_reported_through_the_event_stream() {
     let registry = Arc::new(Registry::default());
     let launch = Launch {
         scratch: scratch.path().to_path_buf(),
+        api: None,
         resume: Some(ID.into()),
         history: false,
         ..launch()

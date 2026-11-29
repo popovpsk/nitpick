@@ -8,7 +8,7 @@ use crate::jsonrpc::{self, Options};
 use crate::lines::Lines;
 use crate::process::{Environment, Grace, Invocation, Process};
 use crate::session::driver_for;
-use crate::{AcpFlavor, Error, HarnessKind, Launch, acp, claude, codex, pi};
+use crate::{AcpFlavor, Error, HarnessKind, Launch, acp, api, claude, codex, pi};
 
 pub const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_OUTPUT_BYTES: u64 = 8 * 1024 * 1024;
@@ -112,11 +112,14 @@ async fn fetch(
     command: &str,
     env: Option<Environment>,
 ) -> Result<Vec<Model>, Failure> {
-    let scratch = Scratch::create()?;
     let env = match env {
         Some(env) => env,
         None => net_runtime::unblock(Environment::current).await,
     };
+    if kind == HarnessKind::Api {
+        return api_list(command, None, &env).await;
+    }
+    let scratch = Scratch::create()?;
     if kind == HarnessKind::Acp(AcpFlavor::OpenCode) {
         return opencode_cli(command, env, &scratch.cwd()).await;
     }
@@ -129,6 +132,7 @@ async fn fetch(
         history: false,
         instructions: String::new(),
         scratch: scratch.files(),
+        api: None,
     };
     let driver = driver_for(kind)?;
     let plan = driver.plan(&launch)?;
@@ -140,6 +144,7 @@ async fn fetch(
             HarnessKind::Codex => codex_models(pipes.stdout, pipes.stdin).await,
             HarnessKind::Pi => pi_models(pipes.stdout, pipes.stdin).await,
             HarnessKind::Acp(_) => acp_models(pipes.stdout, pipes.stdin, &launch).await,
+            HarnessKind::Api => Err(String::new()),
         }
     };
     let asked = tokio::time::timeout(MODELS_TIMEOUT, question).await;
@@ -155,6 +160,35 @@ async fn fetch(
         Ok(Err(text)) if text.is_empty() && !exit.stderr.is_empty() => Err(exit.stderr.into()),
         Ok(Err(text)) => Err(text.into()),
     }
+}
+
+pub async fn api_models(url: &str, key: &str) -> Result<Vec<Model>, Error> {
+    let (url, key) = (url.to_owned(), key.to_owned());
+    crate::process::on_runtime(async move {
+        let env = net_runtime::unblock(Environment::current).await;
+        api_list(&url, Some(&key), &env)
+            .await
+            .map_err(|failure| match failure {
+                Failure::Error(error) => error,
+                Failure::Text(detail) => Error::Probe {
+                    command: api::base_url(&url).to_owned(),
+                    detail,
+                },
+            })
+    })
+    .await
+}
+
+async fn api_list(url: &str, key: Option<&str>, env: &Environment) -> Result<Vec<Model>, Failure> {
+    let limits = api::Limits {
+        models: MODELS_TIMEOUT,
+        ..api::Limits::default()
+    };
+    let http = api::Http::new(url, api::resolve_key(key, url, env), limits)
+        .map_err(|failure| Failure::Text(failure.message))?;
+    http.models()
+        .await
+        .map_err(|failure| Failure::Text(failure.message))
 }
 
 async fn opencode_cli(command: &str, env: Environment, cwd: &Path) -> Result<Vec<Model>, Failure> {

@@ -139,6 +139,7 @@ fn the_agent_section_round_trips() {
                 name: "mine".to_string(),
                 command: "mine --acp".to_string(),
             }],
+            api_key: "sk-test".to_string(),
             instructions: "Be terse.\nAnswer in two sentences.".to_string(),
             panel_width: 620.,
         },

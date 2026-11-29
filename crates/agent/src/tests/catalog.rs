@@ -31,6 +31,7 @@ fn launch() -> Launch {
         history: false,
         instructions: String::new(),
         scratch: Default::default(),
+        api: None,
     }
 }
 

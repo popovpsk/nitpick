@@ -152,6 +152,7 @@ pub(super) fn problem_text(problem: &Problem, login: Option<LoginHint>, s: &Stri
         Problem::NotLoggedIn => match login {
             Some(LoginHint::Command(command)) => s.assistant_login_command(command),
             Some(LoginHint::EnvVar(name)) => s.assistant_login_env(name),
+            Some(LoginHint::ApiKey) => s.assistant_login_api_key.to_string(),
             None => s.assistant_login_generic.to_string(),
         },
         Problem::UsageLimit => s.assistant_usage_limit.to_string(),

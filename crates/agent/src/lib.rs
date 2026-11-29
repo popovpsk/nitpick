@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 pub mod acp;
+pub mod api;
 pub mod brief;
 pub mod catalog;
 pub mod claude;
@@ -17,7 +18,7 @@ pub mod shown;
 #[cfg(test)]
 mod tests;
 
-pub use catalog::{Model, models};
+pub use catalog::{Model, api_models, models};
 pub use registry::{quit, shutdown_all};
 pub use session::Session;
 
@@ -27,12 +28,14 @@ pub enum HarnessKind {
     Codex,
     Acp(AcpFlavor),
     Pi,
+    Api,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AcpFlavor {
     OpenCode,
     DeepSeek,
+    Hermes,
     Generic,
 }
 
@@ -46,6 +49,22 @@ pub struct Launch {
     pub history: bool,
     pub instructions: String,
     pub scratch: PathBuf,
+    pub api: Option<ApiAccess>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ApiAccess {
+    pub key: String,
+    pub store: PathBuf,
+}
+
+impl std::fmt::Debug for ApiAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiAccess")
+            .field("key", &if self.key.is_empty() { "" } else { "<set>" })
+            .field("store", &self.store)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -3,7 +3,8 @@
 The generic Agent Client Protocol driver: runs the user's command (`opencode acp`, `dsh acp`, a
 custom agent) as a JSON-RPC peer over stdio, opens or resumes one session, sends one
 `session/prompt` per prompt and turns `session/update` notifications into `Event`s. One driver
-serves three flavors (OpenCode, DeepSeek, Generic) that differ only in `flavor.rs`. GPUI-free.
+serves four flavors (OpenCode, DeepSeek, Hermes, Generic) that differ only in `flavor.rs`.
+GPUI-free.
 
 Not here: starting or killing the process (`session`, `process`), the JSON-RPC framing
 (`jsonrpc`), the instruction text (`Launch.instructions` comes from the app), the `acp`
@@ -63,7 +64,9 @@ argument itself (it is part of the user's command; `Driver::plan` adds no argume
   silently starting a fresh session: the app clears the stored id and sends the request again to a
   new session. It is raised only while resuming: for no usable method, `-32002`, a message
   containing "session not found" or "session is not resumable" (any flavor; DeepSeek 0.2.2
-  answers an unknown id with the latter), and for OpenCode the answer `-32603` whose
+  answers an unknown id with the latter), an error whose `data.details` is `"not_found"` (any
+  flavor; Hermes 0.23.5 answers an unknown id on resume and load with `-32603` "Internal error"
+  and that data), and for OpenCode the answer `-32603` whose
   `data.service` is `"session"`. A timeout or a broken transport while resuming is an ordinary
   failure, never a lost session. No `Event::Session` precedes it.
 - Instructions: if the agent declares `sessionCapabilities.systemPrompt`, `session/new` and the
@@ -98,7 +101,11 @@ argument itself (it is part of the user's command; `Driver::plan` adds no argume
   `edit`, `delete` or `move` is rejected, everything else (read, search, execute, think, fetch,
   switch_mode, other, an unknown or missing kind) is allowed. The kind is the request's own, else
   the one remembered from the earlier `tool_call` with the same `toolCallId`; a write kind from
-  either source rejects. The option is picked by its `kind` field (`allow_once` for allow,
+  either source rejects. Hermes and DeepSeek reject every request, whatever the kind (DeepSeek's
+  asks are escalations out of its read-only mode, below). Hermes asks only for edits
+  and for shell commands it flags as dangerous (`git reset --hard` comes as kind `execute`,
+  `toolCallId` `perm-check-N`), so an allowed `execute` would run exactly those. The option is
+  picked by its `kind` field (`allow_once` for allow,
   `reject_once` for reject; hyphens read as underscores), never by id or position, and never
   `allow_always` or `reject_always`; with no such option the answer is `cancelled`.
 - Any other agent request (`fs/*`, `terminal/*`, `elicitation/create`, `_`-prefixed, unknown)
@@ -152,7 +159,8 @@ argument itself (it is part of the user's command; `Driver::plan` adds no argume
   a prompt may be on its way and not yet in the channel, and the failure keeps its classification
   (`SessionLost` drives the app's recovery) where only `Exited` would not. The command channel is
   drained first. `Shutdown` (or a dropped command channel) returns with no further
-  events. The driver never emits `Exited`.
+  events; with a turn running it first sends `session/cancel` (an agent whose turns live outside
+  its process, Hermes, would otherwise finish the turn). The driver never emits `Exited`.
 - `Plan` adds no arguments. The supervisor owns the process; closing stdin (what the driver does on
   return) is how OpenCode ends, with exit code 0.
 
@@ -178,8 +186,27 @@ argument itself (it is part of the user's command; `Driver::plan` adds no argume
   shared background service by default, which does not see this environment; `debug agents
   --standalone` shows the rules as the agent gets them.
 - DeepSeek: `MISSING_CREDENTIAL` in the error message or data is `NotLoggedIn`; resume only
-  through `session/resume`; the tool kind the agent reports is always `other`, so every permission
-  request is allowed.
+  through `session/resume`. The environment sets `DSH_PERMISSION_MODE=read-only` (its sandbox
+  policy and approval presets read it), and every permission request is rejected. Live
+  0.2.2-rc.5 on macOS: in its default `workspace-write` mode the `write` tool (kind `other`)
+  writes into the repository without asking; in `read-only` both `write` and a shell `echo >`
+  are denied, the agent then asks to escalate with a request that carries only the
+  `toolCallId` (so the remembered kind `other` would allow it), and the rejection leaves the
+  folder untouched; reading and git keep working. Not observed on Linux or Windows, so the
+  profile still counts as unsandboxed.
+- Hermes: the environment sets `HERMES_YOLO_MODE`, `HERMES_ACCEPT_HOOKS`, `HERMES_SAFE_MODE`
+  and `HERMES_IGNORE_USER_CONFIG` to empty (it reads them as `== "1"` or truthy, so empty is off,
+  and `hermes acp` passes exactly these on to its gateway): a user's shell cannot turn approvals
+  off or drop the profile's tool set. Every permission request is rejected (above). Live 0.23.5:
+  `hermes acp` is a viewer of a per-profile gateway daemon started outside nitpick's process
+  group (it leaves after 600 s without clients), so closing stdin does not stop a running turn;
+  only `session/cancel` does, which is why a shutdown during a turn sends it first (every
+  flavor). Shell commands it does not flag and `execute_code` run unasked: Hermes is an
+  unsandboxed harness like OpenCode; the owner's profile limits ACP to
+  `platform_toolsets.acp: [file, terminal, todo]`. Ids are `local-<hex>`; resume and load both
+  replay the conversation; a model value is never refused (`custom:<id>` is accepted for any id);
+  a rejected key arrives as an agent message, then the prompt fails `-32603`
+  `admitted_turn_failed` (an ordinary failure).
 - Generic: no environment, no mode, resume by the declared capabilities.
 - Every flavor reads `auth_required` (message or data) and, in the message only, "authentication
   fail", "invalid api key" or "your api key … is invalid" as `NotLoggedIn` (DeepSeek 0.2.2
@@ -226,12 +253,11 @@ the replay tests drive the real driver with them and assert the bytes it writes.
   `execute`.
 - Closing stdin ends the process with exit code 0.
 
-## Not run live
+## Partly run live
 
-- DeepSeek (`dsh acp`) is built from its documentation only: no `session/load`, no
-  `systemPrompt`, no modes, an empty `authMethods`, option ids `allow-once` / `reject-once`
-  (the `kind` field is what is read), tool kind `other`. Whether its edits ask for permission at
-  all is unknown; if they do not, the client cannot forbid them.
+- DeepSeek (`dsh acp` 0.2.2-rc.5) ran live on macOS (above); its declared capabilities: no
+  `session/load`, no `systemPrompt`, no modes, option ids `allow-once` / `reject-once` (the
+  `kind` field is what is read), tool kind `other`.
 - Generic agents are covered by the spec and scripted peers only. The `systemPrompt` parameter
   name for the instruction text and the agents' possible deviations
   (an answer that never comes, a tool update without a call, a process that outlives its closed

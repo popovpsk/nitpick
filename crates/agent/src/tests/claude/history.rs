@@ -138,6 +138,7 @@ async fn a_resume_that_wants_history_sends_it_first() {
         history: true,
         instructions: String::new(),
         scratch: scratch.path().to_path_buf(),
+        api: None,
     };
     let plan = driver.plan(&launch).unwrap();
     assert!(plan.refusal.is_none());
@@ -177,6 +178,7 @@ fn a_resume_without_history_reads_no_file() {
         history: false,
         instructions: String::new(),
         scratch: scratch.path().to_path_buf(),
+        api: None,
     };
     let plan = driver.plan(&launch).unwrap();
     assert!(plan.args.iter().any(|arg| arg == &format!("--resume={ID}")));

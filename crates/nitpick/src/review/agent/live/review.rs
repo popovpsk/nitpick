@@ -40,6 +40,9 @@ struct Mr {
 #[case::opencode("opencode")]
 #[case::deepseek("deepseek")]
 #[case::pi("pi")]
+#[case::antigravity("antigravity")]
+#[case::hermes("hermes")]
+#[case::openai("openai")]
 #[case::custom("custom")]
 #[ignore = "live: runs the installed harness on a real merge request; see review/agent/live/doc.md"]
 fn review(#[case] case: &str) {

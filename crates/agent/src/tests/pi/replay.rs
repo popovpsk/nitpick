@@ -52,6 +52,7 @@ impl Rig {
             history,
             instructions: String::new(),
             scratch: PathBuf::new(),
+            api: None,
         };
         let driver = tokio::spawn(PiDriver::new().with_limits(limits).run(
             launch,

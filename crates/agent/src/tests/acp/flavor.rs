@@ -2,8 +2,9 @@ use rstest::rstest;
 use serde_json::{Value, json};
 
 use crate::acp::flavor::{
-    Dialect, OPENCODE_CONFIG, OPENCODE_NO_PROJECT_CONFIG, ResumeVia, environment, failure,
-    needs_version, opencode_config, resume_via, session_lost, wants_plan_mode,
+    DEEPSEEK_MODE, Dialect, HERMES_UNSET, OPENCODE_CONFIG, OPENCODE_NO_PROJECT_CONFIG, ResumeVia,
+    environment, failure, needs_version, opencode_config, rejects_every_permission, resume_via,
+    session_lost, wants_plan_mode,
 };
 use crate::acp::wire::{Capabilities, config_option};
 use crate::jsonrpc::RpcError;
@@ -74,13 +75,32 @@ fn opencode_gets_the_config_and_no_project_config() {
     );
 }
 
+#[test]
+fn deepseek_runs_in_its_read_only_permission_mode_and_escalations_are_refused() {
+    assert_eq!(
+        environment(AcpFlavor::DeepSeek, Dialect::V1),
+        vec![(DEEPSEEK_MODE.to_owned(), "read-only".to_owned())]
+    );
+    assert!(rejects_every_permission(AcpFlavor::DeepSeek));
+    assert!(!needs_version(AcpFlavor::DeepSeek));
+}
+
 #[rstest]
-#[case::deepseek(AcpFlavor::DeepSeek)]
 #[case::generic(AcpFlavor::Generic)]
 fn other_flavors_add_no_environment(#[case] flavor: AcpFlavor) {
     assert!(environment(flavor, Dialect::V2).is_empty());
     assert!(!needs_version(flavor));
     assert!(!wants_plan_mode(flavor));
+}
+
+#[test]
+fn hermes_gets_every_approval_switch_turned_off() {
+    let env = environment(AcpFlavor::Hermes, Dialect::V1);
+    let names: Vec<&str> = env.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, HERMES_UNSET);
+    assert!(env.iter().all(|(_, value)| value.is_empty()));
+    assert!(rejects_every_permission(AcpFlavor::Hermes));
+    assert!(!rejects_every_permission(AcpFlavor::Generic));
 }
 
 #[test]
@@ -165,6 +185,8 @@ fn the_resume_methods_have_their_wire_names() {
 #[case::text_any_case(AcpFlavor::Generic, error(-32603, "SESSION NOT FOUND", None), true)]
 #[case::not_resumable(AcpFlavor::DeepSeek, error(-32602, "Invalid params: session is not resumable: ses_1", None), true)]
 #[case::unrelated(AcpFlavor::Generic, error(-32603, "disk is full", None), false)]
+#[case::hermes_not_found(AcpFlavor::Hermes, error(-32603, "Internal error", Some(json!({"details": "not_found"}))), true)]
+#[case::hermes_other_details(AcpFlavor::Hermes, error(-32603, "Internal error", Some(json!({"details": "admitted_turn_failed"}))), false)]
 fn a_missing_session_is_recognised(
     #[case] flavor: AcpFlavor,
     #[case] error: RpcError,

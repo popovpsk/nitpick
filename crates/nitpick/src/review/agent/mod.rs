@@ -12,8 +12,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use ::agent::Session;
 use ::agent::process::{Environment, Invocation};
+use ::agent::{HarnessKind, Session};
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window,
 };
@@ -127,6 +127,7 @@ pub(super) struct AgentPanel {
     profile_name: SharedString,
     command: String,
     model: Option<String>,
+    api_key: String,
     instructions: String,
     lookup: Lookup,
     missing_hint: SharedString,
@@ -171,6 +172,7 @@ impl AgentPanel {
         let profile = agent.active_profile();
         let command = agent.command(&profile);
         let model = agent.model(&profile);
+        let api_key = agent.api_key.trim().to_string();
         let instructions = agent.instructions.trim().to_string();
         let width = clamp_agent_panel_width(agent.panel_width).round();
         let placeholder = tr().assistant_input_placeholder.clone();
@@ -198,6 +200,7 @@ impl AgentPanel {
             missing_hint: tr().assistant_missing_hint(&command).into(),
             command,
             model,
+            api_key,
             instructions,
             lookup: Lookup::Checking,
             lookup_generation: 0,
@@ -321,6 +324,12 @@ impl AgentPanel {
         self.lookup_generation += 1;
         let generation = self.lookup_generation;
         let command = self.command.clone();
+        if self.profile.kind == HarnessKind::Api {
+            self.lookup = Lookup::Found;
+            self._lookup = Task::ready(());
+            cx.notify();
+            return;
+        }
         self.lookup = Lookup::Checking;
         self._lookup = cx.spawn(async move |this, cx| {
             let found = net_runtime::unblock(move || locate(&command)).await;
@@ -353,19 +362,22 @@ impl AgentPanel {
         let profile = agent.active_profile();
         let command = agent.command(&profile);
         let model = agent.model(&profile);
+        let api_key = agent.api_key.trim().to_string();
         let instructions = agent.instructions.trim().to_string();
         let enabled = agent.enabled;
+        let key_changed = profile.kind == HarnessKind::Api && api_key != self.api_key;
         self.profile_name = profile.name.clone().into();
         self.profile = profile;
         self.command = command;
         self.model = model;
+        self.api_key = api_key;
         self.instructions = instructions;
         self.missing_hint = tr().assistant_missing_hint(&self.command).into();
         if !enabled {
             self.close(cx);
         }
         let after = self.launching();
-        if before != after {
+        if before != after || key_changed {
             let used = self.settings_used || self.live.is_some() || self.phase.is_busy();
             let last_is_notice = self.settings_notice.is_some()
                 && self.messages.last().map(|message| message.id) == self.settings_notice;

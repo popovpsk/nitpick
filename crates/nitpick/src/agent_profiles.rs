@@ -15,7 +15,9 @@ struct Builtin {
     login: Option<LoginHint>,
 }
 
-const BUILTINS: [Builtin; 5] = [
+pub const API_PROFILE: &str = "openai";
+
+const BUILTINS: [Builtin; 8] = [
     Builtin {
         id: DEFAULT_PROFILE,
         name: "Claude Code",
@@ -51,12 +53,34 @@ const BUILTINS: [Builtin; 5] = [
         command: "pi",
         login: Some(LoginHint::Command("pi auth login")),
     },
+    Builtin {
+        id: "antigravity",
+        name: "Antigravity",
+        kind: HarnessKind::Acp(AcpFlavor::Generic),
+        command: "agy acp --sandbox",
+        login: Some(LoginHint::Command("agy acp --login")),
+    },
+    Builtin {
+        id: "hermes",
+        name: "Hermes Agent",
+        kind: HarnessKind::Acp(AcpFlavor::Hermes),
+        command: "hermes acp",
+        login: Some(LoginHint::Command("hermes model")),
+    },
+    Builtin {
+        id: API_PROFILE,
+        name: "OpenAI API",
+        kind: HarnessKind::Api,
+        command: agent::api::DEFAULT_URL,
+        login: Some(LoginHint::ApiKey),
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginHint {
     Command(&'static str),
     EnvVar(&'static str),
+    ApiKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,7 +119,7 @@ impl Profile {
     pub fn has_sandbox_on(&self, windows: bool) -> bool {
         match self.kind {
             HarnessKind::Claude => !windows,
-            HarnessKind::Codex => true,
+            HarnessKind::Codex | HarnessKind::Api => true,
             HarnessKind::Acp(_) | HarnessKind::Pi => false,
         }
     }

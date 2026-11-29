@@ -15,6 +15,7 @@ fn launch(kind: HarnessKind) -> Launch {
         history: false,
         instructions: String::new(),
         scratch: Default::default(),
+        api: None,
     }
 }
 
@@ -242,6 +243,7 @@ mod unix {
             Arc::new(EchoDriver { args: Vec::new() }),
             Launch {
                 scratch: scratch.clone(),
+                api: None,
                 ..launch_with("cat", dir.path())
             },
         )
@@ -307,6 +309,7 @@ mod unix {
             Arc::new(ScratchDriver { refuse }),
             Launch {
                 scratch: scratch.to_path_buf(),
+                api: None,
                 ..launch_with(command, dir)
             },
         )

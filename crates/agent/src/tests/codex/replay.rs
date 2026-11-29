@@ -28,6 +28,7 @@ fn launch() -> Launch {
         history: false,
         instructions: "Be brief.".into(),
         scratch: PathBuf::new(),
+        api: None,
     }
 }
 

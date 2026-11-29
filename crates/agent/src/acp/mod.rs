@@ -470,9 +470,22 @@ impl Conversation {
         match command {
             Ok(Command::Prompt(text)) => self.queue.push_back(text),
             Ok(Command::Interrupt) => self.cancel_turn(),
-            Ok(Command::Shutdown) | Err(_) => return ControlFlow::Break(()),
+            Ok(Command::Shutdown) | Err(_) => {
+                self.cancel_before_leaving();
+                return ControlFlow::Break(());
+            }
         }
         ControlFlow::Continue(())
+    }
+
+    fn cancel_before_leaving(&mut self) {
+        if self.turn.is_some()
+            && let Err(error) = self
+                .client
+                .notify("session/cancel", wire::cancel_params(&self.session))
+        {
+            log::debug!("sending session/cancel before leaving failed: {error}");
+        }
     }
 
     fn cancel_turn(&mut self) {
@@ -518,7 +531,11 @@ impl Conversation {
             let recalled = permission::tool_call_id(params)
                 .and_then(|call| self.normalizer.kind_of(call))
                 .map(str::to_owned);
-            let outcome = permission::answer(params, recalled.as_deref());
+            let outcome = permission::answer(
+                params,
+                recalled.as_deref(),
+                flavor::rejects_every_permission(self.flavor),
+            );
             log::debug!("answered a permission request: {outcome}");
             self.client.respond(id, outcome)
         } else {
@@ -551,7 +568,10 @@ impl Conversation {
                 command = self.commands.recv_async() => match command {
                     Ok(Command::Prompt(text)) => self.queue.push_back(text),
                     Ok(Command::Interrupt) => self.cancel_turn(),
-                    Ok(Command::Shutdown) | Err(_) => return Err(Fault::Shutdown),
+                    Ok(Command::Shutdown) | Err(_) => {
+                        self.cancel_before_leaving();
+                        return Err(Fault::Shutdown);
+                    }
                 },
                 incoming = self.connection.next() => match incoming {
                     Some(incoming) => self.on_incoming(incoming),

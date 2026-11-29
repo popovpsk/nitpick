@@ -51,12 +51,16 @@ pub fn outcome(verdict: Verdict, options: &Value) -> Value {
     }
 }
 
-pub fn answer(params: &Value, recalled: Option<&str>) -> Value {
+pub fn answer(params: &Value, recalled: Option<&str>, reject_all: bool) -> Value {
     let own = params
         .get("toolCall")
         .and_then(|call| call.get("kind"))
         .and_then(Value::as_str);
-    let verdict = verdict(&[own, recalled]);
+    let verdict = if reject_all {
+        Verdict::Reject
+    } else {
+        verdict(&[own, recalled])
+    };
     let options = params.get("options").unwrap_or(&Value::Null);
     outcome(verdict, options)
 }

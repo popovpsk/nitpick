@@ -137,7 +137,15 @@ fn a_request_without_a_kind_uses_the_remembered_one(
     #[case] remembered: Option<&str>,
     #[case] expected: Value,
 ) {
-    assert_eq!(answer(&request(own), remembered), expected);
+    assert_eq!(answer(&request(own), remembered, false), expected);
+}
+
+#[rstest]
+#[case::execute(Some("execute"))]
+#[case::read(Some("read"))]
+#[case::no_kind(None)]
+fn a_flavor_that_rejects_every_permission_rejects_even_a_command(#[case] own: Option<&str>) {
+    assert_eq!(answer(&request(own), None, true), selected("reject"));
 }
 
 #[test]

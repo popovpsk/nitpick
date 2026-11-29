@@ -409,6 +409,13 @@ pub struct Strings {
     pub assistant_instructions_desc: SharedString,
     pub assistant_instructions_placeholder: SharedString,
     pub assistant_no_sandbox: SharedString,
+    pub assistant_api_url: SharedString,
+    pub assistant_api_url_desc: SharedString,
+    pub assistant_api_key: SharedString,
+    pub assistant_api_key_desc: SharedString,
+    pub assistant_api_key_placeholder: SharedString,
+    pub assistant_api_model_desc: SharedString,
+    pub assistant_api_ok_t: SharedString,
     pub toggle_assistant: SharedString,
     pub assistant_close: SharedString,
     pub assistant_overview_title: SharedString,
@@ -439,6 +446,7 @@ pub struct Strings {
     pub assistant_login_command_t: SharedString,
     pub assistant_login_env_t: SharedString,
     pub assistant_login_generic: SharedString,
+    pub assistant_login_api_key: SharedString,
     pub assistant_usage_limit: SharedString,
     pub assistant_context_too_long: SharedString,
     pub assistant_model_not_found: SharedString,
@@ -585,6 +593,10 @@ impl Strings {
 
     pub fn assistant_login_env(&self, variable: &str) -> String {
         fill(&self.assistant_login_env_t, &[variable])
+    }
+
+    pub fn assistant_api_ok(&self, models: usize) -> String {
+        fill(&self.assistant_api_ok_t, &[&models.to_string()])
     }
 
     pub fn assistant_failed(&self, detail: &str) -> String {
@@ -851,6 +863,7 @@ mod tests {
                 &s.assistant_notice_agent_t,
                 &s.assistant_login_command_t,
                 &s.assistant_login_env_t,
+                &s.assistant_api_ok_t,
                 &s.assistant_failed_t,
                 &s.assistant_exited_t,
                 &s.assistant_start_failed_t,
