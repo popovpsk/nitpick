@@ -354,7 +354,16 @@ impl AgentPanel {
                 h_flex()
                     .gap_2()
                     .items_end()
-                    .child(div().flex_1().min_w_0().child(Textarea::new(&self.input)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .rounded(theme.radius)
+                            .border_1()
+                            .border_color(theme.input)
+                            .bg(theme.background)
+                            .child(Textarea::new(&self.input).appearance(false)),
+                    )
                     .child(action),
             )
             .into_any_element()
