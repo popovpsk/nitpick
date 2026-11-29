@@ -28,7 +28,7 @@ pub fn schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "Bash",
-                "description": "Executes a command in a read-only shell at the repository root and returns its output.\n\n- Available: git with its reading commands (log, show, diff, blame, grep, status, ls-files, ls-tree, rev-parse, merge-base, …), rg, grep, find, ls, tree, cat, head, tail, sed -n, nl, wc, sort, uniq, echo, pwd. Join them with |, &&, || and ;. `2>/dev/null` and `2>&1` work; writing files, variables, command substitution and other programs do not.\n- Nothing can modify the repository, and every path stays inside it.\n- Prefer Grep, Glob and Read for searching and reading; use Bash for git and for quick pipelines such as `git log --oneline -20` or `rg -n pattern src | head -50`.\n- `cd dir && …` works within one command; every call starts at the repository root.",
+                "description": "Executes a command in a read-only shell at the repository root and returns its output.\n\n- Available: git with its reading commands (log, show, diff, blame, grep, status, ls-files, ls-tree, rev-parse, merge-base, …), rg, grep, find, ls, tree, cat, head, tail, sed -n, nl, wc, sort, uniq, echo, pwd. Join them with |, &&, || and ;. `2>/dev/null` and `2>&1` work; writing files, variables, command substitution and other programs do not.\n- Nothing can modify the repository, and every path stays inside it.\n- Search with rg, which is fast and skips files ignored by .gitignore: `rg -n 'pattern' [path]` for matching lines, `rg -l 'pattern'` for the files only, `rg --files -g '*.rs'` to list files; add `| head -50` when a search may match a lot. Read files with Read, or a range of a command's output with `sed -n 'A,Bp'`.\n- `cd dir && …` works within one command; every call starts at the repository root.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -44,7 +44,7 @@ pub fn schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "Read",
-                "description": "Reads a file of the repository.\n\n- `file_path` may be absolute or relative to the repository root.\n- Reads up to 2000 lines by default; a file too large for one read must be read in parts with `offset` and `limit`.\n- When you already know which part of the file you need, only read that part. This can be important for larger files.\n- Results are returned using cat -n format, with line numbers starting at 1.\n- Reading a directory is an error: use Glob or `ls`.",
+                "description": "Reads a file of the repository.\n\n- `file_path` may be absolute or relative to the repository root.\n- Reads up to 2000 lines by default; a file too large for one read must be read in parts with `offset` and `limit`.\n- When you already know which part of the file you need, only read that part. This can be important for larger files.\n- Results are returned using cat -n format, with line numbers starting at 1.\n- Reading a directory is an error: use `ls` or `rg --files` in Bash.\n- To find specific content in a large file, search it with `rg -n` in Bash first.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -53,49 +53,6 @@ pub fn schemas() -> Value {
                         "limit": {"type": "integer", "description": "The number of lines to read. Only provide if the file is too large to read at once."}
                     },
                     "required": ["file_path"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "Grep",
-                "description": "Content search with ripgrep semantics. Prefer this over reading whole files.\n\n- Full regex syntax (e.g. \"log.*Error\", \"function\\\\s+\\\\w+\"). Ripgrep, not grep: escape literal braces (`interface\\\\{\\\\}`).\n- Filter with `glob` (e.g. \"**/*.tsx\") or `type` (e.g. \"js\", \"py\", \"rust\").\n- `output_mode`: \"content\" (matching lines), \"files_with_matches\" (paths only, default), or \"count\".\n- `multiline: true` for patterns that span lines.\n- Files ignored by .gitignore and hidden files are skipped.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "pattern": {"type": "string", "description": "The regular expression pattern to search for in file contents"},
-                        "path": {"type": "string", "description": "File or directory to search in (rg PATH). Defaults to the repository root."},
-                        "glob": {"type": "string", "description": "Glob pattern to filter files (e.g. \"*.js\", \"*.{ts,tsx}\") - maps to rg --glob"},
-                        "output_mode": {"type": "string", "enum": ["content", "files_with_matches", "count"], "description": "Output mode: \"content\" shows matching lines (supports -A/-B/-C context, -n line numbers, head_limit), \"files_with_matches\" shows file paths (supports head_limit), \"count\" shows match counts (supports head_limit). Defaults to \"files_with_matches\"."},
-                        "-B": {"type": "number", "description": "Number of lines to show before each match (rg -B). Requires output_mode: \"content\", ignored otherwise."},
-                        "-A": {"type": "number", "description": "Number of lines to show after each match (rg -A). Requires output_mode: \"content\", ignored otherwise."},
-                        "-C": {"type": "number", "description": "Alias for context."},
-                        "context": {"type": "number", "description": "Number of lines to show before and after each match (rg -C). Requires output_mode: \"content\", ignored otherwise."},
-                        "-n": {"type": "boolean", "description": "Show line numbers in output (rg -n). Requires output_mode: \"content\", ignored otherwise. Defaults to true."},
-                        "-i": {"type": "boolean", "description": "Case insensitive search (rg -i)"},
-                        "-o": {"type": "boolean", "description": "Print only the matched parts of each matching line (rg -o). Requires output_mode: \"content\"."},
-                        "type": {"type": "string", "description": "File type to search (rg --type). Common types: js, py, rust, go, java, etc."},
-                        "head_limit": {"type": "number", "description": "Limit output to first N lines/entries, equivalent to \"| head -N\". Works across all output modes. Defaults to 250; 0 means unlimited."},
-                        "offset": {"type": "number", "description": "Skip first N lines/entries before applying head_limit. Defaults to 0."},
-                        "multiline": {"type": "boolean", "description": "Enable multiline mode where . matches newlines and patterns can span lines (rg -U --multiline-dotall). Default: false."}
-                    },
-                    "required": ["pattern"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "Glob",
-                "description": "Fast file pattern matching. Supports glob patterns like \"**/*.js\" or \"src/**/*.ts\". Returns matching file paths sorted by modification time.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "pattern": {"type": "string", "description": "The glob pattern to match files against"},
-                        "path": {"type": "string", "description": "The directory to search in. If not specified, the repository root is used."}
-                    },
-                    "required": ["pattern"]
                 }
             }
         }
@@ -262,7 +219,7 @@ impl Tools {
         };
         let Some(tool) = tool_of(name) else {
             return Ran::failed(format!(
-                "There is no tool `{name}`. The tools are Bash, Read, Grep and Glob."
+                "There is no tool `{name}`. The tools are Bash and Read."
             ));
         };
         let stop = Arc::new(AtomicBool::new(false));

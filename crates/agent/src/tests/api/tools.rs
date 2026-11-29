@@ -650,3 +650,14 @@ fn options_that_run_drivers_are_refused(#[case] args: &[&str]) {
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
     assert!(git::check_git(&args).is_err(), "{args:?}");
 }
+
+#[test]
+fn only_bash_and_read_are_offered() {
+    let names: Vec<String> = tools::schemas()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["Bash", "Read"]);
+}

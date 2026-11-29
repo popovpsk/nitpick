@@ -24,11 +24,11 @@ pub const DEFAULT_URL: &str = "https://api.openai.com/v1";
 pub const KEY_VARIABLE: &str = "OPENAI_API_KEY";
 
 pub const TOOLS_NOTE: &str = "\
-- In this session your tools are Bash, Read, Grep and Glob. Bash is a read-only shell: git with its
-  reading commands, rg, grep, find, ls, tree, cat, head, tail, sed -n, nl, wc, sort, uniq and echo,
-  joined with |, && and ;. Nothing can write files, and every path stays inside the repository.
-- Search before you read: Grep (or rg -n) finds the lines, then Read with offset and limit (or
-  sed -n 'A,Bp') shows only the part you need. Avoid reading whole large files.
+- In this session your tools are Bash and Read. Bash is a read-only shell: git with its reading
+  commands, rg, grep, find, ls, tree, cat, head, tail, sed -n, nl, wc, sort, uniq and echo, joined
+  with |, && and ;. Nothing can write files, and every path stays inside the repository.
+- Search before you read: rg -n finds the lines (rg -l the files), then Read with offset and limit
+  shows only the part you need. Avoid reading whole large files.
 ";
 
 const STOPPED_TOOL: &str = "The user stopped the answer before this ran.";

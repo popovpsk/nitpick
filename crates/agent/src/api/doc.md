@@ -16,8 +16,8 @@ Not here: the settings fields and the sealed key (`nitpick`), the instruction te
 - `wire.rs` — the request body, the stream `Decoder` (`Delta`, `Reply`, `Call`), `whole_reply`
   for servers that do not stream, error classification (`classify`, `classify_text`), the model
   list parser.
-- `tools/mod.rs` — the tool schemas (`Bash`, `Read`, `Grep`, `Glob`), `Tools` and the name and
-  argument aliases (`tool_of`, `command_of`), `Place` (the repository bound), `Read`, `Grep`,
+- `tools/mod.rs` — the tool schemas (`Bash`, `Read`), `Tools` and the name and argument aliases
+  (`tool_of`, `command_of`), `Place` (the repository bound), `Read`, the unoffered `Grep` and
   `Glob`, titles, the output cap.
 - `tools/shell.rs` — the read-only shell: `parse` (words, quotes, `|`, `&&`, `||`, `;`, the
   allowed redirections) and `execute` (pipelines over the built-ins and git, `cd`, globs).
@@ -87,11 +87,13 @@ Not here: the settings fields and the sealed key (`nitpick`), the instruction te
 - Store: one JSON file per session in `Launch.api.store` (folder created 0700), written through
   a temporary file and a rename; ids are only ASCII letters, digits, `-` and `_` (at most 64), so
   an id is never a path. Files older than 60 days are removed when a session starts.
-- Tools: the four Claude Code gives a read-only session, with its names, parameters and output
-  shapes (models are trained on them, and their training beats any tool description): `Bash
-  {command, timeout?, description?}`, `Read {file_path, offset?, limit?}`, `Grep {pattern, path?,
-  glob?, type?, output_mode?, -A/-B/-C/context?, -n?, -i?, -o?, head_limit?, offset?,
-  multiline?}`, `Glob {pattern, path?}`. Names other harnesses use are mapped onto them
+- Tools offered: `Bash {command, timeout?, description?}` and `Read {file_path, offset?,
+  limit?}`, with Claude Code's names, parameters and output shapes (models are trained on them,
+  and their training beats any tool description). The descriptions and `TOOLS_NOTE` send search
+  to `rg` (`-n` for lines, `-l` for files, `--files -g` to list) before a ranged `Read`. `Grep
+  {pattern, path?, glob?, type?, output_mode?, -A/-B/-C/context?, -n?, -i?, -o?, head_limit?,
+  offset?, multiline?}` and `Glob {pattern, path?}` are not offered but still answered, for a
+  model that calls them by habit. Names other harnesses use are mapped onto these
   (`shell`, `exec_command`, `read_file`, `grep`, `glob`, `list_dir`, the old `git {args}`, a
   `functions.` prefix), and so are their argument names (`cmd`, an argv array or `bash -lc
   <line>`, `path`, `filePath`, `include`, `literal`, `caseSensitive`).
@@ -104,13 +106,13 @@ Not here: the settings fields and the sealed key (`nitpick`), the instruction te
   read whose output would pass 40 000 bytes is refused with a request to read parts or search;
   with them the output stops there with the next offset. Offsets and limits saturate. Directories, binary files
   (a NUL in the first 8 KiB) and files over 16 MiB are refused.
-- `Grep`: ripgrep's regex syntax (the `regex` crate), files walked with ripgrep's own walker
+- `Grep` (unoffered): ripgrep's regex syntax (the `regex` crate), files walked with ripgrep's own walker
   (`ignore`: `.gitignore`, hidden files skipped), `glob` (a bare name matches at any depth,
   braces expand) and `type` filters. `files_with_matches` (default) answers `Found N files` and
   the paths by modification time, `content` answers `path:line:text` (no path for a single
   file, `-` and `--` around context), `count` answers `path:N` and a total. `head_limit` 250 by
-  default (0: none) and `offset` page the entries, with a note when more follow. `Glob`: the
-  same walker and matching, at most 100 paths by modification time.
+  default (0: none) and `offset` page the entries, with a note when more follow. `Glob`
+  (unoffered): the same walker and matching, at most 100 paths by modification time.
 - `Bash` runs no shell. `shell::parse` reads words with single and double quotes and backslash
   escapes, `|`, `&&`, `||`, `;`, newlines and `#` comments, and only `2>/dev/null`, `>/dev/null`,
   `&>/dev/null` and `2>&1` as redirections; variables, `$(…)`, backticks, other redirections,
@@ -172,8 +174,15 @@ Not here: the settings fields and the sealed key (`nitpick`), the instruction te
 
 - The tools copy Claude Code's read-only set rather than inventing names: the owner's call after
   a weak model fought a custom `git {args}` tool and fell back to reading whole files. Codex,
-  Claude Code and OpenCode all hand the model a shell taking one command string and dedicated
-  search and read tools, so those are the shapes models know.
+  Claude Code and OpenCode all hand the model a shell taking one command string, and Claude
+  Code and OpenCode a read tool, so those are the shapes models know.
+- Search lives in the shell only: none of the three harnesses gives the model a reason to prefer
+  a separate search tool (Codex has none and tells it to use `rg`; Claude Code's reason is its
+  permission UI and file links, and its default set has no Grep or Glob; OpenCode's description
+  names none), nitpick shows an `rg` call as clearly as a Grep one, and the two schemas were the
+  heaviest in every request. A live overview on a local model called Grep and Glob zero times.
+  `Read` stays: it always numbers lines, which the `diff:` links need, where a shell range often
+  comes without numbers.
 - No real shell: there is no sandbox to run one in on every platform, so `Bash` is an
   interpreter over commands that cannot write, rather than a shell behind confirmations. The
   search commands are built in (on ripgrep's own `regex`, `globset` and `ignore` crates) so

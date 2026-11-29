@@ -261,15 +261,13 @@ fn an_answer_streams_as_text_and_is_saved() {
     let body = &server.bodies()[0];
     assert_eq!(body["model"], "m");
     assert_eq!(body["stream"], true);
-    assert_eq!(body["tools"].as_array().map(Vec::len), Some(4));
+    assert_eq!(body["tools"].as_array().map(Vec::len), Some(2));
     assert_eq!(body["messages"][0]["role"], "system");
     assert!(
         body["messages"][0]["content"]
             .as_str()
             .unwrap()
-            .starts_with(
-                "Be helpful.\n\n- In this session your tools are Bash, Read, Grep and Glob."
-            )
+            .starts_with("Be helpful.\n\n- In this session your tools are Bash and Read.")
     );
     assert_eq!(
         body["messages"][1],
