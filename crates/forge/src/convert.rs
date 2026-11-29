@@ -355,8 +355,12 @@ pub(crate) fn gitlab_draft(draft: &gitlab::DraftNote) -> Draft {
 }
 
 pub(crate) fn github_draft(comment: &github::ReviewComment) -> Draft {
-    let line = comment.line.or(comment.original_line);
-    let left = comment.side == Some(github::Side::Left);
+    let anchor = match comment.line.or(comment.original_line) {
+        Some(line) => Some((comment.side.unwrap_or_default(), line)),
+        None => comment.hunk_end(),
+    };
+    let line = anchor.map(|(_, line)| line);
+    let left = matches!(anchor, Some((github::Side::Left, _)));
     let path = (!comment.path.is_empty()).then(|| comment.path.clone());
     let position = comment.in_reply_to_id.is_none().then(|| Position {
         base_sha: None,

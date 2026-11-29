@@ -467,6 +467,32 @@ fn github_drafts_map_their_side(
     assert_eq!((position.new_line, position.old_line), (new_line, old_line));
 }
 
+#[rstest]
+#[case::added("@@ -13,6 +13,9 @@\n a\n b\n c\n+d\n+e", Some(17), None)]
+#[case::removed("@@ -1,4 +1,3 @@\n a\n-b", None, Some(2))]
+fn a_pending_github_draft_takes_its_line_from_the_hunk(
+    #[case] hunk: &str,
+    #[case] new_line: Option<u32>,
+    #[case] old_line: Option<u32>,
+) {
+    let comment: github::ReviewComment = serde_json::from_value(json!({
+        "id": 5, "node_id": "C5", "body": "b", "path": "a.rs", "line": null,
+        "original_line": null, "side": null, "commit_id": "h", "diff_hunk": hunk
+    }))
+    .unwrap();
+
+    let position = crate::convert::github_draft(&comment).position.unwrap();
+
+    assert_eq!(
+        (
+            position.new_line,
+            position.old_line,
+            position.head_sha.as_deref()
+        ),
+        (new_line, old_line, Some("h"))
+    );
+}
+
 #[test]
 fn a_github_draft_reply_names_its_thread() {
     let comment: github::ReviewComment = serde_json::from_value(json!({

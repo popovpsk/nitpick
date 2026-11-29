@@ -99,6 +99,9 @@ tokens (the app, `secret_store`).
   may have been started on the web or by a draft whose reload has not landed: one pending
   review per user and request) and starts one only when there is none, at the draft's
   `head_sha` (`commitOID`), so its line numbers mean the loaded diff even after a push.
+  A pending GitHub draft is read with its line from `ReviewComment::hunk_end` when the API
+  leaves `line` null (it always does for a comment not yet submitted); without that line it
+  would show as outdated and never be drawn in the code.
 - GitLab drafts and their line: GitLab before 16.3 ignores a draft's `position`, so a line
   draft whose answer has no line (`DraftNote::on_line`) is deleted again and refused with
   `DraftLineIgnored` rather than left to publish as a general comment. Until GitLab fixed

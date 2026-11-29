@@ -105,6 +105,43 @@ pub struct ReviewComment {
     pub commit_id: String,
     #[serde(default, deserialize_with = "null_default")]
     pub original_commit_id: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub diff_hunk: String,
+}
+
+impl ReviewComment {
+    pub fn hunk_end(&self) -> Option<(Side, u32)> {
+        hunk_end(&self.diff_hunk)
+    }
+}
+
+pub(crate) fn hunk_end(diff_hunk: &str) -> Option<(Side, u32)> {
+    let mut lines = diff_hunk.lines();
+    let ranges = lines.next()?.strip_prefix("@@ -")?;
+    let (old, rest) = ranges.split_once(" +")?;
+    let new = rest.split(' ').next()?;
+    let start = |range: &str| range.split(',').next()?.parse::<u32>().ok();
+    let (mut old_line, mut new_line) = (start(old)?, start(new)?);
+    let mut end = None;
+    for line in lines {
+        match line.as_bytes().first() {
+            Some(b'\\') => {}
+            Some(b'-') => {
+                end = Some((Side::Left, old_line));
+                old_line = old_line.saturating_add(1);
+            }
+            Some(b'+') => {
+                end = Some((Side::Right, new_line));
+                new_line = new_line.saturating_add(1);
+            }
+            _ => {
+                end = Some((Side::Right, new_line));
+                old_line = old_line.saturating_add(1);
+                new_line = new_line.saturating_add(1);
+            }
+        }
+    }
+    end
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

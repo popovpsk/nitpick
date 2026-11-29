@@ -18,7 +18,8 @@ finding the repository from git remotes (the app), storing the token (`secret_st
   one method per endpoint (pulls, review and issue comments: create, reply, edit, delete;
   reviews, approve), Link-header pagination, the GraphQL calls. A pending review: found by
   state `PENDING` in the reviews list (only its author sees it), its comments from
-  `reviews/{id}/comments`; started with `addPullRequestReview` (the pull's `node_id`), and
+  `reviews/{id}/comments` (which leaves `line` and `side` null on a pending comment, so its
+  line is the last line of its `diff_hunk`, `ReviewComment::hunk_end`); started with `addPullRequestReview` (the pull's `node_id`), and
   its drafts added, edited and deleted only through GraphQL (`addPullRequestReviewThread`,
   `addPullRequestReviewComment` with `inReplyTo` a comment's `node_id`,
   `updatePullRequestReviewComment`, `deletePullRequestReviewComment`), since REST cannot add
@@ -28,7 +29,7 @@ finding the repository from git remotes (the app), storing the token (`secret_st
   `NewReviewComment`, `ReviewVerdict` (an empty summary is left out of the body), the JSON
   bodies.
 - `models.rs` — what GitHub returns: `User` (with `avatar_url`), `PullRequest` (with
-  requested reviewers and assignees), `BranchRef`, `ReviewComment`, `IssueComment`, `Review`,
+  requested reviewers and assignees), `BranchRef`, `ReviewComment` (`hunk_end`: the side and number of a `diff_hunk`'s last line), `IssueComment`, `Review`,
   `ThreadState`, `ReviewThread`, `group_threads`; the GraphQL shapes.
 - `error.rs` — `Error` and the HTTP-status mapping.
 - `pr_url.rs` — `parse_pr_url`, `parse_pr_url_with_base`, `parse_pr_reference`.

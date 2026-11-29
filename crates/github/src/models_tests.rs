@@ -1,3 +1,5 @@
+use rstest::rstest;
+
 use crate::{IssueComment, PullRequest, ReviewComment, Side, ThreadState, group_threads};
 
 pub(crate) const PULL_REQUEST: &str = r#"{
@@ -203,4 +205,21 @@ fn a_reply_whose_root_is_gone_still_forms_a_thread() {
     let threads = group_threads(vec![comment(REPLY_COMMENT)], &[]);
     assert_eq!(threads.len(), 1);
     assert_eq!(threads[0].root().id, 11);
+}
+
+#[rstest]
+#[case::added("@@ -13,6 +13,9 @@ x = [\n     \"a\",\r\n     \"b\",\r\n+    \"c\",\r\n+    \"d\",\r", Some((Side::Right, 16)))]
+#[case::removed("@@ -1,4 +1,3 @@\n a\n-b\n-c", Some((Side::Left, 3)))]
+#[case::context("@@ -10,3 +20,3 @@\n a\n-b\n+c\n d", Some((Side::Right, 22)))]
+#[case::no_counts("@@ -1 +1 @@\n-a\n+b", Some((Side::Right, 1)))]
+#[case::no_newline_marker("@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file", Some((Side::Left, 2)))]
+#[case::empty_context_line("@@ -5,2 +5,3 @@\n a\n\n+b", Some((Side::Right, 7)))]
+#[case::header_only("@@ -1,2 +1,2 @@", None)]
+#[case::not_a_hunk("hello\n+a", None)]
+#[case::empty("", None)]
+fn the_end_of_a_diff_hunk_is_the_commented_line(
+    #[case] hunk: &str,
+    #[case] expected: Option<(Side, u32)>,
+) {
+    assert_eq!(crate::models::hunk_end(hunk), expected);
 }
