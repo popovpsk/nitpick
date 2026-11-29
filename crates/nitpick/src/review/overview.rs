@@ -3,7 +3,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use app_db::StoredOverview;
-use gpui::{App, AppContext as _, Context, SharedString, Task, Window};
+use gpui::{
+    AnyView, App, AppContext as _, Context, ParentElement as _, SharedString, Styled as _, Task,
+    Window, div, prelude::FluentBuilder as _, rems,
+};
+use gpui_component::{ActiveTheme as _, text::TextView, tooltip::Tooltip, v_flex};
 use review_core::overview::{
     self, Depth, FileInput, HiddenCheck, Layout, Module, Overview, PlacedBlock, Placement,
     check_hidden,
@@ -85,11 +89,18 @@ impl Section {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockTip {
+    pub depth: SharedString,
+    pub title: Option<SharedString>,
+    pub why: Option<SharedString>,
+}
+
 #[derive(Clone)]
 pub struct BlockHeading {
     pub number: Option<SharedString>,
     pub title: SharedString,
-    pub tooltip: SharedString,
+    pub tip: BlockTip,
     pub files: SharedString,
     pub added: Option<SharedString>,
     pub removed: Option<SharedString>,
@@ -149,13 +160,45 @@ pub(super) fn changed_labels(
     )
 }
 
-pub(super) fn heading_tooltip(depth: Option<Depth>, title: &str, why: &str) -> SharedString {
-    let mut text = format!("{}\n{title}", depth_label(depth));
-    if !why.is_empty() {
-        text.push_str("\n\n");
-        text.push_str(why);
+const TIP_WIDTH_REMS: f32 = 24.;
+
+pub(in crate::review) fn block_tip(
+    depth: Option<Depth>,
+    title: Option<&str>,
+    why: &str,
+) -> BlockTip {
+    BlockTip {
+        depth: depth_label(depth),
+        title: title.map(|title| SharedString::from(format!("**{}**", title.trim()))),
+        why: (!why.trim().is_empty()).then(|| SharedString::from(why.to_owned())),
     }
-    text.into()
+}
+
+pub(in crate::review) fn block_tooltip(
+    tip: &BlockTip,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyView {
+    let tip = tip.clone();
+    Tooltip::element(move |_, cx| {
+        v_flex()
+            .py_1()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tip.depth.clone()),
+            )
+            .when_some(tip.title.clone(), |el, title| {
+                el.child(TextView::markdown("block-tip-title", title).selectable(false))
+            })
+            .when_some(tip.why.clone(), |el, why| {
+                el.child(TextView::markdown("block-tip-why", why).selectable(false))
+            })
+    })
+    .max_w(rems(TIP_WIDTH_REMS))
+    .build(window, cx)
 }
 
 pub(super) fn block_title(number: usize, title: Option<&str>) -> String {
@@ -692,7 +735,11 @@ impl ReviewView {
         let (added, removed) = changed_labels(section.added, section.removed);
         Some(BlockHeading {
             number,
-            tooltip: heading_tooltip(section.depth, &title, &section.why),
+            tip: block_tip(
+                section.depth,
+                section.depth.is_some().then_some(title.as_str()),
+                &section.why,
+            ),
             title: title.into(),
             files: tr().overview_files(section.files).into(),
             added,
@@ -706,7 +753,7 @@ impl ReviewView {
         let Some(key) = self.overview.sections.get(section).map(|s| s.key) else {
             return;
         };
-        if !self.overview.collapsed.remove(&key) {
+        if !self.expand_section(key) {
             self.overview.collapsed.insert(key);
         }
         self.rebuild_rows();
@@ -715,6 +762,14 @@ impl ReviewView {
             .iter()
             .position(|row| row.section == section && row.heading.is_some());
         cx.notify();
+    }
+
+    fn expand_section(&mut self, key: SectionKey) -> bool {
+        if !self.overview.collapsed.remove(&key) {
+            return false;
+        }
+        self.overview.folded.remove(&key);
+        true
     }
 
     pub(super) fn set_section_viewed(
@@ -750,7 +805,7 @@ impl ReviewView {
         let Some(key) = self.overview.sections.get(section).map(|s| s.key) else {
             return false;
         };
-        let mut changed = self.overview.collapsed.remove(&key);
+        let mut changed = self.expand_section(key);
         let tree = self.overview.sections[section].tree.clone();
         if let Some(node) = tree.file_node(file)
             && let Some(folded) = self.overview.folded.get_mut(&key)
@@ -789,13 +844,9 @@ impl ReviewView {
 
     pub(super) fn collapse_sections(&mut self, collapse: bool) {
         if collapse {
-            for section in &self.overview.sections {
-                self.overview.collapsed.insert(section.key);
-                self.overview.folded.insert(
-                    section.key,
-                    section.tree.dir_paths().map(str::to_string).collect(),
-                );
-            }
+            self.overview
+                .collapsed
+                .extend(self.overview.sections.iter().map(|section| section.key));
         } else {
             self.overview.collapsed.clear();
             self.overview.folded.clear();

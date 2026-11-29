@@ -763,7 +763,7 @@ impl ReviewView {
             match self.render_image_preview(shown_file(&review, self.current_file), cx) {
                 Some(preview) => Some(preview),
                 None if self.nothing_unviewed() => {
-                    Some(empty_state(tr().no_changes_since_viewed.clone(), cx))
+                    Some(empty_state(tr().no_unviewed_changes.clone(), cx))
                 }
                 None => None,
             };

@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, Selectable as _, Sizable as _,
@@ -352,7 +352,7 @@ impl ReviewView {
         let block = (!self.whole_file)
             .then(|| self.entry_runs(self.current_section(), file))
             .flatten();
-        let unviewed = if self.since_mode {
+        let unviewed = if self.unviewed_only {
             self.unviewed_runs(file)
         } else {
             None
@@ -430,8 +430,8 @@ impl ReviewView {
         }
     }
 
-    pub(super) fn toggle_since_mode(&mut self, cx: &mut Context<Self>) {
-        self.since_mode = !self.since_mode;
+    pub(super) fn toggle_unviewed_only(&mut self, cx: &mut Context<Self>) {
+        self.unviewed_only = !self.unviewed_only;
         self.sync_scope(cx);
         cx.notify();
     }
@@ -449,8 +449,8 @@ impl ReviewView {
         if shown(self, cx) {
             return;
         }
-        if self.since_mode {
-            self.since_mode = false;
+        if self.unviewed_only {
+            self.unviewed_only = false;
             self.sync_scope(cx);
             if shown(self, cx) {
                 return;
@@ -488,7 +488,7 @@ impl ReviewView {
                         .and_then(|review| review.files.get(file))
                         .is_some_and(|shown| runs.len() < shown.changes.len())
                 });
-        let since = self.since_mode || self.file_partial(file);
+        let since = self.unviewed_only || self.file_partial(file);
         if !block && !since {
             return None;
         }
@@ -511,18 +511,18 @@ impl ReviewView {
         }
         if since {
             row = row.child(
-                Button::new("since-viewed")
+                Button::new("unviewed-only")
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(Icons::FileClock))
-                    .label(s.since_viewed_label.clone())
-                    .selected(self.since_mode)
-                    .tooltip(if self.since_mode {
-                        s.since_viewed_on.clone()
+                    .label(s.unviewed_label.clone())
+                    .selected(self.unviewed_only)
+                    .tooltip(if self.unviewed_only {
+                        s.unviewed_on.clone()
                     } else {
-                        s.since_viewed_off.clone()
+                        s.unviewed_off.clone()
                     })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_since_mode(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_unviewed_only(cx))),
             );
         }
         Some(row.into_any_element())
@@ -532,11 +532,11 @@ impl ReviewView {
         div()
             .id(("tree-partial", ix))
             .flex_none()
-            .child(
-                Icon::new(Icons::Contrast)
-                    .xsmall()
-                    .text_color(cx.theme().blue),
-            )
+            .size_3()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().size(px(6.)).rounded_full().bg(cx.theme().blue))
             .tooltip(|window, cx| Tooltip::new(tr().partial_tooltip.clone()).build(window, cx))
             .into_any_element()
     }

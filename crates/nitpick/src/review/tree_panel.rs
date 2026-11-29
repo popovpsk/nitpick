@@ -20,8 +20,8 @@ use review_core::{FileStatus, hidden};
 use ui_resources::Icons;
 
 use super::diff_panel::{ProgressFit, TOOLBAR_HEIGHT_REMS};
-use super::overview::BlockHeading;
 use super::overview::BlocksAvailable;
+use super::overview::{BlockHeading, block_tooltip};
 use super::{
     CollapseSelected, ExpandSelected, FindFile, HiddenFile, NextFile, OpenSelected, PreviousFile,
     ReviewEvent, ReviewView, SelectNext, SelectPrevious, ToggleViewed, TreeRow, file_actions,
@@ -557,7 +557,7 @@ impl ReviewView {
         let hover = theme.list_hover;
         let view = cx.entity();
         let section = row.section;
-        let tooltip = heading.tooltip.clone();
+        let tip = heading.tip.clone();
         let title_color = if complete || heading.quiet {
             theme.muted_foreground
         } else {
@@ -652,7 +652,7 @@ impl ReviewView {
             )
             .children(comments)
             .children(mark)
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .tooltip(move |window, cx| block_tooltip(&tip, window, cx))
             .on_click(cx.listener(move |this, _, _, cx| this.click_row(ix, cx)))
             .context_menu(move |menu, _, _| block_menu(menu, &view, section, complete))
             .into_any_element()
@@ -733,6 +733,8 @@ impl ReviewView {
                     .child(format!("{}/{}", row.progress.viewed, row.progress.total))
                     .into_any_element(),
             )
+        } else if row.partial {
+            Some(self.render_partial_badge(ix, cx))
         } else {
             None
         };
@@ -807,9 +809,6 @@ impl ReviewView {
                     .text_color(theme.muted_foreground)
                     .child(detail)
             }))
-            .when(row.partial, |el| {
-                el.child(self.render_partial_badge(ix, cx))
-            })
             .children(comments)
             .children(mark)
             .child(

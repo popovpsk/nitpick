@@ -336,9 +336,10 @@ means and keeps the pending selection.
   built when the context, the draft or the settings change, never in `render`; the opened
   reasons and full texts are keyed by row and forgotten when the stored overview changes or an
   overview turn starts. The gist (200
-  characters, a click shows the rest), a chevron that folds the card to the gist, block rows
+  characters, a click shows the rest; Markdown unless the card is folded to its one line) and the
+  reasons are rendered as Markdown, as the model writes code spans in them. A chevron that folds the card to the gist, block rows
   (the number in a small badge, the title wrapped to at most two lines with the depth, title and
-  reason in the row's tooltip, under it the file count and the block's `+`/`−`,
+  reason in the row's tooltip, `block_tooltip`, under it the file count and the block's `+`/`−`,
   warning-colored over the limit with a tooltip saying so, viewed progress or a check; no depth
   marks, a glance block's title is muted), the reason
   under each row's chevron (300 characters, a click shows the rest), "Everything else" with its

@@ -173,9 +173,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   file or some of its runs (`mark`, `plan_marks`, `toggle_scope_viewed`,
   `toggle_current_viewed`), what the user unmarked by hand (`kept_keys`, `is_kept_unviewed`),
   which runs the diff shows (`wanted_runs`, `install_content`,
-  `sync_scope`, `shown_changes`), the "Whole file" and "Since last view" toggles, widening
+  `sync_scope`, `shown_changes`), the "Whole file" and "Unviewed" toggles, widening
   the view for a line it does not show (`widen_for`, `reveal_line`) and the tree's partly
-  viewed badge.
+  viewed dot.
 - `scope_tests.rs` — marking blocks and files and what stays viewed after a new version,
   run states, the runs a view shows.
 - `file_actions.rs` — `CopyPath`, `OpenInEditor` (a target outside the checkout, through a
@@ -214,12 +214,12 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   the review's own file (`diff_file`, parsed on the UI thread when it is shown), or a part of
   it, only some runs with `SCOPE_CONTEXT` (3) lines of context around each
   (`diff_file_runs`), when the view is scoped (`shown_runs`): to the current block's runs in
-  block mode unless "Whole file" is on, and to the runs not viewed yet when "Since last view"
+  block mode unless "Whole file" is on, and to the runs not viewed yet when "Unviewed"
   is on; both intersect, and a scope that holds every run is the whole file. The part keeps
   the file's real line numbers, so threads, drafts, the composer, blame, links and find use
   the review's coordinates unchanged; a line outside the part is not in the `DiffState`
   (`has_line`), and revealing one (a thread, a draft, the composer, a `diff:` link, a find hit)
-  turns "Since last view" off first and, when the line is still not shown, "Whole file" on
+  turns "Unviewed" off first and, when the line is still not shown, "Whole file" on
   (`widen_for`). A part whose cut fails to parse shows the whole file (`shown_runs` stays
   unset). Change navigation walks the shown runs (`shown_changes`).
   The scope is computed when a file or block is opened, when a toggle changes and when the
@@ -239,10 +239,11 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   from the shown patch, so toggling "ignore whitespace" can lose the partial marks of runs whose
   boundaries change (file marks still hold). Marking the last unviewed runs writes the file mark too;
   unmarking some runs of a file its file mark covers removes that mark (and the chain covering
-  it) and marks the other runs instead. A partly viewed file gets a half-filled badge in the
-  tree and the Viewed button shows a minus box. Unmarking a file by hand keeps it from
+  it) and marks the other runs instead. A partly viewed file gets a blue dot in the tree, in the
+  column where a viewed file has its check (a dot reads as "something new here" and is not
+  another counter, a clock or a spinner at 12 px), and the Viewed button shows a minus box. Unmarking a file by hand keeps it from
   auto-mark as before.
-- "Since last view" (`since_mode`, view state, off by default) shows only the runs not viewed
+- "Unviewed" (`unviewed_only`, view state, off by default) shows only the runs not viewed
   yet; its toggle is in the toolbar while the shown file is partly viewed or the mode is on,
   and a view with nothing left says so. It works the same with and without an overview, for
   every review kind; there is no separate diff between versions any more.
@@ -452,7 +453,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   of it. Rows come from `review_core::section_rows`: a header (`TreeRow::heading`: the number
   in a small badge, the title wrapped to at most two lines, under it the file count and the
   block's `+`/`−` in the success and danger colors, the meta line warning-colored with a
-  tooltip when over the limit; the depth, title and reason in the header's tooltip; a glance
+  tooltip when over the limit; the depth, title and reason in the header's tooltip
+  (`block_tooltip`, shared with the card: at most `TIP_WIDTH_REMS` wide and wrapped, the
+  title and the reason rendered as Markdown, since the model writes code spans); a glance
   block and the rest have a muted title; viewed progress at the right; a border above every
   header but the first), then the section's rows indented one level. A header's height
   depends on its title, so in block mode the tree is a `list` (`tree_list`, a `ListState`)
@@ -467,10 +470,13 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   `toggle_row_viewed`, `visible_row_of`, `tree_node` and the row menu). Section collapse is
   `ReviewOverview::collapsed` and folders `folded`, both keyed by `SectionKey` (the overview's
   block index, or the rest) and path, held by the window, reset when the stored text changes
-  (glance blocks start collapsed) and kept across reloads with the same text. A header toggles
+  (glance blocks start collapsed) and kept across reloads with the same text. Expanding a block
+  (its header, or opening a file in it) unfolds every folder inside it (`expand_section`): a
+  block holds a few files, and its folders were folded only as it was finished or by a click,
+  so reopening it should not need clicking through them. A header toggles
   on click, Enter, h / l; space / v marks its runs; its menu marks the block viewed or
   unviewed and collapses or expands everything; collapse all / expand all fold the sections
-  too. Inside a block a file row is viewed when the block's runs of that file are
+  too (collapse all folds only the blocks themselves). Inside a block a file row is viewed when the block's runs of that file are
   (`entry_viewed`, `section_viewed`), so a split file shows its own progress in each block, and a
   folder's progress counts those rows.
 - Current block (`ReviewOverview::current`): a file opened from a block row, the card or
@@ -742,7 +748,7 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   layout still resolving (`ReviewOverview::resolving`), once it lands, since the layout narrows
   the file to a block's part; a second click meanwhile replaces
   the parked link instead of starting another return. A line the view does not show (a block's
-  part, "Since last view") widens it to the whole file first (`widen_for`).
+  part, "Unviewed") widens it to the whole file first (`widen_for`).
   `AskAgent` puts a link to the selection into the assistant's input; the selection is not
   linked in the single-commit view (`agent/doc.md`). The
   diff area has a context menu with that one item while the assistant is enabled (the selection
@@ -804,7 +810,7 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   is `code_for`, the current file only, not the setting: opening another file renders again,
   and the toolbar button (selected while the view shows) renders this file again. `AddComment`
   does nothing while the view shows, since the hidden diff's selection is not what the user
-  sees. The block's part and "Since last view" do not apply: the view always renders the
+  sees. The block's part and "Unviewed" do not apply: the view always renders the
   whole file.
 - Image preview: a binary file (`ReviewFile::binary`) whose existing sides all have an image
   extension (png, jpg/jpeg, gif, webp, bmp, svg, ico, tif/tiff: what gpui's `ImageFormat`
@@ -950,7 +956,7 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   review kind; it is never persisted and disables line comments.
 - Find in file tints whole lines, not the matched text, since the `Diff` exposes line
   decorations only; nothing in gpui-component is patched.
-- "Since last view" is a toggle the reviewer turns on, not the default view of a changed
+- "Unviewed" is a toggle the reviewer turns on, not the default view of a changed
   file, and it never marks anything. It filters the review's own diff to the runs not viewed
   yet rather than diffing two versions of the file, so it shares the review's line numbers,
   comments and navigation, and is the same machinery as a block's part.
@@ -970,7 +976,7 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   reading `"tree_mode": "blocks"` would fail to parse the settings and fall back to defaults,
   token included. A click on a block in the card never changes it.
 - Opening a file from a block shows only the block's runs, with "Whole file" one click away
-  (owner's call); the toggle is a window-wide view state like "Since last view".
+  (owner's call); the toggle is a window-wide view state like "Unviewed".
 - Block mode in the MVP: a split file's comment count and find tint are the file's in every
   block.
 - A `diff:` link never edits what the user sees beyond the file and the scroll position: it

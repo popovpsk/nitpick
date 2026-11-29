@@ -11,6 +11,7 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
+    text::TextView,
     tooltip::Tooltip,
     v_flex,
 };
@@ -20,7 +21,7 @@ use super::AgentPanel;
 use super::messages::Kind;
 use crate::localization::tr;
 use crate::review::overview::{
-    OverviewCard, block_title, changed_labels, depth_label, heading_tooltip,
+    BlockTip, OverviewCard, block_tip, block_title, block_tooltip, changed_labels,
 };
 use crate::settings_store::{HideScope, add_hide_pattern};
 
@@ -45,7 +46,7 @@ pub(super) struct CardRow {
     pub block: Option<usize>,
     pub number: Option<SharedString>,
     pub title: SharedString,
-    pub tooltip: SharedString,
+    pub tip: BlockTip,
     pub why: Option<Clipped>,
     pub files: Option<SharedString>,
     pub added: Option<SharedString>,
@@ -85,7 +86,7 @@ fn block_row(block: usize, number: usize, depth: Depth, title: Option<&str>, why
     CardRow {
         block: Some(block),
         number: Some(number.to_string().into()),
-        tooltip: heading_tooltip(Some(depth), &title, why),
+        tip: block_tip(Some(depth), Some(&title), why),
         title: title.into(),
         why: (!why.is_empty()).then(|| Clipped::new(why, overview::WHY_CHARS)),
         files: None,
@@ -129,7 +130,7 @@ pub(super) fn from_card(card: &OverviewCard) -> CardView {
             block: None,
             number: None,
             title: tr().overview_rest.clone(),
-            tooltip: depth_label(None),
+            tip: block_tip(None, None, ""),
             why: None,
             files: Some(tr().overview_files(rest.files).into()),
             added: None,
@@ -275,10 +276,19 @@ impl AgentPanel {
                     .pt(rems(0.125))
                     .text_sm()
                     .font_medium()
-                    .when(collapsed, |el| {
-                        el.overflow_hidden().text_ellipsis().whitespace_nowrap()
+                    .map(|el| {
+                        if collapsed {
+                            el.overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(gist)
+                        } else {
+                            el.child(
+                                TextView::markdown("overview-card-gist-text", gist)
+                                    .selectable(false),
+                            )
+                        }
                     })
-                    .child(gist)
                     .when(gist_cut, |el| {
                         el.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                             this.card_gist = !this.card_gist;
@@ -344,7 +354,7 @@ impl AgentPanel {
         let full = self.card_full.contains(&ix);
         let clickable = live && row.block.is_some();
         let block = row.block;
-        let tooltip = row.tooltip.clone();
+        let tip = row.tip.clone();
         let title_color = if row.complete || row.quiet {
             theme.muted_foreground
         } else {
@@ -414,7 +424,7 @@ impl AgentPanel {
                         }
                     }))
             })
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .tooltip(move |window, cx| block_tooltip(&tip, window, cx))
             .child(badge)
             .child(
                 v_flex()
@@ -474,7 +484,7 @@ impl AgentPanel {
                 .pb_1()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(text)
+                .child(TextView::markdown(("overview-row-reason-text", ix), text).selectable(false))
                 .when(cut, |el| {
                     el.cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
