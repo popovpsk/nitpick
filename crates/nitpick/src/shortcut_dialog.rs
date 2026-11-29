@@ -27,6 +27,7 @@ pub fn where_label(group: Group, s: &Strings) -> SharedString {
     match group {
         Group::Review => s.where_review.clone(),
         Group::Tree => s.where_tree.clone(),
+        Group::Comment => s.where_comment.clone(),
         Group::Window => s.where_window.clone(),
     }
 }

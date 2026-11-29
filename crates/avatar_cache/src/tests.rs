@@ -178,3 +178,54 @@ fn auth_applies_to_its_own_origin_only() {
 fn only_temporary_failures_are_retried(#[case] err: Error, #[case] temporary: bool) {
     assert_eq!(err.is_temporary(), temporary);
 }
+
+#[test]
+fn a_guard_keeps_the_token_off_a_same_origin_redirect_and_refuses_hops() {
+    runtime().block_on(async {
+        let forge = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/upload.png"))
+            .and(header("private-token", "secret"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", format!("{}/elsewhere.png", forge.uri())),
+            )
+            .mount(&forge)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/elsewhere.png"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"image".to_vec()))
+            .mount(&forge)
+            .await;
+        let downloader = Downloader::new().unwrap();
+        let auth = Auth::gitlab(&forge.uri(), "secret").unwrap();
+        let first = format!("{}/api/upload.png", forge.uri());
+        let body = downloader
+            .fetch_guarded(&first, Some(&auth), MAX_BYTES, |url| {
+                if url.path() == "/api/upload.png" {
+                    Hop::Token
+                } else {
+                    Hop::Plain
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(body, b"image");
+        let requests = forge.received_requests().await.unwrap();
+        let second = requests
+            .iter()
+            .find(|request| request.url.path() == "/elsewhere.png")
+            .unwrap();
+        assert!(!second.headers.contains_key("private-token"));
+        let refused = downloader
+            .fetch_guarded(&first, Some(&auth), MAX_BYTES, |url| {
+                if url.path() == "/api/upload.png" {
+                    Hop::Token
+                } else {
+                    Hop::Refuse
+                }
+            })
+            .await;
+        assert!(matches!(refused, Err(Error::Refused(_))));
+    });
+}

@@ -255,7 +255,11 @@ impl Render for CommentsSheet {
             (CommentsTab::Description, Some(text)) => div()
                 .text_sm()
                 .pb_4()
-                .child(remote_markdown("mr-description", text))
+                .child(remote_markdown(
+                    "mr-description",
+                    text,
+                    &view.read(cx).images,
+                ))
                 .into_any_element(),
             (CommentsTab::General, _) => render_general_list(&view, cx),
             _ => render_code_list(&view, cx),
@@ -473,6 +477,12 @@ fn render_general_list(view: &Entity<ReviewView>, cx: &App) -> AnyElement {
     v_flex()
         .gap_3()
         .pb_4()
+        .children(
+            review
+                .outbox
+                .general()
+                .map(|id| super::outgoing::render_outgoing(view, id, cx)),
+        )
         .when(composing, |el| el.child(render_composer(view, cx)))
         .when(!composing && open, |el| {
             el.child(

@@ -615,3 +615,21 @@ fn atomic_writes_are_owner_only() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(mode, 0o600);
 }
+
+#[rstest]
+#[case::context(0, 1, Some("fn a() {}"))]
+#[case::added(0, 3, Some("fn b3() {}"))]
+#[case::after_change(0, 6, Some("fn e() {}"))]
+#[case::past_the_end(0, 7, None)]
+#[case::new_file(2, 2, Some("world"))]
+#[case::hunk_start(3, 10, Some("ten"))]
+#[case::after_a_removed_header_lookalike(3, 11, Some("twelve"))]
+#[case::before_the_hunk(3, 9, None)]
+fn new_side_lines_are_read_from_a_file_section(
+    #[case] file: usize,
+    #[case] line: u32,
+    #[case] expected: Option<&str>,
+) {
+    let section = &PATCH[file_spans(PATCH)[file].clone()];
+    assert_eq!(new_side_line(section, line), expected);
+}

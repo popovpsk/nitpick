@@ -63,9 +63,48 @@ pub(super) struct FindBar {
     _scan: Task<()>,
 }
 
+pub(super) struct FoundLines {
+    pub(super) path: SharedString,
+    pub(super) old: Vec<u32>,
+    pub(super) new: Vec<u32>,
+    pub(super) current_old: Vec<u32>,
+    pub(super) current_new: Vec<u32>,
+}
+
 impl FindBar {
     pub(super) fn decorations(&self) -> Rc<Vec<DiffDecoration>> {
         self.decorations.clone()
+    }
+
+    pub(super) fn found_lines(&self) -> Option<FoundLines> {
+        let text = self.text.as_ref()?;
+        let mut found = FoundLines {
+            path: text.path.clone(),
+            old: Vec::new(),
+            new: Vec::new(),
+            current_old: Vec::new(),
+            current_new: Vec::new(),
+        };
+        for (k, hit) in self.hits.iter().enumerate() {
+            if Some(k) == self.current {
+                hit_lines(text, hit, &mut found.current_old, &mut found.current_new);
+            } else {
+                hit_lines(text, hit, &mut found.old, &mut found.new);
+            }
+        }
+        Some(found)
+    }
+
+    pub(super) fn current_line(&self) -> Option<(SharedString, Side, u32)> {
+        let text = self.text.as_ref()?;
+        let hit = self.hits.get(self.current?)?;
+        let row = *text.rows.get(hit.first())?;
+        let line = match (hit.side, row.new_line(), row.old_line()) {
+            (Some(Side::Old), _, Some(old)) | (_, None, Some(old)) => (Side::Old, old),
+            (_, Some(new), _) => (Side::New, new),
+            _ => return None,
+        };
+        Some((text.path.clone(), line.0, line.1))
     }
 
     pub(super) fn forget_text(&mut self) {
@@ -235,6 +274,7 @@ impl ReviewView {
 
     pub(super) fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.take().is_some() {
+            self.sync_markdown_find();
             self.set_find_files(Rc::default());
             self.focus_diff(window, cx);
             cx.notify();
@@ -502,6 +542,10 @@ impl ReviewView {
     }
 
     fn scroll_to_find_hit(&mut self, cx: &mut Context<Self>) {
+        if self.markdown_active() {
+            self.reveal_markdown_find(cx);
+            return;
+        }
         let Some((path, row)) = find_jump_target(self) else {
             return;
         };
@@ -568,6 +612,7 @@ impl ReviewView {
             (false, total, Some(k)) => format!("{}/{total}", k + 1).into(),
             (false, total, None) => total.to_string().into(),
         };
+        self.sync_markdown_find();
     }
 
     pub(super) fn render_find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

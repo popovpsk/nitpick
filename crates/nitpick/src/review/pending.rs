@@ -22,6 +22,7 @@ use ui_resources::Icons;
 
 use review_core::FileStatus;
 
+use super::comment_editor::CommentEditor;
 use super::{ComposerTarget, ReviewView, comment_list, comments};
 use crate::localization::tr;
 
@@ -47,6 +48,7 @@ pub struct SheetRow {
 pub struct DraftEdit {
     pub id: String,
     pub input: Entity<TextareaState>,
+    pub editor: Entity<CommentEditor>,
     _submit: Subscription,
 }
 
@@ -77,11 +79,11 @@ impl Drafts {
             .is_some_and(|p| !p.drafts.is_empty() || p.handle.is_some())
     }
 
-    pub fn edit_input(&self, id: &str) -> Option<Entity<TextareaState>> {
+    pub fn edit_editor(&self, id: &str) -> Option<Entity<CommentEditor>> {
         self.edit
             .as_ref()
             .filter(|edit| edit.id == id)
-            .map(|edit| edit.input.clone())
+            .map(|edit| edit.editor.clone())
     }
 
     pub fn replies_to(&self, discussion_id: &str) -> &[usize] {
@@ -97,10 +99,13 @@ impl ReviewView {
         let Some(ctx) = self.mr.clone() else {
             return;
         };
+        self.outbox.pending_loads += 1;
+        let load = self.outbox.pending_loads;
         if !self.request_open() {
             self._pending = Task::ready(());
             self.drafts.pending = None;
             self.drafts.edit = None;
+            self.outbox.prune(super::outgoing::Reload::Pending(load));
             self.index_drafts();
             return;
         }
@@ -113,7 +118,10 @@ impl ReviewView {
             .await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(pending) => this.drafts.pending = Some(Rc::new(pending)),
+                    Ok(pending) => {
+                        this.drafts.pending = Some(Rc::new(pending));
+                        this.outbox.prune(super::outgoing::Reload::Pending(load));
+                    }
                     Err(err) => log::warn!("pending review: {err}"),
                 }
                 this.index_drafts();
@@ -318,7 +326,7 @@ impl ReviewView {
             .form
             .as_ref()
             .is_some_and(|form| !form.summary.read(cx).value().trim().is_empty());
-        self.composer_has_text(cx) || draft_edited || summary
+        self.composer_has_text(cx) || draft_edited || summary || self.outbox.has_unsent()
     }
 
     pub fn github_review_pending(&self) -> bool {
@@ -417,9 +425,15 @@ impl ReviewView {
                 this.save_draft_edit(window, cx);
             }
         });
+        let editor = {
+            let input = input.clone();
+            let images = self.images.clone();
+            cx.new(|cx| CommentEditor::new(input, None, images, cx))
+        };
         self.drafts.edit = Some(DraftEdit {
             id,
             input,
+            editor,
             _submit: submit,
         });
         cx.notify();
@@ -595,6 +609,7 @@ impl ReviewView {
             .as_ref()
             .is_some_and(|ctx| ctx.kind() == forge::ForgeKind::GitHub);
         !self.drafts.submitting
+            && !self.outbox.drafts_in_flight()
             && match form.verdict {
                 forge::Verdict::Comment => !self.drafts.list.is_empty() || summary,
                 forge::Verdict::Approve => true,
@@ -754,7 +769,7 @@ pub fn render_draft(view: &Entity<ReviewView>, ix: usize, cx: &App) -> AnyElemen
     let Some(draft) = this.drafts.list.get(ix) else {
         return div().into_any_element();
     };
-    let editing = this.drafts.edit_input(&draft.id);
+    let editing = this.drafts.edit_editor(&draft.id);
     let header = h_flex()
         .gap_2()
         .items_center()
@@ -773,7 +788,7 @@ pub fn render_draft(view: &Entity<ReviewView>, ix: usize, cx: &App) -> AnyElemen
         .bg(theme.popover)
         .text_color(theme.popover_foreground)
         .child(header)
-        .child(draft_body(view, ix, draft, editing, this.drafts.busy))
+        .child(draft_body(view, ix, draft, editing, this.drafts.busy, cx))
         .into_any_element()
 }
 
@@ -823,16 +838,18 @@ fn draft_body(
     view: &Entity<ReviewView>,
     ix: usize,
     draft: &DraftView,
-    editing: Option<Entity<TextareaState>>,
+    editing: Option<Entity<CommentEditor>>,
     busy: bool,
+    cx: &App,
 ) -> AnyElement {
     let s = tr();
-    let Some(input) = editing else {
+    let Some(editor) = editing else {
         return div()
             .text_sm()
             .child(comments::remote_markdown(
                 ElementId::NamedInteger("draft-body".into(), ix as u64),
                 draft.body.clone(),
+                &view.read(cx).images,
             ))
             .into_any_element();
     };
@@ -840,7 +857,7 @@ fn draft_body(
     let save_view = view.clone();
     v_flex()
         .gap_2()
-        .child(Textarea::new(&input))
+        .child(editor)
         .child(
             h_flex()
                 .gap_2()
@@ -879,7 +896,7 @@ fn render_sheet_draft(view: &Entity<ReviewView>, row: SheetRow, cx: &App) -> Opt
     let ix = row.draft;
     let draft = this.drafts.list.get(ix)?;
     let busy = this.drafts.busy || this.drafts.submitting;
-    let editing = this.drafts.edit_input(&draft.id);
+    let editing = this.drafts.edit_editor(&draft.id);
     let reachable = draft.placed.is_some() || draft.reply_to.is_some();
     let group = row.first_in_group.then(|| {
         h_flex()
@@ -966,7 +983,7 @@ fn render_sheet_draft(view: &Entity<ReviewView>, row: SheetRow, cx: &App) -> Opt
                     .text_color(theme.popover_foreground)
                     .child(header)
                     .children(context)
-                    .child(draft_body(view, ix, draft, editing, busy)),
+                    .child(draft_body(view, ix, draft, editing, busy, cx)),
             )
             .into_any_element(),
     )
@@ -1042,7 +1059,7 @@ fn render_review_sheet(sheet: Sheet, view: &Entity<ReviewView>, cx: &App) -> She
                 .small()
                 .icon(Icon::new(Icons::Send))
                 .label(s.submit_review.clone())
-                .loading(this.drafts.submitting)
+                .loading(this.drafts.submitting || this.outbox.drafts_in_flight())
                 .disabled(!can_submit || busy)
                 .on_click(move |_, window, cx| {
                     submit_view.update(cx, |this, cx| this.submit_review(window, cx))
@@ -1055,7 +1072,18 @@ fn render_review_sheet(sheet: Sheet, view: &Entity<ReviewView>, cx: &App) -> She
             v_flex().gap_4().pb_4().child(list).child(
                 v_flex()
                     .gap_2()
-                    .child(Textarea::new(&form.summary).min_h(rems(4.)))
+                    .child(
+                        div()
+                            .rounded(theme.radius)
+                            .border_1()
+                            .border_color(theme.input)
+                            .bg(theme.background)
+                            .child(
+                                Textarea::new(&form.summary)
+                                    .appearance(false)
+                                    .min_h(rems(4.)),
+                            ),
+                    )
                     .children(verdict_bar),
             ),
         )

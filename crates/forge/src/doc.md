@@ -34,6 +34,11 @@ tokens (the app, `secret_store`).
 - `error.rs` — `Error`: the host's error as is (`transparent`), plus the neutral refusals
   (`Unsupported`: withdrawing a GitHub approval; `DraftLineIgnored`: a GitLab line draft
   stored without its line).
+- `images.rs` — `image_url` (an image address in a comment → the URL to load, or `None`),
+  `image_token_allowed` (whether the forge token may go with a request for it),
+  `image_host_allowed` / `public_host` (whether a request for an image may go to a host).
+- `images_tests.rs` — GitLab upload forms, a relative root, refused schemes and paths, GitHub
+  addresses, where the token may go.
 - `request_url.rs` — `parse_request_url` (GitLab or GitHub URL → kind, project, number),
   `parse_reference` (`!123`, `#123`, `123`).
 - `convert_tests.rs`, `client_tests.rs`, `request_url_tests.rs` — conversions, dispatch to
@@ -89,6 +94,22 @@ tokens (the app, `secret_store`).
   `can_unapprove` is always false there. Neither is offered on a request that is not open;
   `approval` takes the already known username so GitHub needs no `/user` call each time.
 
+- Comment images: GitLab answers its web upload paths (`/uploads/<secret>/<file>`, relative to
+  the project, `<project>/uploads/…`, `/-/project/<id>/uploads/…`) only to a browser session,
+  so `image_url` rewrites them to the uploads API (`api/v4/projects/<project or id>/uploads/
+  <secret>/<file>`, GitLab 17.4+), which takes the token; the project path is one encoded
+  segment and the file name is decoded and encoded again, so `..` never leaves the folder. A
+  root-relative path joins the base URL (a GitLab under a relative root keeps it); `//host`
+  takes the base's scheme; anything but http(s) and a path without a leading `/` is `None`.
+  Group uploads stay as they are (they need the group API). `image_token_allowed` holds only
+  for the base's origin and the upload paths: GitLab's uploads API, GitHub's
+  `/user-attachments/assets/<id>` and `/<owner>/<repo>/assets/<number>/<id>` (exact shapes,
+  so `/login/oauth/assets/…` is not one), never another page of the host. `public_host`
+  refuses IP literals in loopback, private, link-local, CGNAT, documentation, multicast and
+  unspecified ranges (IPv4-mapped IPv6 as IPv4, unique-local and link-local IPv6) and names
+  without a dot or under `.localhost`, `.local`, `.internal`, `.lan`, `.home.arpa`;
+  `image_host_allowed` also lets through the configured forges' own origins, which may be
+  private.
 - Review drafts live on the host (GitLab draft notes, GitHub's pending review), visible only
   to their author until submitted, so they survive restarts and match the web UI. Submitting
   on GitLab is `bulk_publish`, then the approval (skipped when `approvals` says it is

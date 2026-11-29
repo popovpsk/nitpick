@@ -152,6 +152,8 @@ pub struct Settings {
     #[serde(default)]
     pub show_blame: bool,
     #[serde(default)]
+    pub markdown_rendered: bool,
+    #[serde(default)]
     pub show_whole_file: bool,
     #[serde(default)]
     pub wrap_lines: WrapLines,
@@ -300,6 +302,7 @@ impl Default for Settings {
             github_token: String::new(),
             syntax_colors: SyntaxPalettes::default(),
             show_blame: false,
+            markdown_rendered: false,
             show_whole_file: false,
             wrap_lines: WrapLines::default(),
             comment_sort: CommentSort::default(),

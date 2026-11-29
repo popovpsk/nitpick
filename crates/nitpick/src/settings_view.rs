@@ -2140,6 +2140,11 @@ impl Render for SettingsView {
                         SettingPage::new(s.shortcuts.clone())
                             .group(shortcut_group(s.shortcuts_review.clone(), Group::Review, s))
                             .group(shortcut_group(s.shortcuts_tree.clone(), Group::Tree, s))
+                            .group(shortcut_group(
+                                s.shortcuts_comment.clone(),
+                                Group::Comment,
+                                s,
+                            ))
                             .group(shortcut_group(s.shortcuts_window.clone(), Group::Window, s)),
                         assistant,
                     ]),

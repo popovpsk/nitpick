@@ -27,10 +27,12 @@ pub enum Error {
     Http(#[from] reqwest::Error),
     #[error("avatar request failed with status {0}")]
     Status(u16),
-    #[error("the avatar is larger than {MAX_BYTES} bytes")]
+    #[error("the picture is larger than the limit")]
     TooLarge,
     #[error("too many redirects")]
     TooManyRedirects,
+    #[error("refused to load {0}")]
+    Refused(String),
     #[error(
         "the server sent a web page, not a picture (status {0}); it may need a signed-in session"
     )]
@@ -53,6 +55,13 @@ impl Error {
             _ => false,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hop {
+    Token,
+    Plain,
+    Refuse,
 }
 
 #[derive(Clone)]
@@ -91,40 +100,46 @@ impl Auth {
 }
 
 pub struct Downloader {
-    following: reqwest::Client,
-    manual: reqwest::Client,
+    client: reqwest::Client,
 }
 
 impl Downloader {
     pub fn new() -> Result<Downloader, Error> {
-        let builder = || {
-            http_client::builder(USER_AGENT)
-                .map(|b| b.timeout(TIMEOUT))
-                .map_err(|e| Error::Setup(e.to_string()))
-        };
-        Ok(Downloader {
-            following: builder()?.build()?,
-            manual: builder()?.redirect(Policy::none()).build()?,
-        })
+        let client = http_client::builder(USER_AGENT)
+            .map_err(|e| Error::Setup(e.to_string()))?
+            .timeout(TIMEOUT)
+            .redirect(Policy::none())
+            .build()?;
+        Ok(Downloader { client })
     }
 
     pub async fn fetch(&self, url: &str, auth: Option<&Auth>) -> Result<Vec<u8>, Error> {
+        self.fetch_guarded(url, auth, MAX_BYTES, |_| Hop::Token)
+            .await
+    }
+
+    pub async fn fetch_guarded(
+        &self,
+        url: &str,
+        auth: Option<&Auth>,
+        max_bytes: usize,
+        hop: impl Fn(&Url) -> Hop,
+    ) -> Result<Vec<u8>, Error> {
         let mut url = Url::parse(url).map_err(|e| Error::InvalidUrl(e.to_string()))?;
         for _ in 0..MAX_HOPS {
             if !matches!(url.scheme(), "http" | "https") {
                 return Err(Error::InvalidUrl(url.to_string()));
             }
-            let authed = auth.filter(|auth| url.origin() == auth.origin);
-            let response = match authed {
-                Some(auth) => {
-                    self.manual
-                        .get(url.clone())
-                        .header(auth.header.clone(), auth.value.clone())
-                        .send()
-                        .await?
-                }
-                None => self.following.get(url.clone()).send().await?,
+            let authed = match hop(&url) {
+                Hop::Refuse => return Err(Error::Refused(url.to_string())),
+                Hop::Plain => None,
+                Hop::Token => auth.filter(|auth| url.origin() == auth.origin),
             };
+            let mut request = self.client.get(url.clone());
+            if let Some(auth) = authed {
+                request = request.header(auth.header.clone(), auth.value.clone());
+            }
+            let response = request.send().await?;
             let status = response.status();
             if status.is_redirection() {
                 let location = response
@@ -148,22 +163,22 @@ impl Downloader {
             if html {
                 return Err(Error::WebPage(status.as_u16()));
             }
-            return read_capped(response).await;
+            return read_capped(response, max_bytes).await;
         }
         Err(Error::TooManyRedirects)
     }
 }
 
-async fn read_capped(mut response: reqwest::Response) -> Result<Vec<u8>, Error> {
+async fn read_capped(mut response: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, Error> {
     if response
         .content_length()
-        .is_some_and(|len| len > MAX_BYTES as u64)
+        .is_some_and(|len| len > max_bytes as u64)
     {
         return Err(Error::TooLarge);
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await? {
-        if body.len() + chunk.len() > MAX_BYTES {
+        if body.len() + chunk.len() > max_bytes {
             return Err(Error::TooLarge);
         }
         body.extend_from_slice(&chunk);

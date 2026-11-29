@@ -4,8 +4,10 @@ The review model the UI draws: the changed-file tree with folder compression and
 roll-up, the per-repository store of "viewed" marks, the map from a diff line to the
 old/new line pair GitLab positions need, where blame chips go, the `diff:` links the review
 assistant writes and the app follows, the fuzzy matcher every picker filters with, the syntax
-language of paths the diff component does not recognise, and the check an SVG passes before
-the image preview renders it. GPUI-free and git-free; only the store does file I/O.
+language of paths the diff component does not recognise, the check an SVG passes before
+the image preview renders it, the text edits behind the comment editor's formatting buttons,
+and the block diff of a Markdown file's rendered view. GPUI-free and git-free; only the store
+does file I/O.
 
 Not here: producing the file list or the patch (`git_repo`), talking to GitLab or GitHub (`forge`),
 drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the picker UI
@@ -34,7 +36,9 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   lines of a change); `LineMap::shown_lines(side, context, min_folded)` → which lines of a
   side the diff shows with unchanged lines folded, and `shown_block_starts` → the first
   line of each such block; `near_change(line, context)` → whether a line would be inside a
-  hunk of a diff with that many context lines (changed lines always are).
+  hunk of a diff with that many context lines (changed lines always are);
+  `new_side_line(section, line)` → the text of a new-side line in one file's section (a
+  context or added line; `None` for a line the section does not show).
 - `blame.rs` — `marker_lines` (the lines a blame chip goes on), `initials` of an author
   name, `tint_index` (a stable palette slot for a commit id).
 - `blame_tests.rs` — marker placement, initials, tint stability.
@@ -64,12 +68,29 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   path (a drive-like first component on Windows) never matches instead of panicking.
 - `hidden_tests.rs` — gitignore cases, re-include, bad patterns, suggestions.
 - `svg.rs` — `check_svg(data, max_len, max_pixels)`: the SVG text the image preview may hand
-  to gpui's renderer (svgz unpacked), or the `SvgError` that refuses it.
+  to gpui's renderer (svgz unpacked), or the `SvgError` that refuses it; `svg_canvas`: the
+  root's size in px from `width` / `height` (a bare number or `px`) and `viewBox`, `None` when
+  neither gives one (gpui then draws it at usvg's default).
 - `svg_tests.rs` — accepted and refused references, entity tricks, svgz limits, embedded
-  picture sizes.
+  picture sizes, canvas sizes.
 - `timestamp.rs` — `parse_timestamp`: an RFC 3339 / ISO 8601 date-time (`Z` or a `±HH:MM`
   offset, fractional seconds ignored) to Unix seconds, for "updated 3 h ago".
 - `timestamp_tests.rs` — the formats GitLab and GitHub send, offsets, leap day, refusals.
+- `markdown_edit.rs` — the comment editor's edits as `TextEdit` (the range to replace, its
+  text, the selection after it): `toggle_inline` (bold `**`, italic `_`, code `` ` ``,
+  strikethrough `~~`; code over several lines becomes `code_block`), `link`,
+  `toggle_line_prefix` (quote, bullet, numbered, task), `suggestion` (a ```` ```suggestion ````
+  block around the commented line's text, its fence longer than any backtick run in it, so a
+  line that is itself a fence does not close it).
+- `markdown_edit_tests.rs` — wrap and unwrap, whitespace at the selection's ends, empty
+  selections, line prefixes on and off, where the cursor lands.
+- `md_diff.rs` — the rendered Markdown diff: `Document::parse` (markdown-rs with GFM and
+  front matter) into `Block`s with their byte and line ranges, `render_text` (a block as
+  Markdown that renders alone, word marks injected), `diff` (blocks of both versions aligned
+  into `Row`s: `Same`, `Changed` with word marks on each side, `Added`, `Removed`),
+  `inject_marks`.
+- `md_diff_tests.rs` — block splitting, definitions and front matter, alignment, list
+  renumbering, where word marks may go.
 
 ## Spec
 
@@ -132,6 +153,33 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   author's order. `locate` scans at most 4096 lines of a range, so a model's huge
   range cannot stall the UI thread; the file check (does the review contain the path) is the
   caller's.
+- Markdown blocks (`md_diff`): every top-level node is a block, except that a list is split
+  into its items (a changed item should not mark the whole list) and a run of link
+  reference definitions is one block shown as code. Each block's Markdown is rendered on its
+  own, so `render_text` appends every definition of its document (they render nothing) and
+  `[x][1]` still resolves. Front matter and HTML comments are shown as fenced code, with a
+  fence longer than any backtick run inside; an unchanged comment is left out of the rows.
+  Blocks are compared by their source with trailing whitespace dropped and an ordered list
+  item's number read as 1 (only an item of an ordered list: a paragraph such as "2.0 is out"
+  is compared as written), so renumbering a list is not a change. Block line ranges come from
+  the parser's positions, so parsing stays linear. Alignment is a patience
+  diff over those keys; inside a replaced run an old block pairs with the next new block of
+  the same kind whose word similarity is at least 0.5 (in order, skipped new blocks are
+  additions), else it is a removal; above 256 candidate pairs it pairs in order without
+  scoring. The whole diff has a 1.5 s budget (each pair's similarity 20 ms, each word diff
+  50 ms, `similar`'s deadlines, which approximate rather than stop): past it, pairing goes in
+  order and no more word marks are made, so a 2 MB file still finishes. Word marks come from a
+  word diff of a pair and are kept only inside plain text
+  directly under a paragraph or heading, never in code, links, emphasis or HTML (the marks
+  are inline HTML, which would break those), never cutting a backslash escape, and never over
+  or inside an entity (`&amp;`); whitespace between marks merges them.
+- Comment edits (`markdown_edit`) take and return UTF-8 byte offsets, the input's own; a
+  selection is clamped to char boundaries. Inline styles wrap the selection without the
+  whitespace at its ends (a double-clicked word with its space) and unwrap when the markers
+  are just outside or just inside it. Line prefixes apply to every line the selection
+  touches (a selection ending at a line start leaves that line alone); they come off when
+  every counted line has them (blank lines count only for quotes, which keep the quote
+  contiguous with a bare `>`).
 - Fuzzy matching: the query's characters (whitespace dropped, case folded per char) must
   appear in order. An fzf-style DP picks the best-scoring alignment, not the greedy first
   one (approximately: the carried run bonus is not part of its state, as in fzf): each matched char scores, a char after `/` or `\` or at the start gets

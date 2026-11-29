@@ -53,6 +53,14 @@ gpui_kit_assets::icon_assets!(
         Square,
         SquareArrowOutUpRight,
         Sparkles,
+        Bold,
+        Italic,
+        Code,
+        Link,
+        TextQuote,
+        List,
+        ListOrdered,
+        BookOpen,
     ]
 );
 

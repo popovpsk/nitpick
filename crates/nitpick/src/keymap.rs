@@ -8,11 +8,12 @@ use gpui::{
 };
 use ui_resources::i18n::Strings;
 
+use crate::review::comment_editor;
 use crate::review::{
     AddComment, AskAgent, CollapseSelected, CopyPath, ExpandSelected, FindFile, FindInFile,
     FocusDiff, FocusTree, NextChange, NextFile, OpenInEditor, OpenSelected, PreviousChange,
-    PreviousFile, Refresh, SelectNext, SelectPrevious, ToggleAgent, ToggleBlame, ToggleTree,
-    ToggleViewed,
+    PreviousFile, Refresh, SelectNext, SelectPrevious, ToggleAgent, ToggleBlame,
+    ToggleRenderedMarkdown, ToggleTree, ToggleViewed,
 };
 use crate::settings_store::{SettingsStore, settings, update_settings};
 use crate::workspace::{
@@ -25,6 +26,7 @@ use crate::zoom::{ZoomIn, ZoomOut, ZoomReset};
 pub enum Group {
     Review,
     Tree,
+    Comment,
     Window,
 }
 
@@ -39,6 +41,7 @@ pub struct Command {
 
 const REVIEW: Option<&str> = Some("Review");
 const TREE: Option<&str> = Some("ReviewTree");
+const COMMENT: Option<&str> = Some(comment_editor::CONTEXT);
 
 pub static COMMANDS: &[Command] = &[
     Command {
@@ -136,6 +139,14 @@ pub static COMMANDS: &[Command] = &[
         defaults: &[],
         action: || Box::new(ToggleBlame),
         title: |s| s.cmd_toggle_blame.clone(),
+    },
+    Command {
+        id: "review.toggle_rendered_markdown",
+        group: Group::Review,
+        context: REVIEW,
+        defaults: &[],
+        action: || Box::new(ToggleRenderedMarkdown),
+        title: |s| s.cmd_toggle_rendered.clone(),
     },
     Command {
         id: "review.find_file",
@@ -240,6 +251,78 @@ pub static COMMANDS: &[Command] = &[
         defaults: &["p"],
         action: || Box::new(PreviousFile),
         title: |s| s.cmd_previous_file.clone(),
+    },
+    Command {
+        id: "comment.bold",
+        group: Group::Comment,
+        context: COMMENT,
+        defaults: &["secondary-b"],
+        action: || Box::new(comment_editor::Bold),
+        title: |s| s.fmt_bold.clone(),
+    },
+    Command {
+        id: "comment.italic",
+        group: Group::Comment,
+        context: COMMENT,
+        defaults: &["secondary-i"],
+        action: || Box::new(comment_editor::Italic),
+        title: |s| s.fmt_italic.clone(),
+    },
+    Command {
+        id: "comment.code",
+        group: Group::Comment,
+        context: COMMENT,
+        defaults: &["secondary-e"],
+        action: || Box::new(comment_editor::Code),
+        title: |s| s.fmt_code.clone(),
+    },
+    Command {
+        id: "comment.link",
+        group: Group::Comment,
+        context: COMMENT,
+        defaults: &["secondary-k"],
+        action: || Box::new(comment_editor::Link),
+        title: |s| s.fmt_link.clone(),
+    },
+    Command {
+        id: "comment.quote",
+        group: Group::Comment,
+        context: COMMENT,
+        defaults: &[],
+        action: || Box::new(comment_editor::Quote),
+        title: |s| s.fmt_quote.clone(),
+    },
+    Command {
+        id: "comment.bullet_list",
+        group: Group::Comment,
+        context: COMMENT,
+        defaults: &[],
+        action: || Box::new(comment_editor::BulletList),
+        title: |s| s.fmt_bullets.clone(),
+    },
+    Command {
+        id: "comment.numbered_list",
+        group: Group::Comment,
+        context: COMMENT,
+        defaults: &[],
+        action: || Box::new(comment_editor::NumberedList),
+        title: |s| s.fmt_numbered.clone(),
+    },
+    Command {
+        id: "comment.suggest",
+        group: Group::Comment,
+        context: COMMENT,
+        defaults: &["secondary-g"],
+        action: || Box::new(comment_editor::Suggest),
+        title: |s| s.fmt_suggest.clone(),
+    },
+    Command {
+        id: "comment.toggle_preview",
+        group: Group::Comment,
+        context: COMMENT,
+        defaults: &["secondary-shift-p"],
+        action: || Box::new(comment_editor::TogglePreview),
+        title: |s| s.cmd_toggle_preview.clone(),
     },
     Command {
         id: "window.open_repository",
@@ -458,7 +541,7 @@ pub fn needs_modifier(command: &Command, keystroke: &Keystroke) -> bool {
         .key
         .strip_prefix('f')
         .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-    command.group == Group::Window
+    matches!(command.group, Group::Window | Group::Comment)
         && !keystroke.modifiers.control
         && !keystroke.modifiers.platform
         && !function_key

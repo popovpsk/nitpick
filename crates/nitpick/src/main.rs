@@ -113,6 +113,7 @@ fn main() {
         updater::init(cx, env!("CARGO_PKG_VERSION"), auto_update);
         zoom::init(cx);
         review::init_avatars(cx);
+        review::init_remote_images(cx);
         review::init_agent(cx);
         keymap::init(cx);
 

@@ -5732,8 +5732,10 @@ dependencies = [
  "ignore",
  "imagesize 0.14.0",
  "log",
+ "markdown",
  "roxmltree 0.21.1",
  "rstest 0.26.1",
+ "similar",
  "thiserror 2.0.21",
 ]
 

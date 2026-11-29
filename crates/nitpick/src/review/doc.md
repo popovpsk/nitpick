@@ -73,8 +73,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - `comments.rs` — discussion cards and the composer as `Diff` annotations, also used on the
   sheet. Remote markdown (notes, the description) goes through `remote_markdown`: a link
   opens only for http, https or mailto (`opens_in_browser`; a `file:` or custom-scheme link
-  in someone's comment could launch a program), and images resolve as URIs only, so a
-  `data:` image is never decoded (gpui-component would decode it inline with no size cap). A card's top-left chevron collapses it to one line (avatar, author, preview of the
+  in someone's comment could launch a program), and images go through `remote_images`
+  (see below), so a `data:` image is never decoded (gpui-component would decode it inline
+  with no size cap). A card's top-left chevron collapses it to one line (avatar, author, preview of the
   first note, reply count, resolved tag); resolved threads start collapsed, open ones
   expanded, and `thread_collapse` keeps the user's explicit choice per thread, so resolving
   or unresolving doesn't flip a card the user set. A card with its reply composer or a note
@@ -86,6 +87,13 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   body (`NoteView::long`: over 10 lines counting a wrap every 90 chars) is cut to about ten
   lines with a fade and a Show more / Show less toggle (`expanded_notes`). Starting another
   edit replaces the open one; a reload that no longer has the edited note drops the editor.
+- `comment_editor.rs` — `CommentEditor`: the entity the composer, a note edit and a draft
+  edit draw in place of a bare textarea (they keep their `TextareaState` for reading and
+  focus): Write / Preview tabs (Preview renders the text through `remote_markdown`), the
+  formatting buttons (bold, italic, code, link, quote, bulleted and numbered list, which apply
+  `review_core::markdown_edit` to the input's selection as one undoable edit and select the
+  result), "Suggest a change" for a line comment, and their actions in the `CommentEditor`
+  key context (`comment_editor::CONTEXT`).
 - `comment_list.rs` — the comments sheet (titled Comments; its body is the `CommentsSheet`
   view, embedded `.cached()` and redrawn when the review notifies, since the sheet builder
   runs on every window frame; when focus is lost inside it (a posted reply's input removed,
@@ -126,6 +134,15 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   the summary, the verdict tabs, Submit and Discard), and the
   composer's guards (`can_draft`, `submit_primary`, `has_unsent_comment`, `reveal_composer`,
   `request_cancel_composer`, `confirm_discard_comment`).
+- `outgoing.rs` — `Outbox`: comments and drafts on their way to the host. `queue_outgoing`
+  (what a submit hands over instead of waiting), the one-at-a-time sender (`pump_outgoing`),
+  `finish_outgoing`, Retry / Edit / Discard of one that failed, `render_outgoing` (the card
+  drawn where the composer was), and `prune` when a reload brings the real one.
+- `remote_images.rs` — `ImageBase` (the request's forge, base URL and project; empty outside a
+  request) and `source`, the image resolver of every `remote_markdown`: an address goes
+  through `forge::image_url` and loads as the `RemoteImage` asset (`avatar_cache::Downloader`
+  on `net_runtime`, then decoded on the background executor); anything else fails as an
+  image. `init` makes the downloader global.
 - `push_watch.rs` — `PushWatch`: whether the request got new commits since it was loaded,
   and the banner offering Refresh.
 - `blame.rs` — `ToggleBlame`, `BlameState` (the cache, the shown marks, the fetch), the
@@ -158,6 +175,11 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - `file_actions_tests.rs` — the pure parts, the `PATHEXT` lookup on a `TempDir`, and real
   `/bin/sh` runs (`HOME` in the temp dir) that get an awkward file name through every
   quoting context unmangled.
+- `md_view.rs` — `MarkdownView`: the rendered view of a Markdown file shown in place of the
+  `Diff` (`is_markdown`: `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`), `ToggleRenderedMarkdown`
+  and its toolbar button, both versions read and diffed off the UI thread
+  (`review_core::md_diff`), the rows with unchanged runs folded, their rendering in two
+  columns or one, and stepping between changes.
 - `image_preview.rs` — `ImagePreview`: the before/after panes shown in place of the `Diff`
   for a binary image, their off-thread loading and decoding, and their rendering. A GIF or
   WebP is shown as its first frame (`first_frame_png`): gpui keeps every frame as a
@@ -205,7 +227,7 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   outside the `ReviewTree` key context, so letters typed there never reach the tree's
   single-letter bindings; the tree's focus, context and mouse-down focus live on the list
   below it.
-- Find (`FindInFile`, ⌘/Ctrl-F, or the magnifier left of Viewed, which also closes it): an
+- Find (`FindInFile`, ⌘/Ctrl-F, or the magnifier that starts the toolbar's right group, which also closes it): an
   overlay bar at the top right of the diff. The text of both sides of the shown content
   (blobs, or the file on disk for the work tree's new side; up to 16 MB) is read off the UI
   thread when the bar opens and when the shown content changes; matching is over
@@ -299,11 +321,13 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   non-zero, and a "new file" / "deleted" / "renamed" tag (the renamed tag's tooltip names the
   old path), then Open file right after them, as part of what names the file (a menu: open in
   editor and copy path with their keys, open in GitLab / on GitHub); the cross-file hint
-  follows. On the right: the Viewed split button (a
+  follows. On the right: find, rendered Markdown (a Markdown file only), blame, the
+  split / unified layout (the only place to change it), and last the Viewed split button (a
   checkbox-style toggle, green once viewed, with `ToggleViewed`'s key in its tooltip; its caret
   holds the two marking behaviours as checkable items: mark on leave (`auto_mark_viewed`) and
-  go to the next file (`advance_on_viewed`), which live nowhere else), blame, and the
-  split / unified layout, the only place to change it. Every button whose action has a key
+  go to the next file (`advance_on_viewed`), which live nowhere else; its menu opens from its
+  right edge): it is mostly pressed with Space, so it closes the row rather than sitting
+  between the buttons used with the mouse. Every button whose action has a key
   shows it in its tooltip (`tooltip_with_action`).
   The whole path has one font weight and the name stands out by color only: GPUI measures
   truncation with the base font, so a bolder run would be clipped and a lighter one would
@@ -404,12 +428,58 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   element vanishes and the `Review` key bindings (⌘B included) stop reaching the review. The drag handle on its inner
   edge resizes it within `TREE_WIDTH_RANGE`; the width is saved to settings 400 ms after the
   last move by a detached task, so closing the review right after a drag still saves it.
-- The comment composer survives file switches and reloads; only Cancel or a successful post
-  of that same composer closes it. Cancel asks first when it holds text, and so do the
-  workspace's review switch, window close and Quit — those also count an edited draft and a
-  typed review summary (`has_unsent_comment`). While the composer holds text another line
+- The comment composer survives file switches and reloads; Cancel or a submit closes it.
+  Cancel asks first when it holds text, and so do the
+  workspace's review switch, window close and Quit — those also count an edited draft, a
+  typed review summary and a comment not yet sent or failed (`has_unsent_comment`). While the composer holds text another line
   or Reply does not open a second one: `reveal_composer` scrolls to it (a reply to a thread
   not drawn in the diff opens the comments sheet on its tab), focuses it and says why.
+- Sending (`outgoing.rs`): a submit closes the composer at once and puts its text where the
+  composer was, as a card tagged "Sending…" (a line comment in the diff, a reply under its
+  thread, a general one on the sheet's General tab), so nothing waits for the host's answer
+  and the reload after it. Sends go one at a time in submit order: GitHub keeps one pending
+  review per user, and two first drafts sent together would both try to start one; the next
+  draft may still carry no review handle (the reload that brings it has not landed), and
+  `forge`'s `add_draft` then looks the pending review up itself, so it joins the one the draft
+  before started. A sent card says "Sent" (no spinner) until a successful reload of its kind
+  (drafts: the pending review; comments: the discussions) that started after the send
+  finished, counted by `pending_loads` / `discussion_loads` (the state is set before that
+  reload starts, and a request that is no longer open prunes at once), then the real card
+  replaces it; a failed reload keeps it. A reply whose resolve fails after the reply went
+  through counts as sent, with a resolve error notice, so Retry never posts it twice. A failed
+  send shows "Not sent" with the error, Retry (back in the queue), Edit (the text and the
+  resolve choice back into a composer for the same target, unless the composer already holds
+  text, which it reveals) and Discard (asks first); neither acts once the request is no longer
+  open. The error notification is shown too. While a draft is queued, sending or sent but not
+  yet reloaded, the review sheet's Submit is busy: the host would submit the review without it.
+  Closing the window or quitting while a send is in flight asks as for unsent text, though the
+  send itself is not cancelled and may still arrive.
+- Comment images (`remote_images.rs`): gpui has no HTTP client here, so a markdown image
+  address is turned into an `ImageSource::Custom` that loads it as an asset: the request's
+  `ImageBase` resolves it (`forge::image_url`: a GitLab `/uploads/…`, a project web URL to an
+  upload or `/-/project/<id>/uploads/…` become the uploads API, `/api/v4/projects/<project>/uploads/<secret>/<file>`, which takes the token
+  where the web path takes only a browser session, from GitLab 17.4; a root-relative path joins
+  the forge's base; `data:`, `file:` and bare relative paths are refused). The forge token goes
+  only to the forge's own origin and only to upload paths (`forge::image_token_allowed`:
+  GitLab's uploads API, GitHub's `/user-attachments/assets/<id>` and
+  `/<owner>/<repo>/assets/<number>/<id>`), and only on the first request: every redirect
+  leaves without it (GitHub sends attachments on to signed S3 or
+  `private-user-images.githubusercontent.com` URLs). Every hop must be the forge's own origin
+  or a public host (`forge::image_host_allowed`: no loopback, private, link-local, CGNAT or
+  multicast address, no single-label, `.local`, `.internal`, `.lan` or `.home.arpa` name), so a
+  comment cannot make the app call into the reviewer's machine or network; a name that
+  resolves to a private address is not caught. Any other http(s) image loads without a token.
+  A body is capped at 20 MB; a raster at 16384 px a side and 40 Mpx before decoding, and
+  anything over 2048 px a side, a GIF or a WebP is decoded once and stored as a PNG within
+  2048 px (its first frame); an SVG goes through `review_core::check_svg` and is refused when
+  its canvas (`svg_canvas`) is over 4096 px a side or 4 Mpx. Decoded images count against a
+  256 MB budget per session, after which no more load. Results, failures included, stay in
+  gpui's asset cache for the session; the asset load notifies the view that drew it. gpui-base
+  calls the resolver on every render of an image, so `source` keeps the made `ImageSource` per
+  base and address (thread-local, as an `ImageSource::Custom` is not `Send`) and a frame
+  allocates nothing.
+  The rendered Markdown view uses an empty `ImageBase`, so only absolute http(s) pictures show
+  there.
 - A merged or closed request is read-only (`request_open`): the header tags its state, and
   no composer, reply, resolve, own-note edit, draft or new-push check is offered; its
   discussions still show.
@@ -430,7 +500,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   with every discussion reload; a failed first load (an old GitLab without the draft notes
   API) leaves `pending` empty and the composer posts directly, and a failed later load keeps
   the drafts already shown. A line draft GitLab stored without its line (`forge`'s
-  `DraftLineIgnored`) keeps the composer open with a notice pointing at "Comment now". The verdicts are fixed when the sheet opens (`ReviewForm`), and
+  `DraftLineIgnored`) fails its outgoing card with a message pointing at "Comment now"; its
+  Edit brings the text back into the composer, where that button is. The verdicts are fixed when the sheet opens (`ReviewForm`), and
   the header label and the composer's key hints are built when their data changes, not per
   frame. The composer's footer wraps: in a narrow card (the sheet) the key hint keeps one line
   and the buttons move below it instead of squeezing it to a letter-wide column.
@@ -566,6 +637,58 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   approved), "Approved" in the success style once the user approved (a click withdraws on
   GitLab), or just the count when the user can't approve (their own request); hidden when
   none applies.
+- Comment editor: the formatting keys (⌘/Ctrl B, I, E, K; ⌘/Ctrl-G for a suggestion,
+  ⌘/Ctrl-Shift-P for the preview) are bound in the `CommentEditor` context, which sits inside
+  `Review`, so while typing ⌘B is bold rather than the tree toggle; quote and the lists have no
+  default key. A key needs a modifier there (`keymap::needs_modifier`), since a bare letter
+  would eat typing. A button keeps working while the input lost focus to it: the input's
+  selection survives, the edit applies to it, and the input is focused again. Preview moves
+  focus to the editor itself, so the shortcuts still reach it; ⌘/Ctrl-Enter (an input event)
+  submits only from Write. While the editor holds focus without its input (Preview, or a
+  click between its buttons) it swallows the review's plain-key actions (Viewed, add comment,
+  change and file steps, open in editor), which the review would otherwise run, since they
+  check only for a focused input. The preview text is taken when Preview opens, not per frame.
+  The input (and the review summary on the sheet) is drawn with `appearance(false)` inside the
+  app's own input-colored border, as the find bar's is: the component's focus ring, a thick
+  outline around a field inside an already outlined card, is left out. "Suggest a change" is offered for a line composer on a line the
+  new side has (a context or added line), with that line's text from the shown patch
+  (`review_core::new_side_line`; with "ignore whitespace" git prints context lines as the new
+  side has them); both hosts apply a ```` ```suggestion ```` block to the commented line.
+- Rendered Markdown (`settings.markdown_rendered`, the toolbar's book button on a Markdown
+  file, `ToggleRenderedMarkdown` with no default key; global like blame): the file's old and
+  new text (blobs, the work tree's new side from disk; each up to 2 MB, else "too large") is
+  read and diffed on the background executor when the file is shown, keyed by path +
+  fingerprint and a generation as the image preview is, so an unchanged reload keeps it and a
+  late result for a file the user left is dropped. Each row is one block per side, each side a
+  `remote_markdown` view of `render_text` (links open only for http, https and mailto; images
+  are URIs, so a relative picture in the repository does not show). In two columns (the
+  `DiffState` mode is Split: an added or deleted file is one column, as in the diff) the left
+  column is `ratio` of the width and the right one starts with a 1 px border inside the same
+  1 px frame the `Diff` has, so the split divider sits on it and drags both. A changed side
+  has a thick bar (danger on the old side, success on the new) and a faint tint; changed words
+  are `<mark>`s in the theme's colors at 30 %, written as `#rrggbbaa` when the rows are built,
+  and rebuilt on a `Theme` change. One column shows a changed block's old version above the
+  new one, faded. Runs of unchanged blocks keep 2 blocks next to a change and fold the rest
+  when that hides at least 3 (`build_items`, which also writes each fold's label); a fold
+  expands in place (`ListState::splice`), so the scroll stays. Rows go in a virtualized `list`;
+  built when the diff lands, never in render. A file without a rendered change shows every
+  block and says so. Next / previous change keep a cursor over the starts of changed runs
+  (an ordinal, so expanding a fold keeps it), as the code diff does, rather than reading the
+  list's scroll top: a list shorter than the viewport snaps its top back, which would repeat
+  one change forever. Past the last (or before the first) change, or when the view shows
+  "too large" or "failed", the step goes to the neighbouring file as in the diff. Find works
+  here too: the bar's hits stay lines of the file (`FindBar::found_lines`), and the blocks
+  holding them are tinted with the code view's find colors on their side
+  (`sync_markdown_find`, per row, rebuilt when the hits or the rows change); stepping
+  scrolls to the block of the current hit's first line, expanding the fold that hides it
+  (`reveal_markdown_find`). Threads,
+  drafts, blame and the composer live in the code view only: the view's header
+  counts the file's threads and drafts and offers "Show code", and anything that reveals a
+  line (a thread, a draft, the composer, a `diff:` link with a line) shows the code too. That
+  is `code_for`, the current file only, not the setting: opening another file renders again,
+  and the toolbar button (selected while the view shows) renders this file again. `AddComment`
+  does nothing while the view shows, since the hidden diff's selection is not what the user
+  sees. "Since last view" does not apply: the view always shows the request's diff.
 - Image preview: a binary file (`ReviewFile::binary`) whose existing sides all have an image
   extension (png, jpg/jpeg, gif, webp, bmp, svg, ico, tif/tiff: what gpui's `ImageFormat`
   decodes) shows "Before" and "After" panes instead of the `Diff`; an added file only After,
@@ -722,5 +845,14 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - A `diff:` link never edits what the user sees beyond the file and the scroll position: it
   does not toggle the viewed mark, hide rules or settings. Leaving the single-commit view and the
   interdiff is the one exception, because a link's line numbers only mean something in the whole
-  comparison.
+  comparison; showing a rendered Markdown file as code for a link with a line is the same kind
+  of step, and it leaves the setting alone.
 - Binary images show as before/after panes (GitLab's "2-up"), not swipe or onion skin.
+- A Markdown file can be read rendered, as a diff of blocks aligned side by side (or stacked)
+  with changed words marked, in place of the code; comments stay in the code view.
+- The comment editor writes Markdown text with buttons and keys (GitHub's own keys), with a
+  preview; no WYSIWYG editing, emoji picker or image attachments yet.
+- A submitted comment shows at once as a "Sending…" card and is replaced by the host's own
+  after the reload; nothing is inserted from the host's answer directly.
+- Comment images load, with the token only for the forge's upload paths; external images
+  load too (the address is the comment author's choice, as in the host's web page).

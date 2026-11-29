@@ -32,8 +32,8 @@ use super::{
     AddComment, AskAgent, Busy, COMMENT_LANE, COMMENT_MARKER, CrossHint, FindFile, FindInFile,
     FocusDiff, FocusTree, LoadState, LoadedReview, NextChange, NextFile, OpenDiffLink,
     PreviousChange, PreviousFile, PullSide, Refresh, ReviewSource, ReviewView, TREE_SLIDE,
-    ToggleAgent, ToggleBlame, ToggleTree, ToggleViewed, agent, comment_list, comments,
-    file_actions,
+    ToggleAgent, ToggleBlame, ToggleRenderedMarkdown, ToggleTree, ToggleViewed, agent,
+    comment_list, comments, file_actions,
 };
 use crate::localization::tr;
 use crate::picker::Picker;
@@ -646,6 +646,33 @@ impl ReviewView {
                     .tooltip_with_action(s.find_in_file.clone(), &FindInFile, Some("Review"))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_find(window, cx))),
             )
+            .children(self.render_markdown_toggle(cx))
+            .child(self.render_blame_toggle(cx))
+            .child(
+                ButtonGroup::new("diff-layout")
+                    .small()
+                    .outline()
+                    .child(
+                        Button::new("layout-split")
+                            .icon(Icon::new(Icons::Columns2))
+                            .tooltip(s.split_view.clone())
+                            .selected(layout == DiffLayout::Split),
+                    )
+                    .child(
+                        Button::new("layout-unified")
+                            .icon(Icon::new(Icons::Rows2))
+                            .tooltip(s.unified_view.clone())
+                            .selected(layout == DiffLayout::Unified),
+                    )
+                    .on_click(cx.listener(|this, clicks: &Vec<usize>, _, cx| {
+                        let layout = if clicks.first() == Some(&1) {
+                            DiffLayout::Unified
+                        } else {
+                            DiffLayout::Split
+                        };
+                        this.set_layout(layout, cx);
+                    })),
+            )
             .child(
                 DropdownButton::new("viewed")
                     .small()
@@ -702,32 +729,6 @@ impl ReviewView {
                         )
                     }),
             )
-            .child(self.render_blame_toggle(cx))
-            .child(
-                ButtonGroup::new("diff-layout")
-                    .small()
-                    .outline()
-                    .child(
-                        Button::new("layout-split")
-                            .icon(Icon::new(Icons::Columns2))
-                            .tooltip(s.split_view.clone())
-                            .selected(layout == DiffLayout::Split),
-                    )
-                    .child(
-                        Button::new("layout-unified")
-                            .icon(Icon::new(Icons::Rows2))
-                            .tooltip(s.unified_view.clone())
-                            .selected(layout == DiffLayout::Unified),
-                    )
-                    .on_click(cx.listener(|this, clicks: &Vec<usize>, _, cx| {
-                        let layout = if clicks.first() == Some(&1) {
-                            DiffLayout::Unified
-                        } else {
-                            DiffLayout::Split
-                        };
-                        this.set_layout(layout, cx);
-                    })),
-            )
             .children(toggle_right)
             .into_any_element()
     }
@@ -756,6 +757,15 @@ impl ReviewView {
                 }
                 None => None,
             };
+        let body_width = self.split_width - 2. * DIFF_BORDER;
+        let ratio = if self.split_width > 0. {
+            fit_split_ratio(self.split_ratio, body_width)
+        } else {
+            self.split_ratio
+                .clamp(SPLIT_RATIO_RANGE.0, SPLIT_RATIO_RANGE.1)
+        };
+        let split_mode = self.diff.read(cx).mode() == DiffMode::Split;
+        let placeholder = self.render_markdown(split_mode, ratio, cx).or(placeholder);
         let wrap = match settings(cx).wrap_lines {
             WrapLines::SplitOnly => settings(cx).diff_layout == DiffLayout::Split,
             WrapLines::Always => true,
@@ -778,14 +788,6 @@ impl ReviewView {
         let shown = self.current_file.and_then(|f| review.files.get(f));
         let whole_file = self.interdiff.is_none()
             && shown.is_some_and(|f| matches!(f.status, FileStatus::Added | FileStatus::Deleted));
-        let body_width = self.split_width - 2. * DIFF_BORDER;
-        let ratio = if self.split_width > 0. {
-            fit_split_ratio(self.split_ratio, body_width)
-        } else {
-            self.split_ratio
-                .clamp(SPLIT_RATIO_RANGE.0, SPLIT_RATIO_RANGE.1)
-        };
-        let split_mode = self.diff.read(cx).mode() == DiffMode::Split;
         let comment_lane = shown.filter(|_| can_comment).map(|file| {
             DiffGutterMarker::new(
                 COMMENT_LANE,
@@ -1357,6 +1359,13 @@ impl Render for ReviewView {
                     cx.propagate();
                 } else {
                     this.toggle_blame(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleRenderedMarkdown, window, cx| {
+                if window.has_focused_input(cx) {
+                    cx.propagate();
+                } else {
+                    this.toggle_rendered_markdown(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &file_actions::CopyPath, window, cx| {

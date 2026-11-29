@@ -9,7 +9,6 @@ use gpui_component::{
     checkbox::Checkbox,
     diff::{DiffAnnotation, DiffGutterMarker, DiffLineRange},
     h_flex,
-    input::Textarea,
     tag::Tag,
     text::TextView,
     v_flex,
@@ -17,7 +16,8 @@ use gpui_component::{
 use ui_resources::Icons;
 
 use super::{
-    Busy, ComposerTarget, DiscussionView, NoteView, ReviewView, avatars, note_actions, pending,
+    ComposerTarget, DiscussionView, NoteView, ReviewView, avatars, note_actions, pending,
+    remote_images,
 };
 use crate::localization::tr;
 
@@ -46,6 +46,11 @@ pub fn render_annotation(
             .px_3()
             .py_1p5()
             .child(pending::render_draft(view, *ix as usize, cx))
+            .into_any_element(),
+        ElementId::NamedInteger(name, id) if name.as_ref() == "outgoing" => div()
+            .px_3()
+            .py_1p5()
+            .child(super::outgoing::render_outgoing(view, *id, cx))
             .into_any_element(),
         ElementId::NamedInteger(name, _) if name.as_ref() == "draft" => div()
             .px_3()
@@ -185,6 +190,12 @@ pub(super) fn render_discussion(
                 .iter()
                 .map(|&draft| pending::render_draft(view, draft, cx)),
         )
+        .children(
+            view.read(cx)
+                .outbox
+                .replies_to(&discussion.id)
+                .map(|id| super::outgoing::render_outgoing(view, id, cx)),
+        )
         .when(replying, |el| el.child(render_composer(view, cx)))
         .child(
             h_flex()
@@ -249,7 +260,7 @@ fn render_note(
     let theme = cx.theme();
     let this = view.read(cx);
     if let Some(edit) = this.editing.as_ref().filter(|e| e.note_id == note.id) {
-        return render_note_editor(view, note, edit.input.clone(), this.note_busy, cx);
+        return render_note_editor(view, note, edit.editor.clone(), this.note_busy, cx);
     }
     let collapsed = note.long && !this.expanded_notes.contains(&note.id);
     let actions = note.own.then(|| {
@@ -299,6 +310,7 @@ fn render_note(
     let body = div().text_sm().child(remote_markdown(
         ElementId::NamedInteger("note".into(), note.id),
         note.body.clone(),
+        &view.read(cx).images,
     ));
     let body = if collapsed {
         div()
@@ -380,7 +392,7 @@ fn render_note(
 fn render_note_editor(
     view: &Entity<ReviewView>,
     note: &NoteView,
-    input: Entity<gpui_component::input::TextareaState>,
+    editor: Entity<super::comment_editor::CommentEditor>,
     busy: bool,
     cx: &App,
 ) -> AnyElement {
@@ -402,7 +414,7 @@ fn render_note_editor(
                 ))
                 .child(div().text_sm().font_semibold().child(note.author.clone())),
         )
-        .child(Textarea::new(&input))
+        .child(editor)
         .child(
             h_flex()
                 .gap_2()
@@ -437,11 +449,10 @@ pub(super) fn render_composer(view: &Entity<ReviewView>, cx: &App) -> AnyElement
     let Some(composer) = this.composer.as_ref() else {
         return div().into_any_element();
     };
-    let posting = this.busy == Some(Busy::Posting);
     let to_review = this.can_draft(&composer.target);
     let resolvable = this.can_resolve_on_submit(&composer.target);
     let started = this.drafts.has_review();
-    let input = composer.input.clone();
+    let editor = composer.editor.clone();
     let cancel_view = view.clone();
     let now_view = view.clone();
     let primary_view = view.clone();
@@ -465,7 +476,7 @@ pub(super) fn render_composer(view: &Entity<ReviewView>, cx: &App) -> AnyElement
         .border_1()
         .border_color(cx.theme().primary.opacity(0.6))
         .bg(cx.theme().popover)
-        .child(Textarea::new(&input))
+        .child(editor)
         .child(
             h_flex()
                 .flex_wrap()
@@ -498,7 +509,6 @@ pub(super) fn render_composer(view: &Entity<ReviewView>, cx: &App) -> AnyElement
                         .outline()
                         .small()
                         .label(s.cancel.clone())
-                        .disabled(posting)
                         .on_click(move |_, window, cx| {
                             cancel_view
                                 .update(cx, |this, cx| this.request_cancel_composer(window, cx))
@@ -510,7 +520,6 @@ pub(super) fn render_composer(view: &Entity<ReviewView>, cx: &App) -> AnyElement
                             .outline()
                             .small()
                             .label(s.comment_now.clone())
-                            .disabled(posting)
                             .on_click(move |_, window, cx| {
                                 now_view
                                     .update(cx, |this, cx| this.submit_composer(false, window, cx))
@@ -527,8 +536,6 @@ pub(super) fn render_composer(view: &Entity<ReviewView>, cx: &App) -> AnyElement
                             Icons::Send
                         }))
                         .label(primary_label)
-                        .loading(posting)
-                        .disabled(posting)
                         .on_click(move |_, window, cx| {
                             primary_view.update(cx, |this, cx| this.submit_primary(window, cx))
                         }),
@@ -590,9 +597,14 @@ pub fn render_comment_marker(
         .into_any_element()
 }
 
-pub fn remote_markdown(id: impl Into<ElementId>, text: SharedString) -> TextView {
+pub fn remote_markdown(
+    id: impl Into<ElementId>,
+    text: SharedString,
+    images: &remote_images::ImageBase,
+) -> TextView {
+    let images = images.clone();
     TextView::markdown(id, text)
-        .image_source(|uri| uri.clone().into())
+        .image_source(move |uri| remote_images::source(&images, uri))
         .on_link_click(|url, event, _, cx| {
             if (event.standard_click() || event.is_middle_click()) && opens_in_browser(url) {
                 cx.open_url(url);

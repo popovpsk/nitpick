@@ -314,6 +314,55 @@ pub fn line_maps(patch: &str) -> Vec<LineMap> {
     maps
 }
 
+pub fn new_side_line(section: &str, wanted: u32) -> Option<&str> {
+    let mut new_line = 0u32;
+    let mut old_left = 0u32;
+    let mut new_left = 0u32;
+    for line in section.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if old_left > 0 || new_left > 0 {
+            match line.as_bytes().first() {
+                Some(b'+') if new_left > 0 => {
+                    if new_line == wanted {
+                        return Some(&line[1..]);
+                    }
+                    new_line += 1;
+                    new_left -= 1;
+                }
+                Some(b'-') if old_left > 0 => old_left -= 1,
+                Some(b'\\') => {}
+                Some(b' ') | None if old_left > 0 && new_left > 0 => {
+                    if new_line == wanted {
+                        return Some(line.get(1..).unwrap_or(""));
+                    }
+                    new_line += 1;
+                    old_left -= 1;
+                    new_left -= 1;
+                }
+                _ => {
+                    old_left = 0;
+                    new_left = 0;
+                }
+            }
+            if old_left > 0
+                || new_left > 0
+                || line.starts_with(['+', '-', ' ', '\\'])
+                || line.is_empty()
+            {
+                continue;
+            }
+        }
+        if line.starts_with("@@ ")
+            && let Some(((_, old_count), (start, new_count))) = parse_hunk_header(line)
+        {
+            new_line = start.max(1);
+            old_left = old_count;
+            new_left = new_count;
+        }
+    }
+    None
+}
+
 fn start_change(map: &mut LineMap, first: LineKind, before: &mut [Option<LineKind>; 2]) {
     let anchor = before[0].or(before[1]).unwrap_or(first);
     map.changes.push(Change { first, anchor });

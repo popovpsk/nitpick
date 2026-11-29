@@ -88,6 +88,31 @@ pub struct Strings {
     pub comment_line_far_from_change: SharedString,
     pub comment_line_gone_since_viewed: SharedString,
     pub comment_placeholder: SharedString,
+    pub comment_write: SharedString,
+    pub comment_preview: SharedString,
+    pub cmd_toggle_preview: SharedString,
+    pub preview_empty: SharedString,
+    pub fmt_bold: SharedString,
+    pub fmt_italic: SharedString,
+    pub fmt_code: SharedString,
+    pub fmt_link: SharedString,
+    pub fmt_quote: SharedString,
+    pub fmt_bullets: SharedString,
+    pub fmt_numbered: SharedString,
+    pub fmt_suggest: SharedString,
+    pub shortcuts_comment: SharedString,
+    pub where_comment: SharedString,
+    pub md_rendered: SharedString,
+    pub cmd_toggle_rendered: SharedString,
+    pub md_unchanged_t: SharedString,
+    pub md_too_large: SharedString,
+    pub md_failed: SharedString,
+    pub md_no_changes: SharedString,
+    pub sending: SharedString,
+    pub not_sent: SharedString,
+    pub sent: SharedString,
+    pub md_comments_t: SharedString,
+    pub md_show_code: SharedString,
     pub draft_failed: SharedString,
     pub draft_line_ignored: SharedString,
     pub start_review: SharedString,
@@ -618,6 +643,14 @@ impl Strings {
 
     pub fn commits_count(&self, count: usize) -> String {
         plural(&self.commits_count_t, count as u64)
+    }
+
+    pub fn md_unchanged(&self, count: usize) -> String {
+        plural(&self.md_unchanged_t, count as u64)
+    }
+
+    pub fn md_comments(&self, count: usize) -> String {
+        plural(&self.md_comments_t, count as u64)
     }
 }
 

@@ -47,6 +47,45 @@ pub fn check_svg(data: Vec<u8>, max_len: u64, max_pixels: u64) -> Result<Vec<u8>
     Ok(data)
 }
 
+pub fn svg_canvas(data: &[u8]) -> Option<(f64, f64)> {
+    let text = std::str::from_utf8(data).ok()?;
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let document = roxmltree::Document::parse_with_options(text, options).ok()?;
+    let root = document.root_element();
+    let length = |name: &str| {
+        let value = root.attribute(name)?.trim();
+        let number = value.strip_suffix("px").unwrap_or(value).trim();
+        number
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite() && *n >= 0.)
+    };
+    let view_box = root.attribute("viewBox").and_then(|value| {
+        let parts: Vec<f64> = value
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|part| !part.is_empty())
+            .map(str::parse)
+            .collect::<Result<_, _>>()
+            .ok()?;
+        match parts.as_slice() {
+            [_, _, w, h] if w.is_finite() && h.is_finite() && *w >= 0. && *h >= 0. => {
+                Some((*w, *h))
+            }
+            _ => None,
+        }
+    });
+    match (length("width"), length("height"), view_box) {
+        (Some(w), Some(h), _) => Some((w, h)),
+        (Some(w), None, Some((vw, vh))) if vw > 0. => Some((w, w * vh / vw)),
+        (None, Some(h), Some((vw, vh))) if vh > 0. => Some((h * vw / vh, h)),
+        (_, _, Some(size)) => Some(size),
+        _ => None,
+    }
+}
+
 fn check_href(element: &str, href: &str, max_pixels: u64) -> Result<(), SvgError> {
     let external = || SvgError::ExternalReference {
         element: element.to_string(),

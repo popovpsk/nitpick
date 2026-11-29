@@ -2,6 +2,7 @@ mod agent;
 pub(crate) mod avatars;
 mod blame;
 mod branch_picker;
+pub mod comment_editor;
 mod comment_list;
 mod comments;
 mod commit_picker;
@@ -11,10 +12,13 @@ mod file_search;
 mod find_bar;
 mod find_match;
 mod image_preview;
+mod md_view;
 pub mod model;
 mod note_actions;
+mod outgoing;
 mod pending;
 mod push_watch;
+mod remote_images;
 mod since_viewed;
 mod tree_panel;
 mod viewed;
@@ -29,9 +33,9 @@ use anyhow::anyhow;
 use forge::ForgeKind;
 use git_repo::{PullOutcome, Repo};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Context, ElementId, Entity, EntityId,
-    EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription, Task,
-    UniformListScrollHandle, Window, actions,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Context, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, Pixels, SharedString, Subscription, Task, UniformListScrollHandle,
+    Window, actions,
 };
 use gpui_component::{
     ActiveTheme as _, Theme, WindowExt as _,
@@ -55,8 +59,10 @@ use crate::settings_store::{
 pub use avatars::init as init_avatars;
 pub use blame::ToggleBlame;
 pub use file_actions::{CopyPath, HostOs, OpenInEditor, editor_presets};
+pub use md_view::ToggleRenderedMarkdown;
 pub use model::{LoadedReview, MrContext, ReviewSource};
 pub use pending::confirm_discard_comment;
+pub use remote_images::init as init_remote_images;
 use viewed::SharedViewed;
 
 pub fn init_agent(cx: &mut App) {
@@ -164,7 +170,6 @@ pub enum PullSide {
 pub enum Busy {
     Pulling(PullSide),
     Refreshing,
-    Posting,
 }
 
 #[derive(Clone)]
@@ -177,6 +182,7 @@ pub enum ComposerTarget {
 pub struct Composer {
     pub target: ComposerTarget,
     pub input: Entity<TextareaState>,
+    pub editor: Entity<comment_editor::CommentEditor>,
     pub resolve: bool,
     pub send_hint: SharedString,
     pub review_hint: SharedString,
@@ -361,6 +367,8 @@ pub struct ReviewView {
     tree_focus: FocusHandle,
     tree_scroll: UniformListScrollHandle,
     composer: Option<Composer>,
+    outbox: outgoing::Outbox,
+    images: remote_images::ImageBase,
     kept_unviewed: HashSet<(SharedString, String)>,
     hovered_line: Option<DiffLinePosition>,
     line_entered_at: Option<Instant>,
@@ -408,6 +416,7 @@ pub struct ReviewView {
     commit_picker: commit_picker::CommitPicker,
     blame: blame::BlameState,
     image_preview: image_preview::ImagePreview,
+    markdown: md_view::MarkdownView,
     agent: Entity<agent::AgentPanel>,
     web: file_actions::WebLink,
     _load: Task<()>,
@@ -447,7 +456,10 @@ impl ReviewView {
         let viewed_store = viewed::shared_for(repo.root(), cx);
         let viewed_sync = cx.observe(&viewed_store, |this, _, cx| this.sync_viewed(cx));
         let settings_sync = cx.observe_global::<SettingsStore>(|this, cx| this.apply_settings(cx));
-        let theme_sync = cx.observe_global::<Theme>(|this, cx| this.sync_diff_highlighter(cx));
+        let theme_sync = cx.observe_global::<Theme>(|this, cx| {
+            this.sync_diff_highlighter(cx);
+            this.restyle_markdown(cx);
+        });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.check_for_push(cx);
@@ -523,6 +535,8 @@ impl ReviewView {
             tree_focus: cx.focus_handle(),
             tree_scroll: UniformListScrollHandle::new(),
             composer: None,
+            outbox: outgoing::Outbox::default(),
+            images: remote_images::ImageBase::default(),
             kept_unviewed: HashSet::new(),
             hovered_line: None,
             line_entered_at: None,
@@ -574,6 +588,7 @@ impl ReviewView {
             commit_picker,
             blame: blame::BlameState::new(cx),
             image_preview: image_preview::ImagePreview::new(cx),
+            markdown: md_view::MarkdownView::new(settings(cx).markdown_rendered),
             agent,
             web: file_actions::WebLink::default(),
             _load: Task::ready(()),
@@ -823,6 +838,16 @@ impl ReviewView {
                     .as_ref()
                     .and_then(|mr| mr.request.description.clone())
                     .map(SharedString::from);
+                self.images = mr
+                    .as_ref()
+                    .map(|ctx| {
+                        remote_images::ImageBase::forge(
+                            ctx.kind(),
+                            ctx.client.base_url(),
+                            &ctx.project,
+                        )
+                    })
+                    .unwrap_or_default();
                 self.mr = mr;
                 self.leave_diff();
                 self.note_request_loaded();
@@ -859,6 +884,7 @@ impl ReviewView {
                     self.load_discussions(cx);
                 }
                 self.request_blame(cx);
+                self.request_markdown(cx);
                 self.sync_find(cx);
                 self.sync_find_index(cx);
                 self.sync_agent(cx);
@@ -946,6 +972,7 @@ impl ReviewView {
 
     fn apply_settings(&mut self, cx: &mut Context<Self>) {
         let whitespace = settings(cx).ignore_whitespace;
+        self.sync_markdown_setting(cx);
         if settings(cx).comment_sort != self.comment_sort {
             self.comment_sort = settings(cx).comment_sort;
             self.index_discussions();
@@ -1122,6 +1149,7 @@ impl ReviewView {
             self.current_file = Some(ix);
             self.pending_jump = None;
             self.pending_scroll = None;
+            self.leave_markdown_file();
             self.install_content(ix, cx);
             if settings(cx).show_whole_file {
                 if self.content_pending() {
@@ -1133,6 +1161,7 @@ impl ReviewView {
             self.request_blame(cx);
             self.sync_find(cx);
             self.request_image_preview(cx);
+            self.request_markdown(cx);
         }
         if let Some(node) = self.tree.file_node(ix) {
             let mut changed = false;
@@ -1162,6 +1191,13 @@ impl ReviewView {
             return;
         };
         if self.content_pending() {
+            return;
+        }
+        if self.markdown_active() {
+            if !self.markdown_step(forward) {
+                self.cross_file(forward, cx);
+            }
+            cx.notify();
             return;
         }
         let count = self.shown_changes(current).len();
@@ -1559,6 +1595,8 @@ impl ReviewView {
             return;
         };
         self.discussions_loading = true;
+        self.outbox.discussion_loads += 1;
+        let load = self.outbox.discussion_loads;
         self.load_approval(cx);
         self.load_pending(cx);
         let known_me = self.me.clone();
@@ -1585,6 +1623,7 @@ impl ReviewView {
                 this.discussions_loading = false;
                 match result {
                     Ok((discussions, me)) => {
+                        this.outbox.prune(outgoing::Reload::Discussions(load));
                         if me.is_some() {
                             this.me = me;
                         }
@@ -1794,6 +1833,9 @@ impl ReviewView {
         }
         if self.current_file != Some(target.file) {
             self.show_file(target.file, cx);
+        }
+        if target.scroll.is_some() {
+            self.show_markdown_code(cx);
         }
         self.focus_diff(window, cx);
         if let Some((side, line)) = target.scroll
@@ -2024,6 +2066,13 @@ impl ReviewView {
                     }
                 }
             }
+            if review.commit.is_none() {
+                for (id, position) in self.outbox.lines() {
+                    if position.path() == &path {
+                        placed.push((ElementId::from(("outgoing", id as usize)), position.clone()));
+                    }
+                }
+            }
             if let Some(Composer {
                 target: ComposerTarget::Line(position),
                 ..
@@ -2089,6 +2138,9 @@ impl ReviewView {
     }
 
     pub(super) fn comment_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.markdown_active() {
+            return;
+        }
         let range = self.diff.read(cx).selected_lines().or_else(|| {
             self.hovered_line.as_ref().map(|position| {
                 DiffLineRange::new(
@@ -2162,10 +2214,17 @@ impl ReviewView {
                 this.submit_primary(window, cx);
             }
         });
+        let suggestion = self.suggestion_for(&target);
+        let editor = {
+            let input = input.clone();
+            let images = self.images.clone();
+            cx.new(|cx| comment_editor::CommentEditor::new(input, suggestion, images, cx))
+        };
         let enter = crate::keymap::chord("secondary-enter", cx);
         self.composer = Some(Composer {
             target,
             input,
+            editor,
             resolve: false,
             send_hint: tr().send_hint(&enter).into(),
             review_hint: tr().review_hint(&enter).into(),
@@ -2173,6 +2232,24 @@ impl ReviewView {
         });
         self.rebuild_annotations();
         cx.notify();
+    }
+
+    fn suggestion_for(&self, target: &ComposerTarget) -> Option<SharedString> {
+        let ComposerTarget::Line(position) = target else {
+            return None;
+        };
+        let review = self.review.as_ref().filter(|r| r.commit.is_none())?;
+        let file = &review.files[review.file_index(position.path())?];
+        let side = match position.side() {
+            DiffSide::Original => Side::Old,
+            _ => Side::New,
+        };
+        let line = file
+            .shown_map()
+            .locate(side, position.line() as u32)?
+            .new_line()?;
+        let section = review.patch.get(file.patch.clone())?;
+        review_core::new_side_line(section, line).map(|text| SharedString::from(text.to_string()))
     }
 
     pub fn cancel_composer(&mut self, cx: &mut Context<Self>) {
@@ -2190,14 +2267,15 @@ impl ReviewView {
         if !self.request_open() {
             return;
         }
-        let (Some(composer), Some(ctx), Some(review)) =
-            (self.composer.as_ref(), self.mr.clone(), self.review.clone())
-        else {
+        let (Some(composer), Some(ctx), Some(review)) = (
+            self.composer.as_ref(),
+            self.mr.as_ref(),
+            self.review.clone(),
+        ) else {
             return;
         };
         let body = composer.input.read(cx).value().trim().to_string();
-        let composer_id: EntityId = composer.input.entity_id();
-        if body.is_empty() || self.busy == Some(Busy::Posting) {
+        if body.is_empty() {
             return;
         }
         let request = match &composer.target {
@@ -2245,90 +2323,15 @@ impl ReviewView {
                 }))
             }
         };
-        let resolve = composer.resolve;
-        let handle = self.drafts.pending.as_ref().and_then(|p| p.handle.clone());
-        self.busy = Some(Busy::Posting);
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = net_runtime::spawn(async move {
-                let number = ctx.request.number;
-                match (request, to_review) {
-                    (PostRequest::Reply(id), false) => {
-                        ctx.client.reply(&ctx.project, number, &id, &body).await?;
-                        if resolve {
-                            ctx.client
-                                .set_resolved(&ctx.project, number, &id, true)
-                                .await?;
-                        }
-                        Ok(())
-                    }
-                    (PostRequest::New(position), false) => {
-                        ctx.client
-                            .comment(&ctx.project, number, &body, position.as_ref())
-                            .await
-                    }
-                    (PostRequest::Reply(id), true) => {
-                        let target = forge::DraftTarget::Reply {
-                            discussion_id: &id,
-                            resolve,
-                        };
-                        ctx.client
-                            .add_draft(&ctx.project, number, handle.as_ref(), &body, target)
-                            .await
-                    }
-                    (PostRequest::New(position), true) => {
-                        let target = match position.as_ref() {
-                            Some(position) => forge::DraftTarget::Line(position),
-                            None => forge::DraftTarget::General,
-                        };
-                        ctx.client
-                            .add_draft(&ctx.project, number, handle.as_ref(), &body, target)
-                            .await
-                    }
-                }
-            })
-            .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = None;
-                match result {
-                    Ok(()) => {
-                        if this
-                            .composer
-                            .as_ref()
-                            .is_some_and(|c| c.input.entity_id() == composer_id)
-                        {
-                            this.composer = None;
-                        }
-                        if to_review {
-                            this.load_pending(cx);
-                        } else {
-                            this.load_discussions(cx);
-                            this.push_watch.last_check = None;
-                            this.check_for_push(cx);
-                        }
-                    }
-                    Err(err) => {
-                        log::warn!("posting a comment: {err}");
-                        let title = if to_review {
-                            tr().draft_failed.clone()
-                        } else {
-                            tr().comment_failed.clone()
-                        };
-                        let message: SharedString = match err {
-                            forge::Error::DraftLineIgnored => {
-                                this.load_pending(cx);
-                                tr().draft_line_ignored.clone()
-                            }
-                            err => err.to_string().into(),
-                        };
-                        window.push_notification(Notification::error(message).title(title), cx);
-                    }
-                }
-                this.rebuild_annotations();
-                cx.notify();
-            });
-        })
-        .detach();
+        let outgoing = outgoing::Outgoing::new(
+            body,
+            composer.target.clone(),
+            request,
+            to_review,
+            composer.resolve,
+        );
+        self.composer = None;
+        self.queue_outgoing(outgoing, window, cx);
     }
 
     pub fn set_resolved(
@@ -2528,7 +2531,8 @@ fn context_lines(cx: &App) -> Option<usize> {
     (!settings(cx).show_whole_file).then_some(FOLD_CONTEXT)
 }
 
-enum PostRequest {
+#[derive(Clone)]
+pub(super) enum PostRequest {
     Reply(String),
     New(Option<forge::NewPosition>),
 }

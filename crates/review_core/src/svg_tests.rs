@@ -2,7 +2,7 @@ use std::io::Write as _;
 
 use rstest::rstest;
 
-use crate::svg::{SvgError, check_svg};
+use crate::svg::{SvgError, check_svg, svg_canvas};
 
 const LIMIT: u64 = 1024 * 1024;
 const PIXELS: u64 = 50_000_000;
@@ -163,4 +163,19 @@ fn refuses_what_is_not_svg_text() {
     );
     let not_xml = check(b"<svg".to_vec());
     assert!(matches!(not_xml, Err(SvgError::Xml(_))), "{not_xml:?}");
+}
+
+#[rstest]
+#[case::width_height(r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="20"/>"#, Some((120., 20.)))]
+#[case::px_units(r#"<svg xmlns="http://www.w3.org/2000/svg" width="120px" height="20px"/>"#, Some((120., 20.)))]
+#[case::view_box(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 150"/>"#, Some((300., 150.)))]
+#[case::width_and_view_box(r#"<svg xmlns="http://www.w3.org/2000/svg" width="600" viewBox="0,0,300,150"/>"#, Some((600., 300.)))]
+#[case::huge(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100000" height="100000"/>"#, Some((100000., 100000.)))]
+#[case::percent(
+    r#"<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%"/>"#,
+    None
+)]
+#[case::not_xml("hello", None)]
+fn the_canvas_size_is_read_from_the_root(#[case] text: &str, #[case] expected: Option<(f64, f64)>) {
+    assert_eq!(svg_canvas(text.as_bytes()), expected);
 }

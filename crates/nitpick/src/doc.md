@@ -36,7 +36,7 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   observer that keeps it applied, hover previews, `syntax_palette_names`; hidden-file
   patterns (`hidden_files` for every repository, `repo_hidden_files` keyed by the work
   tree's path), `HideScope`, `add_hide_pattern`; `collapse_viewed_folders`, `tree_comments`, `strike_viewed`; diff display (`show_whole_file`,
-  `WrapLines`); the comments sheet's order (`CommentSort`, newest first by default); the diff's `split_ratio` and
+  `WrapLines`, `markdown_rendered`); the comments sheet's order (`CommentSort`, newest first by default); the diff's `split_ratio` and
   `fit_split_ratio` (each column at least `SPLIT_MIN_COLUMN`, 50/50 when the area is
   narrower); `AgentSettings` (the assistant: `enabled`, `auto_overview`, `active`, per-profile
   `commands` and `models`, `custom` agents, `instructions` (the user's own text for every
@@ -106,8 +106,12 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
 - `zoom.rs` — the zoom actions (code text size, global handlers so they work with nothing
   focused) and re-applying the theme when `ui_scale` or `code_zoom` change.
 - `keymap.rs` — `COMMANDS`, the registry of every user-facing shortcut (id, group, key
-  context, default keys with `secondary-` for ⌘/Ctrl, action, title); `init` and `apply`
-  build the live keymap; `keys`, `conflict`, `assign`, `reset` for the settings screen. Actions
+  context, default keys with `secondary-` for ⌘/Ctrl, action, title); groups Review, Tree,
+  Comment (the comment editor's formatting, context `CommentEditor`) and Window, one block
+  each on the Shortcuts page; `init` and `apply`
+  build the live keymap; `keys`, `conflict`, `assign`, `reset` for the settings screen;
+  `needs_modifier` refuses a bare key for a Window or Comment command (it would fire
+  anywhere, or eat typing). Actions
   that carry data (`OpenDiffLink`, dispatched by a click on an assistant link) are not commands.
 - `keymap_tests.rs` — defaults parse on every OS and never repeat a key in one context.
 - `shortcut_dialog.rs` — the dialog that records a new shortcut (`ShortcutRecorder`), and

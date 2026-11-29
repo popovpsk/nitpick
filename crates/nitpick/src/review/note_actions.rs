@@ -13,6 +13,7 @@ pub struct NoteEdit {
     pub discussion_id: String,
     pub note_id: u64,
     pub input: Entity<TextareaState>,
+    pub editor: Entity<super::comment_editor::CommentEditor>,
     _submit: Subscription,
 }
 
@@ -95,10 +96,16 @@ impl ReviewView {
                 this.save_edit(window, cx);
             }
         });
+        let editor = {
+            let input = input.clone();
+            let images = self.images.clone();
+            cx.new(|cx| super::comment_editor::CommentEditor::new(input, None, images, cx))
+        };
         self.editing = Some(NoteEdit {
             discussion_id,
             note_id,
             input,
+            editor,
             _submit: submit,
         });
         cx.notify();

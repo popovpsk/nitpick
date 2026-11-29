@@ -11,7 +11,10 @@ Not here: which URLs are wanted and the in-memory URL → image map the UI reads
 ## Files
 
 - `lib.rs` — `Auth` (`gitlab` / `github`: the token header for one origin, `applies_to`),
-  `Downloader::fetch`, `normalize`, `Cache` (`read` with a freshness flag, `write`), `Error`.
+  `Downloader::fetch` (avatars, `MAX_BYTES`) and `fetch_guarded` (the caller's cap, and a
+  `Hop` per request: `Token` sends the token when the origin matches, `Plain` never does,
+  `Refuse` stops with `Error::Refused`; the app's comment images use it), `normalize`, `Cache`
+  (`read` with a freshness flag, `write`), `Error`.
 - `tests.rs` — normalizing, refusals, cache keys and age, token scoping and redirects on
   `wiremock` servers.
 
@@ -26,7 +29,9 @@ Not here: which URLs are wanted and the in-memory URL → image map the UI reads
   `/uploads` takes only a browser session, never a token, and the API has no endpoint for
   the file). A `text/html` 2xx answer is `WebPage`. `Error::is_temporary` (network, 5xx, 429)
   says whether trying again later can help.
-- A body over `MAX_BYTES` (2 MB) is refused, by `Content-Length` and while streaming. A
+- Redirects are followed by hand for every request, at most five hops, each one checked
+  again (scheme, the caller's `Hop`, the token's origin).
+- A body over `MAX_BYTES` (2 MB), or `fetch_guarded`'s cap, is refused, by `Content-Length` and while streaming. A
   picture over `MAX_PIXELS` is refused from its header before decoding, so a small file with
   huge dimensions never allocates the bitmap. The picture is cropped to its centred square
   before scaling, so a 1×N strip never scales its long side up into a huge buffer. Animated

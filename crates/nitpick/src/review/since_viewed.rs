@@ -315,6 +315,7 @@ impl ReviewView {
         if self.current_file != Some(file) {
             self.show_file(file, cx);
         }
+        self.show_markdown_code(cx);
         let Some(shown) = self.shown_position(&position) else {
             return;
         };

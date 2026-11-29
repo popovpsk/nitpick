@@ -1,0 +1,213 @@
+use rstest::rstest;
+
+use crate::md_diff::{Document, MdDiff, RowKind, diff, inject_marks};
+
+fn sources(document: &Document) -> Vec<&str> {
+    (0..document.blocks.len())
+        .map(|ix| document.source(ix))
+        .collect()
+}
+
+fn kinds(diff: &MdDiff) -> Vec<RowKind> {
+    diff.rows.iter().map(|row| row.kind).collect()
+}
+
+fn marked_new(diff: &MdDiff, row: usize) -> String {
+    let row = &diff.rows[row];
+    inject_marks(diff.new.source(row.new.unwrap()), &row.new_marks, "[", "]")
+}
+
+fn marked_old(diff: &MdDiff, row: usize) -> String {
+    let row = &diff.rows[row];
+    inject_marks(diff.old.source(row.old.unwrap()), &row.old_marks, "[", "]")
+}
+
+#[test]
+fn top_level_blocks_and_list_items_are_separate() {
+    let doc = Document::parse("# Title\n\nSome text\nwrapped.\n\n- one\n- two\n\n> quote\n");
+    assert_eq!(
+        sources(&doc),
+        vec![
+            "# Title",
+            "Some text\nwrapped.",
+            "- one",
+            "- two",
+            "> quote"
+        ]
+    );
+    let lines: Vec<_> = doc.blocks.iter().map(|b| b.lines.clone()).collect();
+    assert_eq!(lines, vec![1..2, 3..5, 6..7, 7..8, 9..10]);
+}
+
+#[test]
+fn consecutive_definitions_form_one_code_block_and_follow_every_block() {
+    let doc = Document::parse("See [docs][1].\n\n[1]: https://a.io\n[2]: https://b.io\n");
+    assert_eq!(
+        sources(&doc),
+        vec!["See [docs][1].", "[1]: https://a.io\n[2]: https://b.io"]
+    );
+    assert_eq!(doc.blocks[1].as_code, Some(""));
+    assert_eq!(
+        doc.render_text(0, &[], "", ""),
+        "See [docs][1].\n\n[1]: https://a.io\n[2]: https://b.io\n"
+    );
+    assert_eq!(
+        doc.render_text(1, &[], "", ""),
+        "```\n[1]: https://a.io\n[2]: https://b.io\n```"
+    );
+}
+
+#[test]
+fn front_matter_is_shown_as_code() {
+    let doc = Document::parse("---\ntitle: x\n---\n\n# Hi\n");
+    assert_eq!(doc.blocks[0].as_code, Some("yaml"));
+    assert_eq!(doc.blocks.len(), 2);
+}
+
+#[test]
+fn a_code_fence_inside_code_gets_a_longer_fence() {
+    let doc = Document::parse("<!-- ```` -->\n");
+    assert_eq!(
+        doc.render_text(0, &[], "", ""),
+        "`````html\n<!-- ```` -->\n`````"
+    );
+}
+
+#[test]
+fn unchanged_blocks_pair_up_and_edits_are_found() {
+    let old = "# Title\n\nFirst paragraph here.\n\nSecond one stays.\n\nGone entirely.\n";
+    let new = "# Title\n\nFirst paragraph changed here.\n\nSecond one stays.\n\n## New section\n";
+    let result = diff(old, new);
+    assert_eq!(
+        kinds(&result),
+        vec![
+            RowKind::Same,
+            RowKind::Changed,
+            RowKind::Same,
+            RowKind::Removed,
+            RowKind::Added
+        ]
+    );
+    assert_eq!(marked_new(&result, 1), "First paragraph [changed] here.");
+    assert_eq!(marked_old(&result, 1), "First paragraph here.");
+    assert_eq!(result.changed_rows().collect::<Vec<_>>(), vec![1, 3, 4]);
+}
+
+#[test]
+fn an_inserted_list_item_does_not_disturb_its_neighbours() {
+    let result = diff("- a\n- c\n", "- a\n- b\n- c\n");
+    assert_eq!(
+        kinds(&result),
+        vec![RowKind::Same, RowKind::Added, RowKind::Same]
+    );
+}
+
+#[test]
+fn renumbering_an_ordered_list_is_not_a_change() {
+    let result = diff("1. a\n2. c\n", "1. a\n2. b\n3. c\n");
+    assert_eq!(
+        kinds(&result),
+        vec![RowKind::Same, RowKind::Added, RowKind::Same]
+    );
+}
+
+#[rstest]
+#[case::inside_emphasis(
+    "Text with *old* word.",
+    "Text with *new* word.",
+    "Text with *new* word."
+)]
+#[case::inside_code("Run `old` now.", "Run `new` now.", "Run `new` now.")]
+#[case::plain_words("A quick fox.", "A slow fox.", "A [slow] fox.")]
+#[case::adjacent_words_merge("Keep this.", "Keep all of this.", "Keep [all of] this.")]
+#[case::link_text_is_left_alone("See [old](x) now.", "See [new](x) now.", "See [new](x) now.")]
+#[case::unicode("Привет мир.", "Привет новый мир.", "Привет [новый] мир.")]
+#[case::escapes_stay_whole(r"A \* b c.", r"A \* d c.", r"A \* [d] c.")]
+fn word_marks_stay_inside_plain_text(#[case] old: &str, #[case] new: &str, #[case] expected: &str) {
+    let result = diff(old, new);
+    assert_eq!(kinds(&result), vec![RowKind::Changed]);
+    assert_eq!(marked_new(&result, 0), expected);
+}
+
+#[test]
+fn unrelated_replacements_are_a_removal_and_an_addition() {
+    let result = diff(
+        "Completely different words over here.\n",
+        "Nothing in common at all, honestly.\n",
+    );
+    assert_eq!(kinds(&result), vec![RowKind::Removed, RowKind::Added]);
+}
+
+#[test]
+fn unchanged_html_comments_are_not_shown_but_changed_ones_are() {
+    assert!(
+        diff("<!-- a -->\n\nText\n", "<!-- a -->\n\nText\n")
+            .rows
+            .iter()
+            .all(|row| row.new != Some(0))
+    );
+    let changed = diff("<!-- a -->\n", "<!-- b -->\n");
+    assert!(!changed.rows.is_empty());
+    assert_eq!(changed.new.blocks[0].as_code, Some("html"));
+}
+
+#[test]
+fn added_and_deleted_files_are_all_one_kind() {
+    assert_eq!(kinds(&diff("", "# A\n\nB\n")), vec![RowKind::Added; 2]);
+    assert_eq!(kinds(&diff("# A\n\nB\n", "")), vec![RowKind::Removed; 2]);
+}
+
+#[test]
+fn marks_are_injected_in_order() {
+    assert_eq!(
+        inject_marks("one two three", &[0..3, 8..13], "<m>", "</m>"),
+        "<m>one</m> two <m>three</m>"
+    );
+}
+
+#[rstest]
+#[case::version("2.0 is the current release.\n", "3.0 is the current release.\n")]
+#[case::percent("10.5% of users.\n", "12.5% of users.\n")]
+fn a_paragraph_starting_with_a_number_is_compared_as_written(#[case] old: &str, #[case] new: &str) {
+    assert_eq!(kinds(&diff(old, new)), vec![RowKind::Changed]);
+}
+
+#[test]
+fn an_html_entity_is_never_split_by_a_mark() {
+    let result = diff("Tom &amp; Jerry.\n", "Tom &lt; Jerry.\n");
+    assert_eq!(kinds(&result), vec![RowKind::Changed]);
+    assert_eq!(marked_new(&result, 0), "Tom &lt; Jerry.");
+}
+
+#[test]
+fn block_lines_come_from_the_parser_without_trailing_blank_lines() {
+    let doc = Document::parse("a\n\n- x\n  y\n\n\n[1]: u\n[2]: v\n\n");
+    let lines: Vec<_> = doc.blocks.iter().map(|b| b.lines.clone()).collect();
+    assert_eq!(lines, vec![1..2, 3..5, 7..9]);
+}
+
+#[test]
+fn a_large_document_diffs_quickly() {
+    let paragraph =
+        |n: usize, word: &str| format!("Paragraph {n} says {word} many words here.\n\n");
+    let old: String = (0..5_000).map(|n| paragraph(n, "old")).collect();
+    let new: String = (0..5_000).map(|n| paragraph(n, "new")).collect();
+    let started = std::time::Instant::now();
+    let result = diff(&old, &new);
+    assert_eq!(result.rows.len(), 5_000);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[test]
+fn lines_find_their_block_and_blocks_their_row() {
+    let result = diff("# A\n\nold text\n", "# A\n\nnew text\n\nmore\n");
+    assert_eq!(
+        (0..7)
+            .map(|line| result.new.block_at_line(line))
+            .collect::<Vec<_>>(),
+        vec![None, Some(0), None, Some(1), None, Some(2), None]
+    );
+    let (old, new) = result.rows_by_block();
+    assert_eq!(old, vec![Some(0), Some(1)]);
+    assert_eq!(new, vec![Some(0), Some(1), Some(2)]);
+}
