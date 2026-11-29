@@ -5,6 +5,7 @@ use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use regex::{Regex, RegexBuilder};
 
 pub const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_BRACE_PATTERNS: usize = 256;
 pub const MAX_WALK_FILES: usize = 200_000;
 const BINARY_PROBE: usize = 8192;
 const MAX_LINE_CHARS: usize = 2000;
@@ -180,7 +181,7 @@ impl Filter {
             None => (false, pattern),
         };
         let mut builder = GlobSetBuilder::new();
-        for part in expand_braces(pattern) {
+        for part in expand_braces(pattern)? {
             builder.add(glob(&part)?);
         }
         let set = builder.build().map_err(|error| error.to_string())?;
@@ -247,29 +248,38 @@ fn glob(pattern: &str) -> Result<Glob, String> {
         .map_err(|error| format!("invalid glob `{pattern}`: {error}"))
 }
 
-pub fn expand_braces(pattern: &str) -> Vec<String> {
-    let Some(open) = pattern.find('{') else {
-        return vec![pattern.to_owned()];
-    };
-    let Some(close) = pattern[open..].find('}').map(|end| open + end) else {
-        return vec![pattern.to_owned()];
-    };
-    let (head, body, tail) = (
-        &pattern[..open],
-        &pattern[open + 1..close],
-        &pattern[close + 1..],
-    );
-    if !body.contains(',') {
-        return vec![pattern.to_owned()];
+pub fn expand_braces(pattern: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    if expand_into(pattern, &mut out) {
+        Ok(out)
+    } else {
+        Err(format!(
+            "`{pattern}` expands to more than {MAX_BRACE_PATTERNS} patterns"
+        ))
     }
+}
+
+fn expand_into(pattern: &str, out: &mut Vec<String>) -> bool {
+    let expanded = pattern.find('{').and_then(|open| {
+        let close = open + pattern[open..].find('}')?;
+        let body = &pattern[open + 1..close];
+        body.contains(',')
+            .then(|| (&pattern[..open], body, &pattern[close + 1..]))
+    });
+    let Some((head, body, tail)) = expanded else {
+        if out.len() >= MAX_BRACE_PATTERNS {
+            return false;
+        }
+        out.push(pattern.to_owned());
+        return true;
+    };
     body.split(',')
-        .flat_map(|choice| expand_braces(&format!("{head}{choice}{tail}")))
-        .collect()
+        .all(|choice| expand_into(&format!("{head}{choice}{tail}"), out))
 }
 
 pub fn path_matcher(pattern: &str) -> Result<GlobSet, String> {
     let mut builder = GlobSetBuilder::new();
-    for part in expand_braces(pattern) {
+    for part in expand_braces(pattern)? {
         builder.add(
             GlobBuilder::new(&part)
                 .literal_separator(true)
@@ -354,8 +364,14 @@ pub fn read_text(path: &Path) -> Text {
         Err(error) => return Text::Unreadable(error.to_string()),
     };
     let mut bytes = Vec::new();
-    if let Err(error) = file.take(MAX_FILE_BYTES).read_to_end(&mut bytes) {
+    if let Err(error) = file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes) {
         return Text::Unreadable(error.to_string());
+    }
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Text::Unreadable(format!(
+            "the file is over {} MiB",
+            MAX_FILE_BYTES / (1024 * 1024)
+        ));
     }
     text_of(bytes)
 }

@@ -56,7 +56,10 @@ fn sample() -> tempfile::TempDir {
 #[case::blame(&["blame", "-L", "1,5", "src/lib.rs"])]
 #[case::pickaxe(&["log", "-Sneedle"])]
 #[case::oneline_is_not_output(&["log", "--oneline"])]
-#[case::a_path_after_dashes(&["log", "--", "--output"])]
+#[case::a_dashed_path_spelled_as_a_path(&["log", "--", "./--output"])]
+#[case::a_count(&["log", "-5", "--oneline"])]
+#[case::context_with_line_numbers(&["grep", "-n3", "foo"])]
+#[case::short_status(&["status", "--short"])]
 fn read_only_git_commands_pass(#[case] args: &[&str]) {
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
     assert_eq!(git::check_git(&args), Ok(()));
@@ -79,6 +82,13 @@ fn read_only_git_commands_pass(#[case] args: &[&str]) {
 #[case::grep_patterns(&["grep", "-f", "/etc/hosts"])]
 #[case::orderfile(&["log", "--orderfile=/etc/hosts"])]
 #[case::pathspec_file(&["log", "--pathspec-from-file=/etc/hosts"])]
+#[case::output_after_dashes(&["log", "--", "--output=/tmp/x"])]
+#[case::output_after_a_value_that_is_dashes(&["log", "--decorate-refs", "--", "--output=/tmp/x"])]
+#[case::pager_after_a_pattern_that_is_dashes(&["grep", "-e", ".", "-e", "--", "-Otouch x"])]
+#[case::pager_after_a_count(&["grep", "-1Otouch x", "hello"])]
+#[case::pattern_file_after_a_count(&["grep", "-E", "-3f/etc/hosts"])]
+#[case::verbose_status(&["status", "-v"])]
+#[case::abbreviated_verbose_status(&["status", "--verb"])]
 #[case::nothing(&[])]
 fn other_git_commands_are_refused(#[case] args: &[&str]) {
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
@@ -516,8 +526,36 @@ fn smart_case_and_fixed_strings_compile() {
 
 #[test]
 fn braces_expand_into_alternatives() {
-    assert_eq!(expand_braces("*.{ts,tsx}"), ["*.ts", "*.tsx"]);
-    assert_eq!(expand_braces("plain"), ["plain"]);
+    assert_eq!(expand_braces("*.{ts,tsx}").unwrap(), ["*.ts", "*.tsx"]);
+    assert_eq!(expand_braces("plain").unwrap(), ["plain"]);
+    assert_eq!(expand_braces("{a,b}{c,d}").unwrap().len(), 4);
+}
+
+#[test]
+fn brace_expansion_stops_at_its_limit() {
+    let bomb = "{a,b}".repeat(40);
+    let error = expand_braces(&bomb).unwrap_err();
+    assert!(error.contains("more than 256 patterns"), "{error}");
+    let repo = sample();
+    let ran = call(
+        repo.path(),
+        "Bash",
+        json!({"command": format!("rg --files -g '{bomb}'")}),
+    );
+    assert!(
+        ran.output.contains("more than 256 patterns"),
+        "{}",
+        ran.output
+    );
+}
+
+#[test]
+fn a_file_over_the_read_limit_is_refused_whole() {
+    let repo = sample();
+    let big = vec![b'a'; 16 * 1024 * 1024 + 10];
+    std::fs::write(repo.path().join("big.txt"), big).unwrap();
+    let read = call(repo.path(), "Read", json!({"file_path": "big.txt"}));
+    assert!(read.output.contains("over 16 MiB"), "{}", read.output);
 }
 
 #[cfg(unix)]

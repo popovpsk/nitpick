@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
 use markdown::mdast::Node;
@@ -9,6 +11,7 @@ const MAX_PAIRING_WORK: usize = 256;
 const BUDGET: Duration = Duration::from_millis(1500);
 const PAIR_BUDGET: Duration = Duration::from_millis(20);
 const WORD_BUDGET: Duration = Duration::from_millis(50);
+pub const MAX_NESTING: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
@@ -23,7 +26,7 @@ pub struct Block {
 pub struct Document {
     pub text: String,
     pub blocks: Vec<Block>,
-    definitions: String,
+    definitions: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +61,11 @@ impl Document {
             text: text.to_string(),
             ..Document::default()
         };
-        let Ok(root) = markdown::to_mdast(text, &options) else {
+        let parsed = (nesting(text) <= MAX_NESTING)
+            .then(|| catch_unwind(AssertUnwindSafe(|| markdown::to_mdast(text, &options))).ok())
+            .flatten()
+            .and_then(Result::ok);
+        let Some(root) = parsed else {
             if !text.trim().is_empty() {
                 document.push(0..text.len(), 1, None, Vec::new(), false);
             }
@@ -78,9 +85,15 @@ impl Document {
                         }
                     }
                 }
-                Node::Definition(_) => {
-                    document.definitions.push_str(&text[source.clone()]);
-                    document.definitions.push('\n');
+                Node::Definition(definition) => {
+                    let label = definition
+                        .label
+                        .as_deref()
+                        .unwrap_or(&definition.identifier);
+                    document
+                        .definitions
+                        .entry(label_key(label))
+                        .or_insert_with(|| text[source.clone()].trim_end().to_owned());
                     match document.blocks.last_mut() {
                         Some(last) if previous_definition => {
                             last.source.end = source.start + text[source].trim_end().len();
@@ -153,9 +166,20 @@ impl Document {
             return format!("{fence}{language}\n{source}\n{fence}");
         }
         let mut text = inject_marks(source, marks, open, close);
-        if !self.definitions.is_empty() {
+        let mut used: Vec<&str> = Vec::new();
+        for label in bracketed(source) {
+            if let Some(definition) = self.definitions.get(&label_key(label))
+                && !used.contains(&definition.as_str())
+            {
+                used.push(definition);
+            }
+        }
+        if !used.is_empty() {
             text.push_str("\n\n");
-            text.push_str(&self.definitions);
+            for definition in used {
+                text.push_str(definition);
+                text.push('\n');
+            }
         }
         text
     }
@@ -434,6 +458,76 @@ fn collect_runs(node: &Node, base: usize, runs: &mut Vec<Range<usize>>) {
             (false, _) => collect_runs(child, base, runs),
         }
     }
+}
+
+fn nesting(text: &str) -> usize {
+    text.lines().map(line_nesting).max().unwrap_or(0)
+}
+
+fn line_nesting(line: &str) -> usize {
+    let bytes = line.as_bytes();
+    let (mut quotes, mut markers, mut indent, mut marker_indent) = (0, 0, 0, 0);
+    let mut at = 0;
+    let spaced = |at: usize| matches!(bytes.get(at), Some(b' ' | b'\t'));
+    while let Some(&byte) = bytes.get(at) {
+        match byte {
+            b'>' => quotes += 1,
+            b' ' => indent += 1,
+            b'\t' => indent += 4,
+            b'-' | b'*' | b'+' if spaced(at + 1) => {
+                markers += 1;
+                marker_indent = indent;
+            }
+            b'0'..=b'9' => {
+                let digits = bytes[at..]
+                    .iter()
+                    .take_while(|b| b.is_ascii_digit())
+                    .count();
+                let next = at + digits;
+                if !matches!(bytes.get(next), Some(b'.' | b')')) || !spaced(next + 1) {
+                    break;
+                }
+                markers += 1;
+                marker_indent = indent;
+                at = next;
+            }
+            _ => break,
+        }
+        at += 1;
+    }
+    if markers > 0 {
+        quotes + markers + marker_indent / 2
+    } else {
+        quotes
+    }
+}
+
+fn label_key(label: &str) -> String {
+    label
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn bracketed(source: &str) -> Vec<&str> {
+    let mut open: Vec<usize> = Vec::new();
+    let mut found = Vec::new();
+    let mut escaped = false;
+    for (at, c) in source.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '[' => open.push(at + 1),
+            ']' => {
+                if let Some(start) = open.pop() {
+                    found.push(&source[start..at]);
+                }
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 fn newlines(text: &str) -> u32 {

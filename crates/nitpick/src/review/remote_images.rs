@@ -22,6 +22,8 @@ const SHOWN_SIDE: u32 = 2_048;
 const MAX_SVG_SIDE: f64 = 4_096.;
 const MAX_SVG_AREA: f64 = 4_000_000.;
 const SESSION_BUDGET: u64 = 256 * 1024 * 1024;
+const SVG_DEFAULT_SIDE: f64 = 100.;
+const SVG_DRAWN_BYTES_PER_PX: f64 = 16.;
 
 static DECODED: AtomicU64 = AtomicU64::new(0);
 static NEXT_BASE: AtomicU64 = AtomicU64::new(1);
@@ -169,7 +171,7 @@ impl Asset for RemoteImage {
             })
             .await
             .map_err(|err| failed(err.into()))?;
-            let image = decode(bytes, svg).map_err(failed)?;
+            let (image, reservation) = decode(bytes, svg).map_err(failed)?;
             let size = (0..image.frame_count())
                 .map(|frame| {
                     let size = image.size(frame);
@@ -178,7 +180,7 @@ impl Asset for RemoteImage {
                         * 4
                 })
                 .sum::<u64>();
-            DECODED.fetch_add(size, Ordering::Relaxed);
+            reservation.settle(size);
             Ok(image)
         }
     }
@@ -190,15 +192,47 @@ fn looks_like_svg(bytes: &[u8]) -> bool {
     text.starts_with(&[0x1f, 0x8b]) || start.is_some_and(|ix| text[ix] == b'<')
 }
 
-fn decode(bytes: Vec<u8>, svg: SvgRenderer) -> anyhow::Result<Arc<RenderImage>> {
+struct Reservation(u64);
+
+impl Reservation {
+    fn take(bytes: u64) -> anyhow::Result<Self> {
+        let before = DECODED.fetch_add(bytes, Ordering::Relaxed);
+        if before.saturating_add(bytes) > SESSION_BUDGET {
+            DECODED.fetch_sub(bytes, Ordering::Relaxed);
+            bail!("the session's image memory is used up");
+        }
+        Ok(Self(bytes))
+    }
+
+    fn settle(mut self, actual: u64) {
+        let reserved = std::mem::take(&mut self.0);
+        if actual >= reserved {
+            DECODED.fetch_add(actual - reserved, Ordering::Relaxed);
+        } else {
+            DECODED.fetch_sub(reserved - actual, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        DECODED.fetch_sub(self.0, Ordering::Relaxed);
+    }
+}
+
+fn decode(bytes: Vec<u8>, svg: SvgRenderer) -> anyhow::Result<(Arc<RenderImage>, Reservation)> {
     if looks_like_svg(&bytes) {
         let checked = review_core::check_svg(bytes, MAX_BYTES as u64, MAX_PIXELS)?;
-        if let Some((width, height)) = review_core::svg_canvas(&checked)
+        let canvas = review_core::svg_canvas(&checked);
+        if let Some((width, height)) = canvas
             && (width > MAX_SVG_SIDE || height > MAX_SVG_SIDE || width * height > MAX_SVG_AREA)
         {
             bail!("the SVG canvas is {width}×{height}, too large to draw");
         }
-        return Image::from_bytes(ImageFormat::Svg, checked).to_image_data(svg);
+        let (width, height) = canvas.unwrap_or((SVG_DEFAULT_SIDE, SVG_DEFAULT_SIDE));
+        let reservation = Reservation::take((width * height * SVG_DRAWN_BYTES_PER_PX) as u64)?;
+        let image = Image::from_bytes(ImageFormat::Svg, checked).to_image_data(svg)?;
+        return Ok((image, reservation));
     }
     let reader = image::ImageReader::new(Cursor::new(&bytes)).with_guessed_format()?;
     let format = reader
@@ -208,6 +242,7 @@ fn decode(bytes: Vec<u8>, svg: SvgRenderer) -> anyhow::Result<Arc<RenderImage>> 
     if width > MAX_SIDE || height > MAX_SIDE || u64::from(width) * u64::from(height) > MAX_PIXELS {
         bail!("the image is {width}×{height}, too large to decode");
     }
+    let reservation = Reservation::take(u64::from(width) * u64::from(height) * 4)?;
     let passed = match format {
         image::ImageFormat::Png => Some(ImageFormat::Png),
         image::ImageFormat::Jpeg => Some(ImageFormat::Jpeg),
@@ -221,7 +256,8 @@ fn decode(bytes: Vec<u8>, svg: SvgRenderer) -> anyhow::Result<Arc<RenderImage>> 
         Some(format) if width.max(height) <= SHOWN_SIDE => (format, bytes),
         _ => (ImageFormat::Png, shrunk_png(&bytes)?),
     };
-    Image::from_bytes(format, bytes).to_image_data(svg)
+    let image = Image::from_bytes(format, bytes).to_image_data(svg)?;
+    Ok((image, reservation))
 }
 
 fn shrunk_png(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {

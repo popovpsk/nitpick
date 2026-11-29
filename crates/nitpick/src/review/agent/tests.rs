@@ -1446,14 +1446,29 @@ fn a_new_conversation_leaves_a_session_another_window_holds() {
     let mine = stored_session("clear-mine", true, "fp");
     let theirs = stored_session("clear-theirs", true, "fp");
     let held = Claim::acquire("clear-theirs", 2).unwrap();
-    assert_eq!(logic::clearable(Some(&mine)).as_deref(), Some("clear-mine"));
-    assert_eq!(logic::clearable(Some(&theirs)), None);
-    assert_eq!(logic::clearable(None), None);
+    assert_eq!(
+        logic::clearable(Some(&mine), 1).as_deref(),
+        Some("clear-mine")
+    );
+    assert_eq!(logic::clearable(Some(&theirs), 1), None);
+    assert_eq!(logic::clearable(None, 1), None);
     drop(held);
     assert_eq!(
-        logic::clearable(Some(&theirs)).as_deref(),
+        logic::clearable(Some(&theirs), 1).as_deref(),
         Some("clear-theirs")
     );
+}
+
+#[test]
+fn a_new_conversation_clears_the_session_its_own_window_is_still_retiring() {
+    let retiring = stored_session("clear-retiring", true, "fp");
+    let held = Claim::acquire("clear-retiring", 7).unwrap();
+    assert_eq!(
+        logic::clearable(Some(&retiring), 7).as_deref(),
+        Some("clear-retiring")
+    );
+    assert_eq!(logic::clearable(Some(&retiring), 8), None);
+    drop(held);
 }
 
 const OLD_HEAD: &str = "1111111111111111111111111111111111111111";

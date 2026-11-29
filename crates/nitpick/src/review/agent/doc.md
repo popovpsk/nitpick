@@ -26,7 +26,7 @@ means and keeps the pending selection.
   (`maybe_restore`, `on_history`, `finish_restore`), the event pump and `apply_event`, session
   binding and its stored state, failure recovery, row bookkeeping, `init`, scratch folders,
   `retire`.
-- `claims.rs` — the process-wide set of session ids held by a window (`Claim`, `is_held`,
+- `claims.rs` — the process-wide set of session ids held by a window (`Claim`, `is_held`, `is_held_by_other`,
   `next_owner`).
 - `logic.rs` — the pure decisions: `OverviewState`, `overview_state`, `load_action`, `Request`,
   `compose` / `compose_chat`, `no_blocks` (the threshold before a request), `written_blocks`
@@ -38,7 +38,7 @@ means and keeps the pending selection.
   `commit_inputs`, `discussion_input`, `assemble`), `review_key`, `local_head`,
   `resolve_workdir`, `language_name`.
 - `messages.rs` — `Role`, `Kind`, `Message` (with an optional one-line `marker` drawn instead
-  of its markdown), `agent_markdown` (the link hook and click handler), row rendering
+  of its markdown), `agent_markdown` and `guard_links` (the link hook and click handler), row rendering
   (`render_row`, the progress row).
 - `card.rs` — the pinned overview card: `CardView` and its rows built from the review's
   `OverviewCard` (`from_card`, with sizes and progress) or from the streamed parse
@@ -307,7 +307,8 @@ means and keeps the pending selection.
   automatic attempts until the settings change or the panel is opened (which re-checks).
 - "New conversation" (title row) clears the window's messages and binding and deletes every
   profile's stored session id for the review, except an id another window holds
-  (`logic::clearable`), so that window's thread stays continuable after a restart; it does not start an overview by itself; it is
+  (`logic::clearable` with the window's owner: its own claim, still held while the old process
+  retires, does not count), so that window's thread stays continuable after a restart; it does not start an overview by itself; it is
   also the way out of `ContextTooLong`.
 - `agent::process::prewarm()`, the pruning of stale stored session ids (`prune_agent`, once at
   startup like the avatar cache's) and the scratch sweep run from `init`, called from `main`.
@@ -359,7 +360,8 @@ means and keeps the pending selection.
 
 ### Links
 
-- `agent_markdown` is the one place where assistant and user markdown gets its link handling.
+- `guard_links` is the one place where model-written markdown gets its link handling:
+  `agent_markdown` (messages) and the card's gist and reasons go through it.
   gpui-base hands the link target to `TextView::on_link_click` exactly as written (the parser
   keeps `diff:` destinations and percent escapes untouched), and without a handler it would call
   `App::open_url` for any scheme, so the handler is always set. `diff:` links are dispatched as

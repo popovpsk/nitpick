@@ -532,20 +532,24 @@ impl ReviewView {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("{}/{}", row.progress.viewed, row.progress.total))
+                    .children(row.progress_label.clone())
                     .into_any_element(),
             )
         } else {
             None
         };
-        let comments = (row.comments > 0 && settings(cx).tree_comments).then(|| {
-            h_flex()
-                .gap_0p5()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(Icon::new(Icons::MessageSquare).xsmall())
-                .child(row.comments.to_string())
-        });
+        let comments = row
+            .comments_label
+            .clone()
+            .filter(|_| settings(cx).tree_comments)
+            .map(|count| {
+                h_flex()
+                    .gap_0p5()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(Icon::new(Icons::MessageSquare).xsmall())
+                    .child(count)
+            });
         let background = if selected {
             Some(theme.list_active)
         } else if row.found {
@@ -725,7 +729,7 @@ impl ReviewView {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("{}/{}", row.progress.viewed, row.progress.total))
+                    .children(row.progress_label.clone())
                     .into_any_element(),
             )
         } else if row.partial {
@@ -733,14 +737,18 @@ impl ReviewView {
         } else {
             None
         };
-        let comments = (row.comments > 0 && settings(cx).tree_comments).then(|| {
-            h_flex()
-                .gap_0p5()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(Icon::new(Icons::MessageSquare).xsmall())
-                .child(row.comments.to_string())
-        });
+        let comments = row
+            .comments_label
+            .clone()
+            .filter(|_| settings(cx).tree_comments)
+            .map(|count| {
+                h_flex()
+                    .gap_0p5()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(Icon::new(Icons::MessageSquare).xsmall())
+                    .child(count)
+            });
         let background = if selected {
             Some(theme.list_active)
         } else if row.found {

@@ -47,12 +47,15 @@ const GIT_FORBIDDEN: [&str; 12] = [
     "--file",
 ];
 
-const SHORT_FORBIDDEN: [(&str, char); 5] = [
+const COMMAND_FORBIDDEN: [(&str, &str); 1] = [("status", "--verbose")];
+
+const SHORT_FORBIDDEN: [(&str, char); 6] = [
     ("", 'O'),
     ("blame", 'S'),
     ("annotate", 'S'),
     ("grep", 'f'),
     ("ls-files", 'X'),
+    ("status", 'v'),
 ];
 
 pub fn check_git(args: &[String]) -> Result<(), String> {
@@ -66,9 +69,6 @@ pub fn check_git(args: &[String]) -> Result<(), String> {
         ));
     }
     for arg in &args[1..] {
-        if arg == "--" {
-            break;
-        }
         if let Some(option) = forbidden(command, arg) {
             return Err(format!(
                 "`{option}` is not allowed here: it writes or reaches outside the repository."
@@ -82,7 +82,10 @@ fn forbidden<'a>(command: &str, arg: &'a str) -> Option<&'a str> {
     let name = arg.split('=').next().unwrap_or(arg);
     if name.len() > 2
         && name.starts_with("--")
-        && GIT_FORBIDDEN.iter().any(|option| option.starts_with(name))
+        && (GIT_FORBIDDEN.iter().any(|option| option.starts_with(name))
+            || COMMAND_FORBIDDEN
+                .iter()
+                .any(|(only, option)| *only == command && option.starts_with(name)))
     {
         return Some(name);
     }
@@ -102,7 +105,7 @@ fn short_has(flags: &str, flag: char) -> bool {
         if c == flag {
             return true;
         }
-        if !c.is_ascii_alphabetic() {
+        if !c.is_ascii_alphanumeric() {
             return false;
         }
     }
@@ -242,6 +245,7 @@ pub async fn run(
         ("PAGER", "cat"),
         ("GIT_TERMINAL_PROMPT", "0"),
         ("GIT_OPTIONAL_LOCKS", "0"),
+        ("GIT_NO_LAZY_FETCH", "1"),
     ]
     .map(|(key, value)| (key.to_owned(), value.to_owned()));
     let invocation = match Invocation::resolve_in("git", full, &vars, env.clone(), &dir) {

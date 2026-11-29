@@ -175,6 +175,10 @@ fn refuses_what_is_not_svg_text() {
     r#"<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%"/>"#,
     None
 )]
+#[case::inches(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100in" height="100in"/>"#, Some((9600., 9600.)))]
+#[case::points_with_view_box(r#"<svg xmlns="http://www.w3.org/2000/svg" width="300pt" viewBox="0 0 10 10"/>"#, Some((400., 400.)))]
+#[case::exponent(r#"<svg xmlns="http://www.w3.org/2000/svg" width="1e3" height="2E2px"/>"#, Some((1000., 200.)))]
+#[case::percent_with_view_box(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 50 40"/>"#, Some((50., 40.)))]
 #[case::not_xml("hello", None)]
 fn the_canvas_size_is_read_from_the_root(#[case] text: &str, #[case] expected: Option<(f64, f64)>) {
     assert_eq!(svg_canvas(text.as_bytes()), expected);

@@ -57,10 +57,28 @@ pub fn svg_canvas(data: &[u8]) -> Option<(f64, f64)> {
     let root = document.root_element();
     let length = |name: &str| {
         let value = root.attribute(name)?.trim();
-        let number = value.strip_suffix("px").unwrap_or(value).trim();
+        let unit_len = value
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_alphabetic() || *c == '%')
+            .count();
+        let (number, unit) = value.split_at(value.len() - unit_len);
+        let scale = match unit.to_ascii_lowercase().as_str() {
+            "" | "px" => 1.,
+            "in" => 96.,
+            "cm" => 96. / 2.54,
+            "mm" => 96. / 25.4,
+            "pt" => 4. / 3.,
+            "pc" => 16.,
+            "em" => 12.,
+            "ex" => 6.,
+            _ => return None,
+        };
         number
+            .trim()
             .parse::<f64>()
             .ok()
+            .map(|n| n * scale)
             .filter(|n| n.is_finite() && *n >= 0.)
     };
     let view_box = root.attribute("viewBox").and_then(|value| {

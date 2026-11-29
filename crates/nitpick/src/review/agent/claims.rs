@@ -16,6 +16,13 @@ pub(super) fn is_held(id: &str) -> bool {
         .any(|(held, _)| held == id)
 }
 
+pub(super) fn is_held_by_other(id: &str, owner: u64) -> bool {
+    HELD.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|(held, by)| held == id && *by != owner)
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Claim(Arc<Held>);
 

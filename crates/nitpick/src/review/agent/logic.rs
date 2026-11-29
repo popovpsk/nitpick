@@ -291,9 +291,9 @@ pub(super) fn hand_over<T>(slot: &mut Option<T>, current: u64, started_for: u64,
     true
 }
 
-pub(super) fn clearable(stored: Option<&AgentSession>) -> Option<String> {
+pub(super) fn clearable(stored: Option<&AgentSession>, owner: u64) -> Option<String> {
     stored
-        .filter(|session| !super::claims::is_held(&session.id))
+        .filter(|session| !super::claims::is_held_by_other(&session.id, owner))
         .map(|session| session.id.clone())
 }
 

@@ -340,11 +340,14 @@ impl ReviewView {
     }
 
     pub(super) fn unviewed_runs(&self, file: usize) -> Option<Vec<usize>> {
-        if self.scope_state(file, None) != ViewedState::Partial {
-            return None;
+        match self.scope_state(file, None) {
+            ViewedState::Viewed => Some(Vec::new()),
+            ViewedState::Partial => {
+                let marks = self.runs_viewed.get(file)?;
+                Some((0..marks.len()).filter(|&r| !marks[r]).collect())
+            }
+            _ => None,
         }
-        let marks = self.runs_viewed.get(file)?;
-        Some((0..marks.len()).filter(|&r| !marks[r]).collect())
     }
 
     pub(super) fn wanted_for(&self, file: usize) -> Option<Vec<usize>> {

@@ -105,12 +105,15 @@ Not here: the settings fields and the sealed key (`nitpick`), the instruction te
   characters cut; a note gives the next offset when more follow. Without `offset` / `limit` a
   read whose output would pass 40 000 bytes is refused with a request to read parts or search;
   with them the output stops there with the next offset. Offsets and limits saturate. Directories, binary files
-  (a NUL in the first 8 KiB) and files over 16 MiB are refused.
+  (a NUL in the first 8 KiB) and files over 16 MiB are refused whole (`cat` and a search over a
+  named file say so; a walking search skips them like binary files), never read cut.
 - `Grep` (unoffered): ripgrep's regex syntax (the `regex` crate), files walked with ripgrep's own walker
   (`ignore`: `.gitignore`, hidden files skipped), `glob` (a bare name matches at any depth,
   braces expand) and `type` filters. `files_with_matches` (default) answers `Found N files` and
   the paths by modification time, `content` answers `path:line:text` (no path for a single
-  file, `-` and `--` around context), `count` answers `path:N` and a total. `head_limit` 250 by
+  file, `-` and `--` around context), `count` answers `path:N` and a total. Brace expansion
+  stops at `MAX_BRACE_PATTERNS` (256) patterns with an error, so `{a,b}{a,b}…` cannot exhaust
+  memory. `head_limit` 250 by
   default (0: none) and `offset` page the entries, with a note when more follow. `Glob`
   (unoffered): the same walker and matching, at most 100 paths by modification time.
 - `Bash` runs no shell. `shell::parse` reads words with single and double quotes and backslash
@@ -143,13 +146,17 @@ Not here: the settings fields and the sealed key (`nitpick`), the instruction te
   of ending the session.
 - Git: the first word must be one of `GIT_COMMANDS` (reading commands only: no branch, tag,
   config, fetch, checkout, …), after an optional `--no-pager` and `-C <dir>` inside the
-  repository; before a `--`, no argument may be a prefix of `--textconv`, `--filters`,
+  repository; no argument, before or after a `--` (git hands a `--` to an option that takes a
+  value and keeps reading options after it), may be a prefix of `--textconv`, `--filters`,
   `--output`, `--no-index`,
   `--contents`, `--ext-diff`, `--open-files-in-pager`, `--ignore-revs-file`, `--orderfile`,
-  `--exclude-from`, `--pathspec-from-file`, `--file` (git accepts abbreviated long options), and
-  no short option bundle may hold `O` (a pager program, an order file), `S` for blame /
-  annotate (a revs file; `log -S` stays), `f` for grep (a pattern file) or `X` for ls-files (an
-  exclude file): each runs a program or reads a file whose text comes back in an error. Every
+  `--exclude-from`, `--pathspec-from-file`, `--file`, or `--verbose` for status (git accepts
+  abbreviated long options), and no short option bundle may hold, before a character that is
+  neither a letter nor a digit (git reads a number inside a bundle and goes on), `O` (a pager
+  program, an order file), `S` for blame / annotate (a revs file; `log -S` stays), `f` for grep
+  (a pattern file), `X` for ls-files (an exclude file) or `v` for status: each runs a program,
+  turns a driver on, or reads a file whose text comes back in an error. A path that starts
+  with `-` is written `./-x`. Every
   other word (before and after `--`) that exists on disk is resolved and must stay inside the
   repository and out of any `.git` (a colon does not exempt it: on Windows every absolute path
   has one); a word that does not exist is checked lexically unless it holds a `:` (a `rev:path`
@@ -160,8 +167,11 @@ Not here: the settings fields and the sealed key (`nitpick`), the instruction te
   or diff driver) would otherwise run any program when git is started inside it (`cd`, `-C`);
   the guards are `--no-ext-diff --no-textconv` for diff, log, show, diff-tree and range-diff and
   `--no-textconv` for blame and annotate, so a committed `.gitattributes` cannot route files to
-  the user's own drivers either. Git still refreshes the index's stat data on `diff` and
-  `status`, as it does for the user. With `GIT_PAGER=cat`, `PAGER=cat`, `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`, stdin
+  the user's own textconv or diff drivers either. Git still refreshes the index's stat data on
+  `diff` and `status`, as it does for the user, and a clean filter the user installed (git-lfs)
+  can run then, as it does for the user. With `GIT_PAGER=cat`, `PAGER=cat`,
+  `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`, `GIT_NO_LAZY_FETCH=1` (a partial clone never
+  fetches a missing object), stdin
   closed, through `Process` (process group, killed on drop), 4 MiB of stdout read (output that
   fills it counts as a success, though git dies on the closed pipe).
 - Output is cut at 40 000 characters with a note; invalid JSON arguments, an unknown tool and a

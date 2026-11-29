@@ -131,6 +131,7 @@ fn the_state_of_some_runs(#[case] marks: &[bool], #[case] expected: ViewedState)
 #[case::unviewed(4, None, Some(&[0, 3][..]), Some(vec![0, 3]))]
 #[case::both(4, Some(&[1, 2][..]), Some(&[2, 3][..]), Some(vec![2]))]
 #[case::both_empty(4, Some(&[1][..]), Some(&[3][..]), Some(vec![]))]
+#[case::a_viewed_file_has_nothing_left(4, None, Some(&[][..]), Some(vec![]))]
 #[case::every_run_is_the_whole_file(2, Some(&[0, 1][..]), None, None)]
 #[case::no_runs(0, Some(&[0][..]), None, None)]
 fn the_runs_shown_combine_the_block_and_the_unviewed_filter(

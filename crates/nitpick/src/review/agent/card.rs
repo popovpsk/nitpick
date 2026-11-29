@@ -17,7 +17,7 @@ use gpui_component::{
 use review_core::overview::{self, Depth, HiddenCheck, Impact, Overview};
 
 use super::AgentPanel;
-use super::messages::Kind;
+use super::messages::{Kind, guard_links};
 use crate::localization::tr;
 use crate::review::overview::{
     BlockTip, CardRest, ImpactTag, OverviewCard, block_tip, block_title, block_tooltip,
@@ -307,10 +307,10 @@ impl AgentPanel {
                                 .whitespace_nowrap()
                                 .child(gist)
                         } else {
-                            el.child(
+                            el.child(guard_links(
                                 TextView::markdown("overview-card-gist-text", gist)
                                     .selectable(false),
-                            )
+                            ))
                         }
                     })
                     .when(gist_cut, |el| {
@@ -512,7 +512,9 @@ impl AgentPanel {
                 .w_full()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(TextView::markdown(("overview-row-reason-text", ix), text).selectable(false))
+                .child(guard_links(
+                    TextView::markdown(("overview-row-reason-text", ix), text).selectable(false),
+                ))
                 .when(cut, |el| {
                     el.cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -551,10 +553,7 @@ impl AgentPanel {
     fn render_hidden(&self, card: &CardView, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let open = self.card_hidden;
-        let repo = self
-            .context
-            .as_ref()
-            .map(|context| PathBuf::from(&context.repo));
+        let has_repo = self.context.is_some();
         let toggle = h_flex()
             .id("overview-hidden-toggle")
             .w_full()
@@ -583,18 +582,20 @@ impl AgentPanel {
             for (ix, candidate) in card.hidden.iter().enumerate() {
                 let refused = candidate.action == HiddenAction::Refused;
                 let action = match &candidate.action {
-                    HiddenAction::Hide(label) => repo.clone().map(|root| {
-                        let pattern = candidate.pattern.to_string();
+                    HiddenAction::Hide(label) => has_repo.then(|| {
+                        let pattern = candidate.pattern.clone();
                         Button::new(("overview-hide", ix))
                             .small()
                             .label(label.clone())
-                            .on_click(move |_, _, cx| {
-                                add_hide_pattern(
-                                    cx,
-                                    HideScope::Repository(root.clone()),
-                                    pattern.clone(),
-                                )
-                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(context) = &this.context {
+                                    add_hide_pattern(
+                                        cx,
+                                        HideScope::Repository(PathBuf::from(&context.repo)),
+                                        pattern.to_string(),
+                                    );
+                                }
+                            }))
                             .into_any_element()
                     }),
                     HiddenAction::Done => Some(

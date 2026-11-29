@@ -83,8 +83,9 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
 - `hidden_tests.rs` — gitignore cases, re-include, bad patterns, suggestions.
 - `svg.rs` — `check_svg(data, max_len, max_pixels)`: the SVG text the image preview may hand
   to gpui's renderer (svgz unpacked), or the `SvgError` that refuses it; `svg_canvas`: the
-  root's size in px from `width` / `height` (a bare number or `px`) and `viewBox`, `None` when
-  neither gives one (gpui then draws it at usvg's default).
+  root's size in px from `width` / `height` (a bare number, `px`, or `in`, `cm`, `mm`, `pt`,
+  `pc`, `em`, `ex` converted as usvg does; `%` or another unit counts as missing) and
+  `viewBox`, `None` when neither gives one (gpui then draws it at usvg's default).
 - `svg_tests.rs` — accepted and refused references, entity tricks, svgz limits, embedded
   picture sizes, canvas sizes.
 - `timestamp.rs` — `parse_timestamp`: an RFC 3339 / ISO 8601 date-time (`Z` or a `±HH:MM`
@@ -103,7 +104,7 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   Markdown that renders alone, word marks injected), `diff` (blocks of both versions aligned
   into `Row`s: `Same`, `Changed` with word marks on each side, `Added`, `Removed`),
   `inject_marks`.
-- `md_diff_tests.rs` — block splitting, definitions and front matter, alignment, list
+- `md_diff_tests.rs` — block splitting, definitions and front matter, hostile documents, alignment, list
   renumbering, where word marks may go.
 - `overview.rs` — the assistant's overview: `Module` (the switchable parts: `id` for settings,
   `tag` for a module with entries of its own, `enabled` from the disabled list), `Depth`,
@@ -182,8 +183,13 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
 - Markdown blocks (`md_diff`): every top-level node is a block, except that a list is split
   into its items (a changed item should not mark the whole list) and a run of link
   reference definitions is one block shown as code. Each block's Markdown is rendered on its
-  own, so `render_text` appends every definition of its document (they render nothing) and
-  `[x][1]` still resolves. Front matter and HTML comments are shown as fenced code, with a
+  own, so `render_text` appends the definitions whose labels the block names in brackets
+  (case and whitespace folded; they render nothing) and `[x][1]` still resolves; appending
+  every definition to every block would grow with blocks × definitions. A document whose
+  container nesting (`>` quotes, list markers and the indent before them, on one line) passes
+  `MAX_NESTING` (100), or whose parse panics (markdown-rs has inputs that do), is one plain
+  block: the parse runs on a background thread, where a panic or the recursive drop of a deep
+  tree overflowing the stack would end the app. Front matter and HTML comments are shown as fenced code, with a
   fence longer than any backtick run inside; an unchanged comment is left out of the rows.
   Blocks are compared by their source with trailing whitespace dropped and an ordered list
   item's number read as 1 (only an item of an ordered list: a paragraph such as "2.0 is out"

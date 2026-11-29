@@ -595,7 +595,10 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   anything over 2048 px a side, a GIF or a WebP is decoded once and stored as a PNG within
   2048 px (its first frame); an SVG goes through `review_core::check_svg` and is refused when
   its canvas (`svg_canvas`) is over 4096 px a side or 4 Mpx. Decoded images count against a
-  256 MB budget per session, after which no more load. Results, failures included, stay in
+  256 MB budget per session, after which no more load: each image reserves its size before it
+  is decoded (a raster's full pixels, an SVG's canvas drawn at 2×; refunded on a failure) and
+  settles to the decoded frames after, so the images of one comment, loading together, cannot
+  pass the budget between them. Results, failures included, stay in
   gpui's asset cache for the session; the asset load notifies the view that drew it. gpui-base
   calls the resolver on every render of an image, so `source` keeps the made `ImageSource` per
   base and address (thread-local, as an `ImageSource::Custom` is not `Send`) and a frame

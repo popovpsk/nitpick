@@ -129,11 +129,24 @@ pub struct TreeRow {
     pub file: Option<usize>,
     pub status: FileStatus,
     pub progress: Progress,
+    pub progress_label: Option<SharedString>,
     pub comments: usize,
+    pub comments_label: Option<SharedString>,
     pub partial: bool,
     pub found: bool,
     pub section: usize,
     pub heading: Option<overview::BlockHeading>,
+}
+
+impl TreeRow {
+    fn with_labels(mut self) -> Self {
+        self.progress_label = self
+            .progress
+            .is_partial()
+            .then(|| format!("{}/{}", self.progress.viewed, self.progress.total).into());
+        self.comments_label = (self.comments > 0).then(|| self.comments.to_string().into());
+        self
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -870,12 +883,18 @@ impl ReviewView {
                 });
                 if let Some(ix) = same_file {
                     self.current_file = Some(ix);
-                    let section = self.current_section();
-                    self.selected_row = self
-                        .rows
-                        .iter()
-                        .position(|r| r.file == Some(ix) && section.is_none_or(|s| r.section == s))
-                        .or_else(|| self.rows.iter().position(|r| r.file == Some(ix)));
+                    self.selected_row = match self.current_section() {
+                        Some(section) => self
+                            .rows
+                            .iter()
+                            .position(|r| r.file == Some(ix) && r.section == section)
+                            .or_else(|| {
+                                self.rows
+                                    .iter()
+                                    .position(|r| r.section == section && r.heading.is_some())
+                            }),
+                        None => self.rows.iter().position(|r| r.file == Some(ix)),
+                    };
                     self.sync_scope(cx);
                     self.rebuild_annotations();
                 } else {
@@ -1229,16 +1248,19 @@ impl ReviewView {
             file: None,
             status: FileStatus::Modified,
             progress: self.section_progress(section, progress),
+            progress_label: None,
             comments: if expanded || self.by_file.is_empty() {
                 0
             } else {
                 self.file_comments(review, files)
             },
+            comments_label: None,
             partial: false,
             found: !expanded && !self.find_files.is_empty() && self.files_found(files),
             section,
             heading,
         }
+        .with_labels()
     }
 
     fn tree_row(
@@ -1278,6 +1300,7 @@ impl ReviewView {
                 },
                 _ => progress[row.node],
             },
+            progress_label: None,
             comments: match file {
                 Some(f) => self.by_file.get(&review.files[f].path).map_or(0, Vec::len),
                 None if !row.expanded && !self.by_file.is_empty() => {
@@ -1285,6 +1308,7 @@ impl ReviewView {
                 }
                 None => 0,
             },
+            comments_label: None,
             partial: file.is_some_and(|f| {
                 let runs = self.entry_runs(self.block_mode().then_some(section), f);
                 self.scope_state(f, runs) == scope::ViewedState::Partial
@@ -1299,6 +1323,7 @@ impl ReviewView {
             section,
             heading: None,
         }
+        .with_labels()
     }
 
     pub fn show_file(&mut self, ix: usize, cx: &mut Context<Self>) {

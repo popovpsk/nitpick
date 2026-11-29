@@ -40,7 +40,7 @@ fn top_level_blocks_and_list_items_are_separate() {
 }
 
 #[test]
-fn consecutive_definitions_form_one_code_block_and_follow_every_block() {
+fn consecutive_definitions_form_one_code_block_and_follow_the_blocks_that_use_them() {
     let doc = Document::parse("See [docs][1].\n\n[1]: https://a.io\n[2]: https://b.io\n");
     assert_eq!(
         sources(&doc),
@@ -49,7 +49,7 @@ fn consecutive_definitions_form_one_code_block_and_follow_every_block() {
     assert_eq!(doc.blocks[1].as_code, Some(""));
     assert_eq!(
         doc.render_text(0, &[], "", ""),
-        "See [docs][1].\n\n[1]: https://a.io\n[2]: https://b.io\n"
+        "See [docs][1].\n\n[1]: https://a.io\n"
     );
     assert_eq!(
         doc.render_text(1, &[], "", ""),
@@ -210,4 +210,36 @@ fn lines_find_their_block_and_blocks_their_row() {
     let (old, new) = result.rows_by_block();
     assert_eq!(old, vec![Some(0), Some(1)]);
     assert_eq!(new, vec![Some(0), Some(1), Some(2)]);
+}
+
+#[test]
+fn a_block_gets_only_the_definitions_it_references() {
+    let doc = Document::parse(
+        "Plain text.\n\nSee [the docs] and [Two  Words][].\n\n[the docs]: https://a.io\n[two words]: https://b.io\n[unused]: https://c.io\n",
+    );
+    assert_eq!(doc.render_text(0, &[], "", ""), "Plain text.");
+    assert_eq!(
+        doc.render_text(1, &[], "", ""),
+        "See [the docs] and [Two  Words][].\n\n[the docs]: https://a.io\n[two words]: https://b.io\n"
+    );
+}
+
+#[rstest]
+#[case::parser_panic("a\n===\n---\nb\n===")]
+#[case::deep_quotes(&format!("{}x\n", "> ".repeat(10_000)))]
+#[case::deep_lists(&(0..5_000).map(|level| format!("{}- x\n", "  ".repeat(level))).collect::<String>())]
+#[case::deep_ordered_lists(&(0..5_000).map(|level| format!("{}1. x\n", "   ".repeat(level))).collect::<String>())]
+fn a_hostile_document_falls_back_to_one_plain_block(#[case] text: &str) {
+    let doc = Document::parse(text);
+    assert_eq!(doc.blocks.len(), 1);
+    assert_eq!(doc.blocks[0].as_code, None);
+    assert_eq!(doc.source(0), text.trim_end());
+}
+
+#[rstest]
+#[case::long_rule(&format!("# Title\n\n{}\n\nText.\n", "-".repeat(200)))]
+#[case::indented_code(&format!("# Title\n\n```\n{}deep\n```\n", " ".repeat(400)))]
+#[case::nested_list("# Title\n\n- a\n  - b\n    - c\n      - d\n")]
+fn ordinary_documents_are_still_parsed(#[case] text: &str) {
+    assert!(Document::parse(text).blocks.len() > 1);
 }

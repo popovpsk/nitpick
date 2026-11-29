@@ -431,6 +431,7 @@ impl AgentPanel {
                 .map(|profile| profile.id.clone())
                 .collect();
             let (repo, key) = (context.repo.clone(), context.key.clone());
+            let owner = self.owner;
             cx.background_spawn(async move {
                 for profile in profiles {
                     let stored = db
@@ -440,7 +441,7 @@ impl AgentPanel {
                             log::warn!("loading the assistant's session: {err}");
                             None
                         });
-                    let Some(id) = logic::clearable(stored.as_ref()) else {
+                    let Some(id) = logic::clearable(stored.as_ref(), owner) else {
                         continue;
                     };
                     let cleared = db.clear_agent_session(&repo, &key, &profile, Some(&id));
