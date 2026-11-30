@@ -196,6 +196,23 @@ pub fn label_problems(labels: &[ImpactLabel]) -> Vec<Option<LabelProblem>> {
         .collect()
 }
 
+pub fn draft_problem(draft: &ImpactLabel, others: &[ImpactLabel]) -> Option<LabelProblem> {
+    if is_blank(draft) {
+        return Some(LabelProblem::NoId);
+    }
+    let problem = label_problems(std::slice::from_ref(draft))[0];
+    let id = label_id(draft);
+    if problem.is_none() && others.iter().any(|other| label_id(other) == id) {
+        return Some(LabelProblem::Taken);
+    }
+    problem
+}
+
+pub fn label_tag(label: &ImpactLabel) -> String {
+    let tag = clipped(&label.tag, TAG_CHARS);
+    if tag.is_empty() { label_id(label) } else { tag }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImpactStyle {
     pub id: String,
@@ -273,14 +290,10 @@ impl AgentSettings {
             tag: builtin_tag(kind),
             color: builtin_color(kind),
         });
-        let custom = self.usable_labels().map(|label| {
-            let id = label_id(label);
-            let tag = clipped(&label.tag, TAG_CHARS);
-            ImpactStyle {
-                tag: if tag.is_empty() { id.clone() } else { tag }.into(),
-                color: LabelColor::of(&label.color),
-                id,
-            }
+        let custom = self.usable_labels().map(|label| ImpactStyle {
+            id: label_id(label),
+            tag: label_tag(label).into(),
+            color: LabelColor::of(&label.color),
         });
         ImpactStyles(builtin.chain(custom).collect())
     }

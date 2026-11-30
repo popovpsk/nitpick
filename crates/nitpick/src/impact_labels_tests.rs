@@ -1,7 +1,9 @@
 use review_core::overview::{CustomLabel, ImpactKind, Module};
 use rstest::rstest;
 
-use super::{LabelColor, LabelProblem, MAX_CUSTOM_LABELS, label_problems};
+use super::{
+    LabelColor, LabelProblem, MAX_CUSTOM_LABELS, draft_problem, label_problems, label_tag,
+};
 use crate::settings_store::{AgentSettings, ImpactLabel};
 
 fn label(id: &str, hint: &str) -> ImpactLabel {
@@ -79,6 +81,28 @@ fn the_second_label_with_an_id_is_taken_even_when_the_first_has_no_hint() {
             Some(LabelProblem::Taken)
         ]
     );
+}
+
+#[rstest]
+#[case::fine(label("perf", "slower"), None)]
+#[case::blank(label(" ", ""), Some(LabelProblem::NoId))]
+#[case::taken(label(" SEC ", "auth"), Some(LabelProblem::Taken))]
+#[case::own_problem_first(label("sec", ""), Some(LabelProblem::NoHint))]
+#[case::builtin(label("data", "x"), Some(LabelProblem::Builtin))]
+fn a_draft_is_checked_against_the_saved_labels(
+    #[case] draft: ImpactLabel,
+    #[case] expected: Option<LabelProblem>,
+) {
+    let others = [label("sec", "touches auth"), label("i18n", "strings")];
+    assert_eq!(draft_problem(&draft, &others), expected);
+}
+
+#[test]
+fn a_chip_shows_the_tag_or_else_the_id() {
+    let mut perf = label(" Perf ", "slower");
+    assert_eq!(label_tag(&perf), "perf");
+    perf.tag = "  hot   path ".to_owned();
+    assert_eq!(label_tag(&perf), "hot path");
 }
 
 #[test]

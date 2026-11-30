@@ -623,7 +623,7 @@ impl SettingsView {
                 }
             });
         let agent = AgentForm::new(window, cx);
-        let labels = LabelsForm::new(window, cx);
+        let labels = LabelsForm::new(cx);
         let zed_discovery = cx.spawn(async move |this, cx| {
             let files = cx
                 .background_spawn(async { ui_resources::themes::zed_theme_files() })
@@ -672,7 +672,7 @@ impl SettingsView {
                 this.reload_hidden(false, window, cx);
                 this.reload_editor_command(window, cx);
                 this.reload_agent(window, cx);
-                this.reload_labels(window, cx);
+                this.reload_labels(cx);
                 cx.notify();
             },
         ));
@@ -1484,7 +1484,7 @@ fn agent_model_field(view: &Entity<SettingsView>, window: &mut Window, cx: &mut 
 fn agent_page(
     view: &Entity<SettingsView>,
     profile: &Profile,
-    impact: bool,
+    labels: Option<&LabelsForm>,
     s: &Strings,
 ) -> SettingPage {
     let dropdown_view = view.clone();
@@ -1660,8 +1660,8 @@ fn agent_page(
     let page = SettingPage::new(s.assistant.clone())
         .group(general)
         .group(parts);
-    let page = if impact {
-        page.group(labels::labels_group(view, s))
+    let page = if let Some(labels) = labels {
+        page.group(labels::labels_group(view, labels, s))
     } else {
         page
     };
@@ -2218,7 +2218,12 @@ impl Render for SettingsView {
                     .description(s.editor_command_desc.clone()),
                 );
         let impact = overview_module_on(cx, Module::Impact);
-        let assistant = agent_page(&view, &self.agent.profile, impact, s);
+        let assistant = agent_page(
+            &view,
+            &self.agent.profile,
+            impact.then_some(&self.labels),
+            s,
+        );
         let gitlab = forge_group(&view, ForgeKind::GitLab, s);
         let github = forge_group(&view, ForgeKind::GitHub, s);
         let global_view = view.clone();

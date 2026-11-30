@@ -55,16 +55,18 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
 - `impact_labels.rs` — the impact labels over `AgentSettings`: `LabelColor` (theme colors
   only: `red`, `green`, `blue`, `yellow`, `magenta`, `cyan`, `orange` as the theme's warning,
   `gray` as its muted foreground; an unknown id reads as cyan), the built-in labels' colors,
-  tags and descriptions, `label_chip`, `label_problems` (per row: no id, a bad id, a built-in
-  id, an id taken by an earlier row, no hint; a blank row has none), `overview_format` (the
+  tags and descriptions, `label_chip`, `label_tag` (the folded tag clipped to `TAG_CHARS`, the
+  id when blank), `label_problems` (per row: no id, a bad id, a built-in id, an id taken by an
+  earlier row, no hint; a blank row has none), `draft_problem` (one edited label against the
+  saved others, regardless of order; a blank draft has no id), `overview_format` (the
   enabled modules, the built-in labels not turned off and at most `MAX_CUSTOM_LABELS` enabled
   custom labels without problems, the id lower-cased and the hint folded and clipped to
   `HINT_CHARS`; the other rows with a usable id as `dormant`, so a stored overview drops their
-  lines) and `impact_styles` (`ImpactStyles`: tag and color per label id, the tag
-  clipped to `TAG_CHARS` and the id when blank; an unknown id shows itself in gray).
+  lines) and `impact_styles` (`ImpactStyles`: `label_tag` and color per label id; an unknown id
+  shows itself in gray).
 - `impact_labels_tests.rs` — the default format, built-in labels turned off, each problem, the
-  taken id, what reaches the format and what stays dormant, the limits, styles and their
-  fallbacks, color ids.
+  taken id, a draft against the saved labels, the chip text, what reaches the format and what
+  stays dormant, the limits, styles and their fallbacks, color ids.
 - `agent_models.rs` — the model picker's data, GPUI-free apart from the cache's `Global`:
   `choices` (the harness-default entry first, named after the default model when the harness
   marks one, then every fetched model as "name (id)" with its description, then the stored id as
@@ -94,13 +96,21 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
 - `settings_view_tests.rs` — the order of the per-repository hidden-file blocks.
 - `settings_view_labels.rs` — the Impact labels group of the Assistant page (a child module of
   `settings_view`): a switch per built-in label with its chip and description, written to
-  `agent.disabled_impact_labels`, and the custom labels editor `LabelsForm` (a row per label:
-  switch, color menu showing the chip in its color, id, tag, hint, remove; "Add label" up to
-  `MAX_CUSTOM_LABELS`, picking a color no built-in or other row uses). Typing saves 400 ms
-  later, the inputs read when the timer fires; a switch, a color or a removal saves at once.
-  Blank rows are kept on screen but not saved. A row's problem shows under it (muted while it
-  is only incomplete, red when it is wrong) and that row stays out of the prompt. The rows are
-  rebuilt from the settings only when they changed elsewhere and no row has focus.
+  `agent.disabled_impact_labels`, then "Your labels" with "Add label" (up to
+  `MAX_CUSTOM_LABELS`, the new label gets a color no built-in or other label uses) and a setting
+  item per custom label from `LabelsForm`. A label is shown like a built-in one (its chip, the
+  hint clamped to three lines, the pencil and its switch on the right; the switch saves at
+  once) or, after the pencil, as an editor card: the chip as it will be saved (`label_tag`),
+  id and tag with a caption and help each, color swatches, the hint in a growing textarea, then
+  Remove (only for a saved label), Cancel and Save. Every custom label carries the "Your labels"
+  title and description as search keywords, so a search that shows "Add label" shows the
+  labels too. The editor is a draft: only Save (or Enter in the id or tag) writes it, so typing never
+  restarts the assistant session, and Save is off while `draft_problem` finds one (its message
+  shows muted while the label is only incomplete, red when it is wrong; a blank draft shows
+  none). Cancel drops a label that was never saved. A stored label with a problem (edited by
+  hand) shows it under the hint and stays out of the prompt. The rows are rebuilt from the
+  settings only when they changed elsewhere and no editor is open; any other settings change
+  (the language too) rebuilds the problem messages and rechecks the open editors.
 - `settings_view.rs` — the settings view, four pages: Settings, Hidden files, Shortcuts and
   Assistant (the shortcut groups stay out of the general page, and nothing assistant-related
   is on it). `SettingsSection::Assistant` opens the last page (`ASSISTANT_PAGE`), which is
