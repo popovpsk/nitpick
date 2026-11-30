@@ -1,7 +1,8 @@
 use crate::brief;
 use crate::prompt::{
-    COMMENTS_HEADING, INSTRUCTIONS_END, LEGACY_LOCAL_UPDATE, LEGACY_OVERVIEW, OVERVIEW_MARKER,
-    OVERVIEW_NO_BLOCKS_MARKER, UPDATE_MARKER, UPDATED_INSTRUCTIONS, USER_HEADING,
+    COMMENT_BLOCK, COMMENT_THREAD, COMMENTS_HEADING, INSTRUCTIONS_END, LEGACY_LOCAL_UPDATE,
+    LEGACY_OVERVIEW, OVERVIEW_MARKER, OVERVIEW_NO_BLOCKS_MARKER, SELECTED, UPDATE_MARKER,
+    UPDATED_INSTRUCTIONS, USER_HEADING,
 };
 
 const BRIEF_START: &str = "# Review context\n\n";
@@ -14,7 +15,6 @@ const MORE_THREADS: &str = " more thread(s) not shown: the ";
 const HEAD_LINE: &str = "Head commit: ";
 pub(crate) const INSTRUCTIONS_TAIL: &str = "Be concise; use Markdown.\n";
 const LEGACY_INSTRUCTIONS_END: &str = "\n---\n";
-const SELECTED: &str = "Selected: ";
 const MOVED_PREFIX: &str = "The review moved from ";
 const MOVED_NOTE: &str = " since you last saw it. The review context above is current; if the \
                           change matters for the answer, look at what changed (git diff ";
@@ -57,7 +57,7 @@ pub fn shown(prompt: &str) -> Shown {
         ShownKind::Chat
     };
     let text = match kind {
-        ShownKind::Chat => without_selection(rest),
+        ShownKind::Chat => without_attachments(rest),
         ShownKind::Overview | ShownKind::Update => String::new(),
     };
     Shown { kind, text, head }
@@ -231,31 +231,55 @@ fn is_update_task(text: &str) -> bool {
         .is_some_and(|tail| tail.ends_with(UPDATE_TAIL) && !tail.contains('\n'))
 }
 
-fn without_selection(text: &str) -> String {
+fn without_attachments(text: &str) -> String {
     let Some(body) = text.strip_suffix('\n') else {
         return text.to_owned();
     };
-    let lines: Vec<&str> = body.split('\n').collect();
-    let Some((&fence, earlier)) = lines.split_last() else {
-        return text.to_owned();
-    };
-    if fence.len() < 3 || !fence.bytes().all(|b| b == b'`') {
+    let mut lines: Vec<&str> = body.split('\n').collect();
+    let mut markers: Vec<&str> = Vec::new();
+    while let Some((header, marker)) = last_selection(&lines).or_else(|| last_comment(&lines)) {
+        markers.push(marker);
+        lines.truncate(header);
+        if lines.last() == Some(&"") {
+            lines.pop();
+        }
+    }
+    if markers.is_empty() {
         return text.to_owned();
     }
-    let Some(open) = earlier.iter().rposition(|line| *line == fence) else {
-        return text.to_owned();
-    };
-    let Some(link) = open
-        .checked_sub(1)
-        .and_then(|ix| earlier[ix].strip_prefix(SELECTED))
-    else {
-        return text.to_owned();
-    };
-    let question = earlier[..open - 1].join("\n");
+    markers.reverse();
+    let question = lines.join("\n");
     let question = question.trim_end();
-    if question.is_empty() {
-        link.to_owned()
-    } else {
-        format!("{question}\n\n{link}")
+    let missing: Vec<&str> = markers
+        .into_iter()
+        .filter(|marker| !question.contains(marker))
+        .collect();
+    match (question.is_empty(), missing.is_empty()) {
+        (_, true) => question.to_owned(),
+        (true, false) => missing.join(" "),
+        (false, false) => format!("{question}\n\n{}", missing.join(" ")),
     }
+}
+
+fn last_selection<'a>(lines: &[&'a str]) -> Option<(usize, &'a str)> {
+    let (&fence, earlier) = lines.split_last()?;
+    if fence.len() < 3 || !fence.bytes().all(|b| b == b'`') {
+        return None;
+    }
+    let open = earlier.iter().rposition(|line| *line == fence)?;
+    let header = open.checked_sub(1)?;
+    let marker = earlier[header].strip_prefix(SELECTED)?;
+    Some((header, marker))
+}
+
+fn last_comment<'a>(lines: &[&'a str]) -> Option<(usize, &'a str)> {
+    let (&close, earlier) = lines.split_last()?;
+    if close != FENCE_CLOSE {
+        return None;
+    }
+    let open_line = format!("{FENCE_OPEN}{COMMENT_BLOCK} >>>");
+    let open = earlier.iter().rposition(|line| *line == open_line)?;
+    let header = open.checked_sub(1)?;
+    let marker = earlier[header].strip_prefix(COMMENT_THREAD)?;
+    Some((header, marker))
 }

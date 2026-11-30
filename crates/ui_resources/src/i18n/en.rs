@@ -157,6 +157,8 @@ pub static EN: Strings = lang! {
     reply: "Reply",
     resolve: "Resolve",
     unresolve: "Reopen",
+    ask_thread: "Ask",
+    ask_thread_tip: "Ask the assistant about this thread",
     resolved: "Resolved",
     outdated: "Outdated",
     new_comment: "New comment",

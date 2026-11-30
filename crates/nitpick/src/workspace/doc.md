@@ -42,6 +42,11 @@ window options and opening windows (`main.rs`), the settings window (`settings_w
   As a safety net, a render that finds nothing focused at all (no dialog or sheet open,
   the window active) focuses the current screen on the next frame. A focused element that
   is merely scrolled out of a virtualized list (a comment being typed) keeps its focus.
+- A sheet's close button dispatches `Cancel` from the focused element, and only the sheet
+  handles it, so a focus outside the sheet would leave the button without effect.
+  `Workspace` handles a `Cancel` that bubbles up to it by closing the open sheet, and lets it
+  propagate when none is open; this takes `gpui-base` as a direct dependency, since
+  gpui-component keeps its `actions` private.
 - A repository that fails to open (a folder that no longer exists) reports it through a
   deferred notification: `Workspace::new` runs inside `open_window` before the window has its
   `Root`, which holds the notification layer, so an immediate push panics.

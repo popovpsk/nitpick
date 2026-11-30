@@ -13,7 +13,7 @@ use super::super::context::{
     self, BriefInputs, Workdir, WorkdirPlan, commit_inputs, discussion_input, file_inputs,
     request_kind,
 };
-use super::super::links::{self, LinkPlan, PendingSelection, plan_link};
+use super::super::links::{self, LinkPlan, Pending, PendingSelection, plan_link};
 use super::super::logic::{self, Request};
 use super::super::messages::{Kind, Role};
 use super::{
@@ -205,7 +205,10 @@ fn flow(harness: &Harness, config: &Config, mr: &Mr, report: &mut Report) {
     };
     let selection = pick_selection(&mr.review, &mr.workdir.cwd);
     let question = selection.as_ref().map(|pending| {
-        links::compose_question(&format!("{QUESTION} {}", pending.marker), Some(pending))
+        links::compose_question(
+            &format!("{QUESTION} {}", pending.marker),
+            &[Pending::Selection(pending.clone())],
+        )
     });
     match &question {
         Some(question) => {

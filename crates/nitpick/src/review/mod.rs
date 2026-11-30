@@ -211,6 +211,8 @@ pub struct Composer {
 pub struct NoteView {
     pub id: u64,
     pub author: SharedString,
+    pub username: SharedString,
+    pub created_at: SharedString,
     pub avatar: Option<SharedString>,
     pub initials: SharedString,
     pub tint: usize,
@@ -280,6 +282,8 @@ impl DiscussionView {
                 NoteView {
                     id: note.id,
                     author: note.author.name.clone().into(),
+                    username: note.author.username.clone().into(),
+                    created_at: note.created_at.clone().into(),
                     avatar: note.author.avatar_url.clone().map(SharedString::from),
                     initials: review_core::blame::initials(&note.author.name).into(),
                     tint: review_core::blame::tint_index(&note.author.username, blame::TINT_COUNT),
@@ -2285,8 +2289,24 @@ impl ReviewView {
             return;
         };
         let selection = agent::PendingSelection::new(path, range, text);
-        self.agent
-            .update(cx, |panel, cx| panel.ask(Some(selection), window, cx));
+        self.agent.update(cx, |panel, cx| {
+            panel.ask(Some(agent::Pending::Selection(selection)), window, cx)
+        });
+    }
+
+    pub fn ask_about_thread(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !settings(cx).agent.enabled || !matches!(self.load_state, LoadState::Ready) {
+            return;
+        }
+        let Some(discussion) = self.discussions.get(ix) else {
+            return;
+        };
+        self.ask_generation += 1;
+        self._ask = Task::ready(());
+        let comment = agent::PendingComment::new(discussion);
+        self.agent.update(cx, |panel, cx| {
+            panel.ask(Some(agent::Pending::Comment(comment)), window, cx)
+        });
     }
 
     pub fn thread_collapsed(&self, discussion: &DiscussionView) -> bool {

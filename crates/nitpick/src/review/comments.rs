@@ -20,6 +20,7 @@ use super::{
     remote_images,
 };
 use crate::localization::tr;
+use crate::settings_store::settings;
 
 const COLLAPSED_REMS: f32 = 14.;
 const COMMENT_HOT_ZONE: &str = "comment-hot-zone";
@@ -76,6 +77,8 @@ pub(super) fn render_discussion(
     );
     let reply_view = view.clone();
     let resolve_view = view.clone();
+    let ask_view = view.clone();
+    let can_ask = settings(cx).agent.enabled;
     let collapsed = view.read(cx).thread_collapsed(discussion);
     let resolving = discussion
         .resolve_id
@@ -238,6 +241,20 @@ pub(super) fn render_discussion(
                                         this.set_resolved(id, !resolved, window, cx)
                                     }
                                 });
+                            }),
+                    )
+                })
+                .when(can_ask, |el| {
+                    el.child(
+                        Button::new(ElementId::NamedInteger("ask-thread".into(), ix as u64))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(Icons::Sparkles))
+                            .label(s.ask_thread.clone())
+                            .tooltip(s.ask_thread_tip.clone())
+                            .on_click(move |_, window, cx| {
+                                ask_view
+                                    .update(cx, |this, cx| this.ask_about_thread(ix, window, cx));
                             }),
                     )
                 })

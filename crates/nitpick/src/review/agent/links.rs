@@ -1,9 +1,12 @@
-use ::agent::prompt::{self, Selection};
+use ::agent::prompt::{self, Attachment, CommentNote, CommentThread, Selection};
 use gpui::{Context, Window};
+use gpui_component::WindowExt as _;
 use review_core::diff_link::DiffLink;
 use review_core::{LineKind, Side};
 
 use super::AgentPanel;
+use super::context::thread_position;
+use crate::review::DiscussionView;
 use crate::review::comments::opens_in_browser;
 
 const SCHEME: &str = "diff:";
@@ -248,6 +251,7 @@ pub(in crate::review) struct PendingSelection {
     pub range: Option<(Side, u32, u32)>,
     pub text: String,
     pub marker: String,
+    pub agent: String,
 }
 
 impl PendingSelection {
@@ -260,18 +264,163 @@ impl PendingSelection {
             Some((end, _)) => text[..end].to_owned(),
             None => text.to_owned(),
         };
-        let marker = prompt::selection_link(&Selection {
+        let selection = Selection {
             path: &path,
             range,
             text: &text,
-        });
+        };
+        let marker = prompt::selection_link(&selection);
+        let agent = prompt::agent_selection_link(&selection);
         Self {
             path,
             range,
             text,
             marker,
+            agent,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::review) struct PendingComment {
+    pub thread: CommentThread,
+    pub marker: String,
+    pub agent: String,
+}
+
+impl PendingComment {
+    pub(in crate::review) fn new(discussion: &DiscussionView) -> Self {
+        let thread = CommentThread {
+            id: discussion.id.clone(),
+            resolved: discussion.resolved,
+            position: discussion.position.as_ref().and_then(|position| {
+                thread_position(
+                    position.old_path.as_deref(),
+                    position.new_path.as_deref(),
+                    position.old_line,
+                    position.new_line,
+                )
+            }),
+            notes: discussion
+                .notes
+                .iter()
+                .map(|note| CommentNote {
+                    author: note.author.to_string(),
+                    username: note.username.to_string(),
+                    created_at: note.created_at.to_string(),
+                    body: note.body.to_string(),
+                })
+                .collect(),
+        };
+        let marker = prompt::comment_marker(&thread);
+        let agent = prompt::agent_comment_marker(&thread);
+        Self {
+            thread,
+            marker,
+            agent,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::review) enum Pending {
+    Selection(PendingSelection),
+    Comment(PendingComment),
+}
+
+impl Pending {
+    pub(super) fn marker(&self) -> &str {
+        match self {
+            Pending::Selection(selection) => &selection.marker,
+            Pending::Comment(comment) => &comment.marker,
+        }
+    }
+
+    fn agent(&self) -> &str {
+        match self {
+            Pending::Selection(selection) => &selection.agent,
+            Pending::Comment(comment) => &comment.agent,
+        }
+    }
+
+    fn same_source(&self, other: &Pending) -> bool {
+        match (self, other) {
+            (Pending::Selection(a), Pending::Selection(b)) => {
+                a.path == b.path && a.range == b.range && a.text == b.text
+            }
+            (Pending::Comment(a), Pending::Comment(b)) => a.thread.id == b.thread.id,
+            _ => false,
+        }
+    }
+
+    fn keep_markers_of(&mut self, old: &Pending) {
+        let (marker, agent) = (old.marker().to_owned(), old.agent().to_owned());
+        self.set_markers(marker, agent);
+    }
+
+    fn number(&mut self, n: usize) {
+        let marker = numbered(self.marker(), n);
+        let agent = numbered(self.agent(), n);
+        self.set_markers(marker, agent);
+    }
+
+    fn set_markers(&mut self, marker: String, agent: String) {
+        match self {
+            Pending::Selection(selection) => {
+                selection.marker = marker;
+                selection.agent = agent;
+            }
+            Pending::Comment(comment) => {
+                comment.marker = marker;
+                comment.agent = agent;
+            }
+        }
+    }
+
+    fn attachment(&self) -> Attachment<'_> {
+        match self {
+            Pending::Selection(selection) => Attachment::Selection(
+                &selection.agent,
+                Selection {
+                    path: &selection.path,
+                    range: selection.range,
+                    text: &selection.text,
+                },
+            ),
+            Pending::Comment(comment) => Attachment::Comment(&comment.agent, &comment.thread),
+        }
+    }
+}
+
+pub(super) fn numbered(marker: &str, n: usize) -> String {
+    let mut escaped = false;
+    for (at, c) in marker.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            ']' => return format!("{} #{n}{}", &marker[..at], &marker[at..]),
+            _ => {}
+        }
+    }
+    format!("{marker} #{n}")
+}
+
+pub(super) fn attach(pending: &mut Vec<Pending>, input: &str, mut new: Pending) -> Option<String> {
+    if let Some(old) = pending.iter_mut().find(|old| old.same_source(&new)) {
+        new.keep_markers_of(old);
+        *old = new;
+        return (!input.contains(old.marker())).then(|| old.marker().to_owned());
+    }
+    let base = new.clone();
+    let mut n = 1;
+    while pending.iter().any(|old| old.marker() == new.marker()) {
+        n += 1;
+        new = base.clone();
+        new.number(n);
+    }
+    let marker = new.marker().to_owned();
+    pending.push(new);
+    Some(marker)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,75 +429,43 @@ pub(super) struct Question {
     pub prompt: String,
 }
 
-pub(super) fn compose_question(input: &str, pending: Option<&PendingSelection>) -> Question {
+pub(super) fn compose_question(input: &str, pending: &[Pending]) -> Question {
     let shown = input.trim().to_owned();
-    let Some(pending) = pending.filter(|pending| shown.contains(&pending.marker)) else {
+    let mut question = String::with_capacity(shown.len());
+    let mut used: Vec<&Pending> = Vec::new();
+    let mut rest = shown.as_str();
+    while let Some(c) = rest.chars().next() {
+        let hit = pending
+            .iter()
+            .filter(|pending| rest.starts_with(pending.marker()))
+            .max_by_key(|pending| pending.marker().len());
+        match hit {
+            Some(pending) => {
+                question.push_str(pending.agent());
+                rest = &rest[pending.marker().len()..];
+                if !used.iter().any(|seen| std::ptr::eq(*seen, pending)) {
+                    used.push(pending);
+                }
+            }
+            None => {
+                question.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    if used.is_empty() {
         return Question {
             prompt: shown.clone(),
             shown,
         };
-    };
-    let question = without_marker(&shown, &pending.marker);
-    let prompt = prompt::selection_question(
-        &question,
-        &Selection {
-            path: &pending.path,
-            range: pending.range,
-            text: &pending.text,
-        },
-    );
+    }
+    let attachments: Vec<Attachment<'_>> =
+        used.iter().map(|pending| pending.attachment()).collect();
+    let prompt = prompt::question_with(&question, &attachments);
     Question { shown, prompt }
 }
 
-fn line_break_len(text: &str) -> usize {
-    if text.ends_with("\r\n") {
-        2
-    } else {
-        usize::from(text.ends_with('\n'))
-    }
-}
-
-fn ends_with_blank_line(text: &str) -> bool {
-    let last = line_break_len(text);
-    last > 0 && line_break_len(&text[..text.len() - last]) > 0
-}
-
-pub(super) fn without_marker(text: &str, marker: &str) -> String {
-    let horizontal = |c: char| c == ' ' || c == '\t';
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(marker) {
-        out.push_str(&rest[..at]);
-        rest = &rest[at + marker.len()..];
-        let kept = out.trim_end_matches(horizontal).len();
-        out.truncate(kept);
-        rest = rest.trim_start_matches(horizontal);
-        let line_start = out.is_empty() || out.ends_with('\n');
-        let newline = rest
-            .strip_prefix("\r\n")
-            .or_else(|| rest.strip_prefix('\n'));
-        match (line_start, newline) {
-            (true, Some(after)) => {
-                rest = after;
-                if ends_with_blank_line(&out) {
-                    rest = rest
-                        .strip_prefix("\r\n")
-                        .or_else(|| rest.strip_prefix('\n'))
-                        .unwrap_or(rest);
-                }
-            }
-            (false, _) if !rest.is_empty() && newline.is_none() => out.push(' '),
-            _ => {}
-        }
-    }
-    out.push_str(rest);
-    out.trim().to_owned()
-}
-
-pub(super) fn input_with_marker(current: &str, old: Option<&str>, marker: &str) -> String {
-    if let Some(old) = old.filter(|old| current.contains(old)) {
-        return current.replacen(old, marker, 1);
-    }
+pub(super) fn input_with_marker(current: &str, marker: &str) -> String {
     let mut value = current.to_owned();
     if !value.is_empty() && !value.ends_with(char::is_whitespace) {
         value.push(' ');
@@ -361,21 +478,24 @@ pub(super) fn input_with_marker(current: &str, old: Option<&str>, marker: &str) 
 impl AgentPanel {
     pub(in crate::review) fn ask(
         &mut self,
-        selection: Option<PendingSelection>,
+        pending: Option<Pending>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if window.has_active_sheet(cx) {
+            window.close_sheet(cx);
+        }
         self.open(cx);
-        if let Some(selection) = selection {
+        if let Some(pending) = pending {
             let current = self.input.read(cx).value().to_string();
-            let old = self.pending.as_ref().map(|pending| pending.marker.clone());
-            let value = input_with_marker(&current, old.as_deref(), &selection.marker);
-            let end = value.len();
-            self.pending = Some(selection);
-            self.input.update(cx, |input, cx| {
-                input.replace_all(value, window, cx);
-                input.set_selected_range(end..end, cx);
-            });
+            if let Some(marker) = attach(&mut self.pending, &current, pending) {
+                let value = input_with_marker(&current, &marker);
+                let end = value.len();
+                self.input.update(cx, |input, cx| {
+                    input.replace_all(value, window, cx);
+                    input.set_selected_range(end..end, cx);
+                });
+            }
         }
         self.input.update(cx, |input, cx| input.focus(window, cx));
         cx.defer_in(window, |this, window, cx| {

@@ -208,7 +208,6 @@ impl AgentPanel {
         self.bound = None;
         self.resumable = false;
         self.settings_notice = None;
-        self.pending = None;
         self.draft = None;
         self.written = None;
         self.card_collapsed = false;
@@ -368,8 +367,8 @@ impl AgentPanel {
         if text.is_empty() || !self.can_send() {
             return;
         }
-        let question = links::compose_question(&text, self.pending.as_ref());
-        self.pending = None;
+        let question = links::compose_question(&text, &self.pending);
+        self.pending.clear();
         self.input.update(cx, |input, cx| input.clean(window, cx));
         self.send_chat(question.shown, question.prompt, cx);
     }
@@ -460,7 +459,6 @@ impl AgentPanel {
         self.seen.clear();
         self.settings_notice = None;
         self.stale = false;
-        self.pending = None;
         self.draft = None;
         self.rebuild_card();
         self.refresh_overview();

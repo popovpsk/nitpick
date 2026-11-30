@@ -4151,6 +4151,7 @@ dependencies = [
  "flume",
  "forge",
  "git_repo",
+ "gpui-base",
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",

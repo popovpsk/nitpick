@@ -30,8 +30,8 @@ use crate::settings_store::{SettingsStore, clamp_agent_panel_width, settings, up
 
 pub(super) use context::{ReviewContext, from_view, review_head, review_key};
 pub(super) use links::{
-    AskInputs, AskPlan, LinkPlan, PendingSelection, locate_selection, patch_sides, plan_ask,
-    plan_link,
+    AskInputs, AskPlan, LinkPlan, Pending, PendingComment, PendingSelection, locate_selection,
+    patch_sides, plan_ask, plan_link,
 };
 pub(super) use panel::frame;
 pub(super) use run::init;
@@ -156,7 +156,7 @@ pub(super) struct AgentPanel {
     scroll: Entity<MessageScrollerState>,
     rows: usize,
     input: Entity<TextareaState>,
-    pending: Option<PendingSelection>,
+    pending: Vec<Pending>,
     draft: Option<Rc<Overview>>,
     written: Option<Rc<StoredContext>>,
     card: Option<Rc<card::CardView>>,
@@ -240,7 +240,7 @@ impl AgentPanel {
             scroll,
             rows: 0,
             input,
-            pending: None,
+            pending: Vec::new(),
             draft: None,
             written: None,
             card: None,

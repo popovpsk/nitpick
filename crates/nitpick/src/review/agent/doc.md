@@ -9,11 +9,11 @@ start, overview, chat, resume, restore, recovery). The header button and the `To
 
 Not here: running the harness (`agent` crate), the profile table and settings
 (`agent_profiles`, `settings_store`), the stored session pointer (`app_db`), the settings screen
-(`settings_view`), the link grammar (`review_core::diff_link`) and the selection question text
-(`agent::prompt`), the overview grammar and layout (`review_core::overview`), storing the
+(`settings_view`), the link grammar (`review_core::diff_link`) and the text of a question with
+attachments (`agent::prompt`), the overview grammar and layout (`review_core::overview`), storing the
 overview and laying it out over the review (`review/overview.rs`). Following a link moves the
 diff, so that part is `ReviewView::open_diff_link` (`review/`); this module decides what a link
-means and keeps the pending selection.
+means and keeps the attachments (selections and comment threads) of the next question.
 
 ## Files
 
@@ -35,8 +35,10 @@ means and keeps the pending selection.
   `limit_text`, `coalesce`, `restored` / `Restored` (harness history to rows).
 - `context.rs` — `ReviewContext` (key, head, the `Brief`, the work-directory plan), `from_view`
   (reads `ReviewView`), the GPUI-free pieces it is built from (`request_kind`, `file_inputs`,
-  `commit_inputs`, `discussion_input`, `assemble`), `review_key`, `local_head`,
-  `resolve_workdir`, `language_name`.
+  `commit_inputs`, `discussion_input`, `thread_position`, `assemble`), `review_key`,
+  `local_head`, `resolve_workdir`, `language_name`. A thread's position is the new line when
+  there is one, else the old line, each with its own side's path (a renamed file's old-side
+  line names the old path, which exists in the base).
 - `messages.rs` — `Role`, `Kind`, `Message` (with an optional one-line `marker` drawn instead
   of its markdown; a text that stops being `review_core::md_diff::is_shallow` while it streams
   (the whole text is checked on each batch: emphasis crosses lines) is shown as one code block
@@ -51,7 +53,9 @@ means and keeps the pending selection.
 - `links.rs` — everything about `diff:` links without a GPU: `classify`, `resolve_file`,
   `plan_link` (what a click does), the selection question (`selection_span`,
   `can_link_selection`, `patch_sides` / `locate_selection` for a mouse text selection,
-  `PendingSelection`, `compose_question`, `input_with_marker`); on `AgentPanel`: `ask`.
+  `PendingSelection`), the thread question (`PendingComment::new` from a `DiscussionView`),
+  `Pending` (either kind, with its readable marker and the agent's form), `attach`,
+  `numbered`, `compose_question`, `input_with_marker`; on `AgentPanel`: `ask`.
 - `panel.rs` — `frame` (the animated, resizable frame `ReviewView` places in the body) and
   `Render for AgentPanel` (title with "New conversation", outdated-overview banner, the card,
   conversation or empty state, footer with the input).
@@ -282,8 +286,8 @@ means and keeps the pending selection.
   settings or an explicit request change; a Stop while the session is still starting goes
   through the same `auto_attempted_after` with the request that was starting, and then evaluates
   a head change seen meanwhile, so both stop paths end alike: a stopped overview or update is
-  not retried for its head, a stopped question pins nothing, and a newer head is still handled. A cancelled question's pending selection is already cleared at
-  send, so its marker must be asked for again (`AskAgent`); the link stays in the message.
+  not retried for its head, a stopped question pins nothing, and a newer head is still handled. A cancelled question's attachments are already cleared at
+  send, so a marker must be asked for again; the link stays in the message.
   Any other failure becomes `Phase::Failed` with a localized text; an `Exited` during a turn becomes a failure too and leaves the panel ready for
   a new session that resumes the window's session id.
 - While a turn runs the send button is a stop button (`Session::interrupt`; while still starting
@@ -420,24 +424,52 @@ means and keeps the pending selection.
   Limits: the text is matched, not the pointer, so a repeated text can link another
   occurrence (the agent still gets the selected text in full); a selection that crosses from
   one side to the other in the unified view has no text from the diff, so only the panel
-  opens. A second ask while the old marker is still in the input replaces it, so the input
-  never holds two markers for one pending selection. The input is focused after the menu has
-  closed (the menu restores the previous focus when it dismisses).
-- The pending selection (`pending`: path, the optional side and range, the selected text clipped to 20 000
-  characters, and the marker string) lives in the panel until the next send, a new ask, "New
-  conversation" or another review. At send time `compose_question` checks whether the marker is
-  still in the typed text: if so, `shown` is the text as typed (the marker renders as a link in
-  the conversation) and `prompt` is `prompt::selection_question` over the text with the marker
-  removed (`without_marker`: only the seam it leaves is tidied, so lines, lists and indented code
-  keep their shape), so the agent sees the link once, with the selected text in a code block; if the user
-  deleted or edited the marker, the message goes out as plain text and nothing of the selection
-  is sent. A marker with no other text sends the selection alone.
+  opens. The input is focused after the menu has closed (the menu restores the previous focus
+  when it dismisses).
+- `ask` closes an open sheet first, and only when one is open, since closing also clears the
+  window's text selection, a diff selection included (the comments sheet's Ask, the key while
+  a sheet is open):
+  a sheet covers the panel, and its close button dispatches `Cancel` from the focused element,
+  so it must not stay open with the focus in the assistant's input behind it. Closing restores
+  the sheet's previous focus synchronously, before `ask` focuses the input.
+- Attachments (`pending`, a list of `Pending`: a selection with its path, optional side and
+  range and text clipped to 20 000 characters, or a thread) live in the panel until the next
+  send; one question may carry several (two threads to compare, a thread and the code it is
+  about). "New conversation" and another review keep them: each is self-contained, and a
+  marker left in the input without its attachment would go out as readable text. `attach`
+  adds one: asking again for the same source (a thread by id, a selection by path, range and
+  text) takes the newer content and adds no marker, or puts the old one back when the user
+  deleted it; a marker equal to another attachment's (two general threads of one author, two
+  different texts on one range) gets a number inside its label, `[comment @ann #2]`
+  (`numbered`, before the first unescaped `]`, in both forms), so every attachment is found by
+  its own text. At send time `compose_question` reads the typed text once from left to right,
+  taking the longest marker that starts at each position (so a marker that equals another
+  one's agent form or sits inside a longer one is never replaced twice): `shown` is the text
+  as typed (markers render in the conversation), and the prompt keeps each marker where it was
+  typed, in the agent's form (paths and names percent-encoded), followed by one block per
+  attachment in the order of first appearance, headed by that same marker
+  (`prompt::question_with`), so "do [A] and [B] agree?" stays readable for the agent. An
+  attachment whose marker was deleted or edited sends nothing; with none left the message goes
+  out as typed.
 - A selection that spans both sides of a unified view cannot be one `diff:` range, so the link
   covers the line the selection ended on, like adding a comment does; the agent still gets the
   whole selected text. The selection is not linked in the single-commit view, whose line numbers
   are another version's; the panel just opens then. A partial view (a block's part, "Since last
   view") keeps the review's line numbers, so its selections link as usual.
 - A disabled assistant (`agent.enabled` off) makes `AskAgent` do nothing.
+
+### Question about a comment thread
+
+- "Ask" (sparkles icon) on an expanded discussion card, in the diff and in the comments panel,
+  shown only while `agent.enabled`, calls `ReviewView::ask_about_thread` (nothing until the
+  review is loaded): the whole
+  thread (`PendingComment`: id, resolved, the position from `thread_position` as the brief has
+  it, every note's name, username, `created_at` and body) goes to `AgentPanel::ask` as the
+  pending attachment and its short marker goes into the input, exactly as a selection's does.
+  It bumps `ask_generation` like any ask, so a selection search still running cannot drop
+  in after it. Threads and selections share the attachment list above. The single-commit
+  view does not refuse it, since a thread's position is the forge's, not a line number of the
+  shown version.
 
 ### The user's instructions
 

@@ -105,11 +105,14 @@ pub(super) fn thread_position(
     old_line: Option<u32>,
     new_line: Option<u32>,
 ) -> Option<brief::Position> {
-    let path = new_path.or(old_path)?;
     let (side, line) = match (new_line, old_line) {
         (Some(line), _) => (Side::New, line),
         (None, Some(line)) => (Side::Old, line),
         (None, None) => return None,
+    };
+    let path = match side {
+        Side::New => new_path.or(old_path)?,
+        Side::Old => old_path.or(new_path)?,
     };
     Some(brief::Position {
         path: path.to_owned(),

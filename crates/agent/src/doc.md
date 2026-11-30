@@ -38,7 +38,11 @@ calls).
   `overview_format`, `is_instructions`), `updated_instructions` and `instructions_fingerprint`
   (what a resumed session is told when its instructions changed), the overview and update tasks
   (`overview_task`, `update_task`, `local_update_task`, their first-line markers), `with_brief`,
-  `with_new_comments`, `selection_link`, `selection_question` and `Selection`.
+  `with_new_comments`, `selection_link` / `agent_selection_link`, `comment_marker` /
+  `agent_comment_marker` (the input's and the agent's form of a marker), `question_with` over
+  `Attachment`s (a selection or a thread with the marker that heads its block),
+  `selection_question` (one selection, the shape older prompts have), `Selection`,
+  `CommentThread` and `CommentNote`.
 - `shown.rs` — the inverse of `prompt`: `shown(prompt)` turns a prompt the app sent back into
   what the user saw (`Shown`, `ShownKind`), `after_instructions` cuts an instructions block off
   the front of a replayed first prompt.
@@ -278,21 +282,39 @@ sessions without the login shell.
   user's own instructions may hold a `---` rule, and `shown` must find the end); the app uses it for a resumed session whose instruction fingerprint
   (`instructions_fingerprint`, FNV-1a 64 as 16 hex digits) differs, since no harness is known to
   apply a changed system prompt on resume (Claude Code verifiably keeps the old one).
-- A selection is sent as the user's text, `Selected: [<path> <side><start>-<end>](diff:...)` (just
+- A question with attachments is the user's text (the app leaves each marker in it, in the
+  agent's form), a blank line, then one block per attachment separated by blank lines.
+- A selection block is `Selected: [<path> <side><start>-<end>](diff:...)` (just
   `[<path>](diff:<path>)` when its lines are not known) and
   the text in a code fence one backtick longer than any run inside it (at least three). The path
   is repository text, so in what the agent receives it appears only percent-encoded (label and
   link target alike, from `review_core::diff_link::format`); `selection_link`, the marker shown
   to the user in the input, keeps the readable escaped path as the label.
+- A thread block is `Comment thread: <marker>` and the
+  whole thread in one untrusted fence labelled `comment thread`: the thread id, resolved or
+  not, the location (`on <path> <old|new> line <n>`, or general), then each note as "Comment
+  by" / "Reply by" `Name (@username), <created_at as the forge sent it>:` and its body indented
+  (each note cut at 8 000 characters, the block at `MAX_THREADS_CHARS`). The marker
+  (`comment_marker`) is short on purpose: `[comment @username · <file name> R12]`, the name
+  when there is no username, no location for a general thread, each part cut at 64
+  characters; it is the only part the user
+  sees. It stands outside the fence, so what the agent receives has the username (or name) and
+  the file name percent-encoded as a selection's path is, and a restored message shows that
+  form; the input gets the readable one (`comment_marker`, cleaned single-line text with the
+  label's brackets escaped).
 
 - `shown` reads a prompt from the front: the updated-instructions block (up to its fixed end
   line; the older `\n---\n` end is still read after the fixed "Be concise" line), the brief
   (lines are scanned outside untrusted fences, which content cannot fake, up to the fixed end of
   the `## Review comments` section, the last one `render` writes; an unfenced `Head commit:`
   gives the head), the new-comments prefix and the moved-head note; the rest is the overview
-  task, an update task, or the user's text, whose trailing selection block (`Selected:` line,
-  fence, text, the same fence last; the opening fence is the last line equal to the closing one,
-  since no run in the text is as long) becomes the question and its link. An overview or update
+  task, an update task, or the user's text, whose trailing attachment blocks are taken off
+  from the end one by one: a selection block (`Selected:` line, fence, text, the same fence
+  last; the opening fence is the last line equal to the closing one, since no run in the text
+  is as long) or a thread block (`Comment thread:` line, the `comment thread` fence, the end
+  fence last, which a note cannot fake). What is left is the question; a block's marker that
+  the question does not already hold (an older prompt, which took the marker out of the text)
+  is listed after it. An overview or update
   request is known by its first-line marker, whatever follows it, or by the earlier texts
   (`LEGACY_OVERVIEW`, the old update and local-update sentences), which a restored session may
   still hold. Anything else is shown as sent. Any change to the texts in `prompt` or `brief::render` must keep this inverse: the

@@ -465,7 +465,7 @@ fn range_label(selection: &Selection<'_>) -> Option<String> {
     })
 }
 
-fn agent_selection_link(selection: &Selection<'_>) -> String {
+pub fn agent_selection_link(selection: &Selection<'_>) -> String {
     let encoded = diff_link::format(&DiffLink {
         path: selection.path.to_owned(),
         range: None,
@@ -478,15 +478,40 @@ fn agent_selection_link(selection: &Selection<'_>) -> String {
     format!("[{label}]({})", selection_target(selection))
 }
 
+pub enum Attachment<'a> {
+    Selection(&'a str, Selection<'a>),
+    Comment(&'a str, &'a CommentThread),
+}
+
 pub fn selection_question(question: &str, selection: &Selection<'_>) -> String {
-    let fence = "`".repeat(fence_length(selection.text));
+    let marker = agent_selection_link(selection);
+    question_with(question, &[Attachment::Selection(&marker, *selection)])
+}
+
+pub fn question_with(question: &str, attachments: &[Attachment<'_>]) -> String {
     let mut out = String::new();
     let question = question.trim_end();
     if !question.is_empty() {
         out.push_str(question);
         out.push_str("\n\n");
     }
-    out.push_str(&format!("Selected: {}\n", agent_selection_link(selection)));
+    for (ix, attachment) in attachments.iter().enumerate() {
+        if ix > 0 {
+            out.push('\n');
+        }
+        match attachment {
+            Attachment::Selection(marker, selection) => push_selection(&mut out, marker, selection),
+            Attachment::Comment(marker, thread) => push_comment(&mut out, marker, thread),
+        }
+    }
+    out
+}
+
+fn push_selection(out: &mut String, marker: &str, selection: &Selection<'_>) {
+    let fence = "`".repeat(fence_length(selection.text));
+    out.push_str(SELECTED);
+    out.push_str(marker);
+    out.push('\n');
     out.push_str(&fence);
     out.push('\n');
     out.push_str(selection.text);
@@ -495,6 +520,142 @@ pub fn selection_question(question: &str, selection: &Selection<'_>) -> String {
     }
     out.push_str(&fence);
     out.push('\n');
+}
+
+fn push_comment(out: &mut String, marker: &str, thread: &CommentThread) {
+    out.push_str(COMMENT_THREAD);
+    out.push_str(marker);
+    out.push('\n');
+    let body = comment_thread_text(thread);
+    let (head, omitted) = brief::truncate(&body, brief::MAX_THREADS_CHARS);
+    let mut body = head.to_owned();
+    if omitted > 0 {
+        body.push_str(&brief::truncation_note(omitted));
+    }
+    out.push_str(&brief::block(COMMENT_BLOCK, &body));
+}
+
+pub(crate) const SELECTED: &str = "Selected: ";
+pub(crate) const COMMENT_THREAD: &str = "Comment thread: ";
+pub(crate) const COMMENT_BLOCK: &str = "comment thread";
+const MAX_ASKED_NOTE_CHARS: usize = 8_000;
+const MARKER_PART_CHARS: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentNote {
+    pub author: String,
+    pub username: String,
+    pub created_at: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentThread {
+    pub id: String,
+    pub resolved: bool,
+    pub position: Option<brief::Position>,
+    pub notes: Vec<CommentNote>,
+}
+
+pub fn comment_marker(thread: &CommentThread) -> String {
+    format!(
+        "[{}]",
+        escape_label(&marker_label(thread, brief::single_line))
+    )
+}
+
+pub fn agent_comment_marker(thread: &CommentThread) -> String {
+    format!("[{}]", marker_label(thread, encoded))
+}
+
+fn encoded(text: &str) -> String {
+    let link = diff_link::format(&DiffLink {
+        path: text.to_owned(),
+        range: None,
+    });
+    link.strip_prefix("diff:").unwrap_or(&link).to_owned()
+}
+
+fn marker_label(thread: &CommentThread, clean: impl Fn(&str) -> String) -> String {
+    let clean = |text: &str| clean(brief::truncate(text.trim(), MARKER_PART_CHARS).0);
+    let mut label = String::from("comment");
+    if let Some(note) = thread.notes.first() {
+        let username = clean(&note.username);
+        let author = clean(&note.author);
+        if !username.is_empty() {
+            label.push_str(" @");
+            label.push_str(&username);
+        } else if !author.is_empty() {
+            label.push(' ');
+            label.push_str(&author);
+        }
+    }
+    if let Some(position) = &thread.position {
+        let name = position.path.rsplit('/').next().unwrap_or(&position.path);
+        label.push_str(" \u{b7} ");
+        label.push_str(&clean(name));
+        let range = range_label(&Selection {
+            path: &position.path,
+            range: Some((position.side, position.line, position.line)),
+            text: "",
+        });
+        if let Some(range) = range {
+            label.push(' ');
+            label.push_str(&range);
+        }
+    }
+    label
+}
+
+fn comment_thread_text(thread: &CommentThread) -> String {
+    let state = if thread.resolved {
+        "resolved"
+    } else {
+        "unresolved"
+    };
+    let mut out = format!("Thread {}, {state}, ", brief::single_line(&thread.id));
+    match &thread.position {
+        Some(position) => out.push_str(&format!(
+            "on {} {} line {}\n",
+            brief::single_line(&position.path),
+            brief::side_name(position.side),
+            position.line
+        )),
+        None => out.push_str("general (not on a line)\n"),
+    }
+    for (ix, note) in thread.notes.iter().enumerate() {
+        let role = if ix == 0 { "Comment" } else { "Reply" };
+        let author = brief::single_line(note.author.trim());
+        let username = brief::single_line(note.username.trim());
+        let who = match (author.is_empty(), username.is_empty()) {
+            (false, false) => format!("{author} (@{username})"),
+            (true, false) => format!("@{username}"),
+            (false, true) => author,
+            (true, true) => "unknown".to_owned(),
+        };
+        out.push_str(&format!(
+            "{role} by {who}, {}:\n",
+            brief::single_line(note.created_at.trim())
+        ));
+        let (head, omitted) = brief::truncate(&note.body, MAX_ASKED_NOTE_CHARS);
+        let mut body = brief::multi_line(head);
+        if omitted > 0 {
+            body.push_str(&brief::truncation_note(omitted));
+        }
+        if body.trim().is_empty() {
+            out.push_str("    (empty)\n");
+            continue;
+        }
+        for line in body.lines() {
+            if line.is_empty() {
+                out.push('\n');
+            } else {
+                out.push_str("    ");
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
     out
 }
 

@@ -10,6 +10,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render,
     SharedString, Styled as _, Subscription, WeakEntity, Window, actions, div, px,
 };
+use gpui_base::actions::Cancel;
 use gpui_component::{
     ActiveTheme as _, IconName, StyledExt as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -583,6 +584,13 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &CloseWindow, window, cx| this.close_window(window, cx)),
             )
+            .on_action(|_: &Cancel, window, cx| {
+                if window.has_active_sheet(cx) {
+                    window.close_sheet(cx);
+                } else {
+                    cx.propagate();
+                }
+            })
             .on_action(cx.listener(|_, _: &ShowNextWindowTab, window, cx| {
                 window_tabs::activate_next(window, cx, 1)
             }))

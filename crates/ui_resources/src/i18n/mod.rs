@@ -161,6 +161,8 @@ pub struct Strings {
     pub reply: SharedString,
     pub resolve: SharedString,
     pub unresolve: SharedString,
+    pub ask_thread: SharedString,
+    pub ask_thread_tip: SharedString,
     pub resolved: SharedString,
     pub outdated: SharedString,
     pub new_comment: SharedString,

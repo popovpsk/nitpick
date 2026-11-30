@@ -96,7 +96,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   or unresolving doesn't flip a card the user set. A card with its reply composer or a note
   editor open is never drawn collapsed, so the focused textarea stays on screen. Each note: avatar,
   name, meta (`@username · time`, the time converted from the host's RFC 3339 stamp to the
-  system time zone by `note_time`), and for the user's own notes (`NoteView::own`, matched on the username from
+  system time zone by `note_time`; `username` and the raw `created_at` are kept as well, for
+  the assistant's thread question), and for the user's own notes (`NoteView::own`, matched on the username from
   `current_user`) edit and delete buttons at the right end of the header, shown on hover of
   that note; editing swaps the body for a textarea with Cancel / Save (⌘/Ctrl-Enter). A long
   body (`NoteView::long`: over 10 lines counting a wrap every 90 chars) is cut to about ten
@@ -326,7 +327,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - Comments go through `forge::Client` with the request's own number and `MrRefs`. A card
   offers Reply only when `can_reply` (GitHub conversation comments take none) and
   Resolve/Unresolve only with a `resolve_id` (GitHub: a review thread the viewer may toggle,
-  from GraphQL; none when GraphQL failed), so no button is shown that cannot work. GitHub
+  from GraphQL; none when GraphQL failed), so no button is shown that cannot work; "Ask" (the
+  assistant, only while it is enabled) puts the thread into the assistant's input (see
+  `agent/doc.md`, "Question about a comment thread"). GitHub
   accepts a line comment only inside its own diff hunks, so for it a line farther than
   `ForgeKind::comment_context` from a change (`LineMap::near_change`) opens no composer and
   says the line cannot be commented on. The UI names a request by `Request::reference` (`!5` / `#5`).

@@ -157,6 +157,8 @@ pub static RU: Strings = lang! {
     reply: "Ответить",
     resolve: "Решить",
     unresolve: "Переоткрыть",
+    ask_thread: "Спросить",
+    ask_thread_tip: "Спросить ассистента об этом обсуждении",
     resolved: "Решено",
     outdated: "Устарело",
     new_comment: "Новый комментарий",

@@ -285,7 +285,7 @@ pub(crate) fn block(label: &str, body: &str) -> String {
     out
 }
 
-fn side_name(side: Side) -> &'static str {
+pub(crate) fn side_name(side: Side) -> &'static str {
     match side {
         Side::Old => "old",
         Side::New => "new",

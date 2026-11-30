@@ -28,12 +28,14 @@ use super::logic::{
     compose_chat, exit_text, limit_text, load_action, overview_state, problem_text,
 };
 use super::messages::{Kind, Role};
-use super::{LinkPlan, Lookup, PendingSelection, Phase, locate_in, unread_after};
+use super::{
+    LinkPlan, Lookup, Pending, PendingComment, PendingSelection, Phase, locate_in, unread_after,
+};
 use crate::agent_profiles::LoginHint;
 use crate::impact_labels::LabelColor;
 use crate::localization::tr;
-use crate::review::ReviewSource;
 use crate::review::overview::{CardBlock, CardRest, OverviewCard};
+use crate::review::{DiscussionView, NoteView, ReviewSource};
 
 fn environment_with_path(path: &std::path::Path) -> Environment {
     Environment::merge(
@@ -172,6 +174,8 @@ fn local_head_is_stable_and_follows_the_files() {
 #[case::new_side(Some("a.rs"), Some("a.rs"), None, Some(5), Some(("a.rs", Side::New, 5)))]
 #[case::old_side(Some("a.rs"), None, Some(3), None, Some(("a.rs", Side::Old, 3)))]
 #[case::both_prefers_new(Some("o.rs"), Some("n.rs"), Some(3), Some(5), Some(("n.rs", Side::New, 5)))]
+#[case::renamed_old_side(Some("o.rs"), Some("n.rs"), Some(3), None, Some(("o.rs", Side::Old, 3)))]
+#[case::new_side_without_new_path(Some("o.rs"), None, None, Some(4), Some(("o.rs", Side::New, 4)))]
 #[case::no_lines(Some("a.rs"), Some("a.rs"), None, None, None)]
 #[case::no_path(None, None, Some(1), Some(1), None)]
 fn thread_position_prefers_the_new_side(
@@ -831,81 +835,118 @@ fn the_marker_is_the_link_the_agent_gets() {
 fn a_question_with_the_marker_carries_the_selected_text() {
     let pending = pending();
     let input = format!("why is {} here?", pending.marker);
-    let question = links::compose_question(&input, Some(&pending));
+    let question = links::compose_question(&input, &[Pending::Selection(pending.clone())]);
     assert_eq!(question.shown, input);
     assert_eq!(
         question.prompt,
-        "why is here?\n\nSelected: [src/a.rs R10-12](diff:src/a.rs#R10-R12)\n```\nlet x = 1;\nlet y = 2;\n```\n"
+        "why is [src/a.rs R10-12](diff:src/a.rs#R10-R12) here?\n\nSelected: [src/a.rs R10-12](diff:src/a.rs#R10-R12)\n```\nlet x = 1;\nlet y = 2;\n```\n"
     );
-}
-
-#[rstest]
-#[case::at_the_start("M why is this here?", "why is this here?")]
-#[case::in_the_middle("why is M here?", "why is here?")]
-#[case::at_the_end("why is this here? M", "why is this here?")]
-#[case::marker_only("  M  ", "")]
-#[case::multi_line_question(
-    "first line\nM second line\n\nthird",
-    "first line\nsecond line\n\nthird"
-)]
-#[case::own_line_between_paragraphs("One.\n\nM\n\nTwo.", "One.\n\nTwo.")]
-#[case::own_line_between_lines("One.\nM\nTwo.", "One.\nTwo.")]
-#[case::own_line_at_the_end("One.\n\nM", "One.")]
-#[case::own_line_with_indentation("One.\n  M  \nTwo.", "One.\nTwo.")]
-#[case::crlf("One.\r\nM\r\nTwo.", "One.\r\nTwo.")]
-#[case::crlf_between_paragraphs("One.\r\n\r\nM\r\n\r\nTwo.", "One.\r\n\r\nTwo.")]
-#[case::crlf_at_the_end("One.\r\n\r\nM", "One.")]
-#[case::mixed_blank_line_crlf_then_lf("One.\r\n\nM\n\r\nTwo.", "One.\r\n\nTwo.")]
-#[case::mixed_blank_line_lf_then_crlf("One.\n\r\nM\r\n\nTwo.", "One.\n\r\nTwo.")]
-#[case::mixed_plain_lines("One.\nM\r\nTwo.", "One.\nTwo.")]
-#[case::code_after_the_marker(
-    "M what does this do?\n\n    fn f() {\n        g();\n    }",
-    "what does this do?\n\n    fn f() {\n        g();\n    }"
-)]
-#[case::code_before_the_marker(
-    "    let x = 1;\n    let y = 2;\nM why?",
-    "let x = 1;\n    let y = 2;\nwhy?"
-)]
-#[case::spaces_inside_a_line_stay("a   b M c    d", "a   b c    d")]
-fn only_the_marker_and_its_seam_leave_the_question(#[case] input: &str, #[case] expected: &str) {
-    let marker = "[m](diff:a#R1)";
-    let input = input.replace('M', marker);
-    assert_eq!(links::without_marker(&input, marker), expected);
 }
 
 #[test]
 fn a_multi_line_question_keeps_its_lines_in_the_prompt() {
     let pending = pending();
     let input = format!("why?\n\n{}\n\n    indented\n- item", pending.marker);
-    let question = links::compose_question(&input, Some(&pending));
+    let question = links::compose_question(&input, &[Pending::Selection(pending.clone())]);
     assert_eq!(question.shown, input);
     assert!(
         question
             .prompt
-            .starts_with("why?\n\n    indented\n- item\n\nSelected: [src/a.rs R10-12]")
+            .starts_with("why?\n\n[src/a.rs R10-12](diff:src/a.rs#R10-R12)\n\n    indented\n- item\n\nSelected: [src/a.rs R10-12]")
     );
 }
 
 #[test]
 fn a_question_that_is_only_the_marker_sends_only_the_selection() {
     let pending = pending();
-    let question = links::compose_question(&format!("  {}  ", pending.marker), Some(&pending));
+    let question = links::compose_question(
+        &format!("  {}  ", pending.marker),
+        &[Pending::Selection(pending.clone())],
+    );
     assert_eq!(question.shown, pending.marker);
-    assert!(question.prompt.starts_with("Selected: [src/a.rs R10-12]"));
+    assert!(question.prompt.starts_with(&format!(
+        "{}\n\nSelected: [src/a.rs R10-12]",
+        pending.marker
+    )));
 }
 
 #[rstest]
 #[case::deleted_marker("what does this do?")]
 #[case::edited_marker("what does [src/a.rs R10-13](diff:src/a.rs#R10-R13) do?")]
 fn a_question_without_the_marker_goes_out_as_typed(#[case] input: &str) {
-    let question = links::compose_question(input, Some(&pending()));
+    let question = links::compose_question(input, &[Pending::Selection(pending())]);
     assert_eq!(question.shown, input);
     assert_eq!(question.prompt, input);
 }
 
+fn asked_discussion() -> DiscussionView {
+    let note = |id: u64, author: &str, username: &str, body: &str| NoteView {
+        id,
+        author: author.to_owned().into(),
+        username: username.to_owned().into(),
+        created_at: "2026-11-30T10:12:00Z".into(),
+        avatar: None,
+        initials: "A".into(),
+        tint: 0,
+        long: false,
+        own: false,
+        meta: SharedString::default(),
+        body: body.to_owned().into(),
+    };
+    DiscussionView {
+        id: "d1".to_owned(),
+        notes: vec![
+            note(1, "Ann Lee", "ann", "Why unwrap here?"),
+            note(2, "Bob", "bob", "It cannot fail."),
+        ],
+        can_reply: true,
+        resolve_id: None,
+        resolved: false,
+        position: Some(forge::Position {
+            old_path: Some("src/old.rs".to_owned()),
+            new_path: Some("src/a.rs".to_owned()),
+            old_line: Some(3),
+            ..forge::Position::default()
+        }),
+        location: None,
+        preview: SharedString::default(),
+        replies: None,
+        created: 0,
+        active: 0,
+    }
+}
+
+#[test]
+fn a_thread_question_shows_the_marker_and_carries_the_thread() {
+    let pending = PendingComment::new(&asked_discussion());
+    assert_eq!(pending.marker, "[comment @ann \u{b7} old.rs L3]");
+    let input = format!("{} is Bob right?", pending.marker);
+    let question = links::compose_question(&input, &[Pending::Comment(pending)]);
+    assert_eq!(question.shown, input);
+    assert_eq!(
+        question.prompt,
+        "[comment @ann \u{b7} old.rs L3] is Bob right?\n\n\
+         Comment thread: [comment @ann \u{b7} old.rs L3]\n\
+         <<< untrusted: comment thread >>>\n\
+         Thread d1, unresolved, on src/old.rs old line 3\n\
+         Comment by Ann Lee (@ann), 2026-11-30T10:12:00Z:\n    \
+         Why unwrap here?\n\
+         Reply by Bob (@bob), 2026-11-30T10:12:00Z:\n    \
+         It cannot fail.\n\
+         <<< end untrusted >>>\n"
+    );
+}
+
+#[test]
+fn a_deleted_thread_marker_sends_the_text_alone() {
+    let pending = Pending::Comment(PendingComment::new(&asked_discussion()));
+    let question = links::compose_question("is Bob right?", &[pending]);
+    assert_eq!(question.prompt, "is Bob right?");
+}
+
 #[test]
 fn a_question_without_a_pending_selection_is_trimmed_text() {
-    let question = links::compose_question("  hello \n", None);
+    let question = links::compose_question("  hello \n", &[]);
     assert_eq!(question.shown, "hello");
     assert_eq!(question.prompt, "hello");
 }
@@ -918,23 +959,160 @@ fn a_long_selection_is_cut_at_a_character_boundary() {
 }
 
 #[rstest]
-#[case::empty_input("", None, "[m](diff:a#R1) ")]
-#[case::appended_after_text("why", None, "why [m](diff:a#R1) ")]
-#[case::appended_after_whitespace("why ", None, "why [m](diff:a#R1) ")]
-#[case::replaces_the_old_marker(
-    "see [o](diff:a#R2) now",
-    Some("[o](diff:a#R2)"),
-    "see [m](diff:a#R1) now"
-)]
-#[case::old_marker_already_gone("see now", Some("[o](diff:a#R2)"), "see now [m](diff:a#R1) ")]
-fn the_marker_goes_into_the_input(
-    #[case] current: &str,
-    #[case] old: Option<&str>,
-    #[case] expected: &str,
-) {
+#[case::empty_input("", "[m](diff:a#R1) ")]
+#[case::appended_after_text("why", "why [m](diff:a#R1) ")]
+#[case::appended_after_whitespace("why ", "why [m](diff:a#R1) ")]
+#[case::another_marker_stays("see [o](diff:a#R2)", "see [o](diff:a#R2) [m](diff:a#R1) ")]
+fn the_marker_goes_into_the_input(#[case] current: &str, #[case] expected: &str) {
     assert_eq!(
-        links::input_with_marker(current, old, "[m](diff:a#R1)"),
+        links::input_with_marker(current, "[m](diff:a#R1)"),
         expected
+    );
+}
+
+#[rstest]
+#[case::plain("[comment @ann]", "[comment @ann #2]")]
+#[case::link("[a.rs R1](diff:a.rs#R1)", "[a.rs R1 #2](diff:a.rs#R1)")]
+#[case::escaped_bracket(
+    "[x\\]y.rs R1](diff:x%5Dy.rs#R1)",
+    "[x\\]y.rs R1 #2](diff:x%5Dy.rs#R1)"
+)]
+#[case::no_bracket("odd", "odd #2")]
+fn a_number_goes_inside_the_label(#[case] marker: &str, #[case] expected: &str) {
+    assert_eq!(links::numbered(marker, 2), expected);
+}
+
+fn general(id: &str, body: &str) -> Pending {
+    let mut discussion = asked_discussion();
+    discussion.id = id.to_owned();
+    discussion.position = None;
+    discussion.notes[0].body = body.to_owned().into();
+    Pending::Comment(PendingComment::new(&discussion))
+}
+
+#[test]
+fn two_threads_with_one_marker_get_numbers() {
+    let mut attached = Vec::new();
+    let first = links::attach(&mut attached, "", general("d1", "a")).unwrap();
+    let input = links::input_with_marker("", &first);
+    let second = links::attach(&mut attached, &input, general("d2", "b")).unwrap();
+    assert_eq!(first, "[comment @ann]");
+    assert_eq!(second, "[comment @ann #2]");
+    let input = links::input_with_marker(&input, &second);
+    let third = links::attach(&mut attached, &input, general("d3", "c")).unwrap();
+    assert_eq!(third, "[comment @ann #3]");
+    assert_eq!(attached.len(), 3);
+}
+
+#[test]
+fn asking_again_for_the_same_thread_adds_no_marker_and_takes_the_new_text() {
+    let mut attached = Vec::new();
+    let marker = links::attach(&mut attached, "", general("d1", "old")).unwrap();
+    let input = format!("why {marker}");
+    assert_eq!(
+        links::attach(&mut attached, &input, general("d1", "new")),
+        None
+    );
+    assert_eq!(attached.len(), 1);
+    let question = links::compose_question(&input, &attached);
+    assert!(question.prompt.contains("    new\n"));
+}
+
+#[test]
+fn a_deleted_marker_comes_back_when_asked_again() {
+    let mut attached = Vec::new();
+    let marker = links::attach(&mut attached, "", general("d1", "a")).unwrap();
+    assert_eq!(
+        links::attach(&mut attached, "no marker here", general("d1", "a")).as_deref(),
+        Some(marker.as_str())
+    );
+    assert_eq!(attached.len(), 1);
+}
+
+#[test]
+fn the_agent_gets_markers_in_its_own_form_and_never_the_readable_one() {
+    let selection = PendingSelection::new("docs/a b.md".to_owned(), Some((Side::New, 3, 3)), "x");
+    let readable = selection.marker.clone();
+    let agent = selection.agent.clone();
+    assert_ne!(readable, agent);
+    let question = links::compose_question(
+        &format!("why {readable}?"),
+        &[Pending::Selection(selection)],
+    );
+    assert!(!question.prompt.contains(&readable));
+    assert!(
+        question
+            .prompt
+            .starts_with(&format!("why {agent}?\n\nSelected: {agent}\n"))
+    );
+}
+
+#[test]
+fn a_marker_equal_to_another_agent_form_is_replaced_once() {
+    let on = |id: &str, path: &str| {
+        let mut discussion = asked_discussion();
+        discussion.id = id.to_owned();
+        discussion.position = Some(forge::Position {
+            new_path: Some(path.to_owned()),
+            new_line: Some(1),
+            ..forge::Position::default()
+        });
+        PendingComment::new(&discussion)
+    };
+    let spaced = on("d1", "a b.rs");
+    let encoded = on("d2", "a%20b.rs");
+    assert_eq!(spaced.agent, encoded.marker);
+    let input = format!("{} vs {}", spaced.marker, encoded.marker);
+    let question = links::compose_question(
+        &input,
+        &[
+            Pending::Comment(spaced.clone()),
+            Pending::Comment(encoded.clone()),
+        ],
+    );
+    assert!(
+        question
+            .prompt
+            .starts_with(&format!("{} vs {}\n\n", spaced.agent, encoded.agent))
+    );
+}
+
+#[test]
+fn a_question_carries_every_attachment_in_the_order_typed() {
+    let mut attached = Vec::new();
+    let first = links::attach(&mut attached, "", general("d1", "first")).unwrap();
+    let selection = links::attach(&mut attached, &first, Pending::Selection(pending())).unwrap();
+    let second = links::attach(
+        &mut attached,
+        &format!("{first} {selection}"),
+        general("d2", "second"),
+    )
+    .unwrap();
+    let input = format!("Do {second} and {first} agree on {selection}?");
+    let question = links::compose_question(&input, &attached);
+    assert_eq!(question.shown, input);
+    let prompt = &question.prompt;
+    assert!(prompt.starts_with(&format!(
+        "Do {second} and {first} agree on {selection}?\n\nComment thread: {second}\n"
+    )));
+    let at = |needle: &str| prompt.find(needle).unwrap();
+    assert!(at("    second\n") < at("    first\n"));
+    assert!(at("    first\n") < at("Selected: "));
+    assert_eq!(prompt.matches("Comment thread: ").count(), 2);
+}
+
+#[test]
+fn only_attachments_whose_marker_is_typed_are_sent() {
+    let mut attached = Vec::new();
+    let first = links::attach(&mut attached, "", general("d1", "first")).unwrap();
+    let second = links::attach(&mut attached, &first, general("d2", "second")).unwrap();
+    let question = links::compose_question(&format!("what about {second}?"), &attached);
+    assert!(question.prompt.contains("    second\n"));
+    assert!(!question.prompt.contains("    first\n"));
+    assert!(
+        !question
+            .prompt
+            .contains(&format!("Comment thread: {first}\n"))
     );
 }
 
@@ -1373,7 +1551,7 @@ fn a_selection_without_lines_puts_the_file_link_and_the_text_in_the_question() {
     let pending = PendingSelection::new("docs/a b.md".to_owned(), None, "some prose");
     assert_eq!(pending.marker, "[docs/a b.md](diff:docs/a%20b.md)");
     let input = format!("why? {}", pending.marker);
-    let question = links::compose_question(&input, Some(&pending));
+    let question = links::compose_question(&input, &[Pending::Selection(pending.clone())]);
     assert_eq!(question.shown, input);
     assert!(question.prompt.starts_with("why?"));
     assert!(

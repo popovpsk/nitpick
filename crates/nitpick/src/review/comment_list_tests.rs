@@ -12,6 +12,8 @@ fn note(body: &str) -> NoteView {
     NoteView {
         id: 1,
         author: "Ada".into(),
+        username: "ada".into(),
+        created_at: "2026-11-30T10:00:00Z".into(),
         avatar: None,
         initials: "A".into(),
         tint: 0,
