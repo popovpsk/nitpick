@@ -628,12 +628,7 @@ impl ReviewView {
                             .gap_1p5()
                             .text_xs()
                             .text_color(meta_color)
-                            .children(
-                                heading
-                                    .impacts
-                                    .iter()
-                                    .map(|tag| impact_chip(tag.label.clone(), cx)),
-                            )
+                            .children(heading.impacts.iter().map(|tag| impact_chip(tag, cx)))
                             .child(heading.files.clone())
                             .children(
                                 heading

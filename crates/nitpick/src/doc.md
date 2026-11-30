@@ -42,13 +42,29 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   narrower); `AgentSettings` (the assistant: `enabled`, `auto_overview`, `active`, per-profile
   `commands` and `models`, `custom` agents, `instructions` (the user's own text for every
   session), `disabled_overview_modules` (ids of `review_core::overview::Module`s turned off; empty
-  means every module is on), `panel_width`, read through `clamp_agent_panel_width` into 320–900)
-  and `CustomAgent`.
+  means every module is on), `disabled_impact_labels` (keywords of built-in labels turned off),
+  `impact_labels` (the user's `ImpactLabel`s: `id`, `tag`, `color` as a color id, `hint`,
+  `enabled`, every field defaulted, the color a plain string so an unknown one never fails
+  the file), `panel_width`, read through `clamp_agent_panel_width` into 320–900) and
+  `CustomAgent`.
 - `settings_store_tests.rs` — `settings.json` without the newer fields (GitHub and `agent`
   included) still loads; the GitHub host default and override; syntax
   palettes per appearance; fitting the split ratio to a width; the `agent` section round-trips
   and its panel width is clamped; without `tree_blocks` and `disabled_overview_modules` blocks
-  are off and every overview module is on.
+  are off and every overview module is on; a partial impact label fills in the rest.
+- `impact_labels.rs` — the impact labels over `AgentSettings`: `LabelColor` (theme colors
+  only: `red`, `green`, `blue`, `yellow`, `magenta`, `cyan`, `orange` as the theme's warning,
+  `gray` as its muted foreground; an unknown id reads as cyan), the built-in labels' colors,
+  tags and descriptions, `label_chip`, `label_problems` (per row: no id, a bad id, a built-in
+  id, an id taken by an earlier row, no hint; a blank row has none), `overview_format` (the
+  enabled modules, the built-in labels not turned off and at most `MAX_CUSTOM_LABELS` enabled
+  custom labels without problems, the id lower-cased and the hint folded and clipped to
+  `HINT_CHARS`; the other rows with a usable id as `dormant`, so a stored overview drops their
+  lines) and `impact_styles` (`ImpactStyles`: tag and color per label id, the tag
+  clipped to `TAG_CHARS` and the id when blank; an unknown id shows itself in gray).
+- `impact_labels_tests.rs` — the default format, built-in labels turned off, each problem, the
+  taken id, what reaches the format and what stays dormant, the limits, styles and their
+  fallbacks, color ids.
 - `agent_models.rs` — the model picker's data, GPUI-free apart from the cache's `Global`:
   `choices` (the harness-default entry first, named after the default model when the harness
   marks one, then every fetched model as "name (id)" with its description, then the stored id as
@@ -76,6 +92,15 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   nothing in a window is focused. Like `Workspace`, the view refocuses itself on the next frame
   when its window is active and nothing is focused, so Escape and shortcuts keep working.
 - `settings_view_tests.rs` — the order of the per-repository hidden-file blocks.
+- `settings_view_labels.rs` — the Impact labels group of the Assistant page (a child module of
+  `settings_view`): a switch per built-in label with its chip and description, written to
+  `agent.disabled_impact_labels`, and the custom labels editor `LabelsForm` (a row per label:
+  switch, color menu showing the chip in its color, id, tag, hint, remove; "Add label" up to
+  `MAX_CUSTOM_LABELS`, picking a color no built-in or other row uses). Typing saves 400 ms
+  later, the inputs read when the timer fires; a switch, a color or a removal saves at once.
+  Blank rows are kept on screen but not saved. A row's problem shows under it (muted while it
+  is only incomplete, red when it is wrong) and that row stays out of the prompt. The rows are
+  rebuilt from the settings only when they changed elsewhere and no row has focus.
 - `settings_view.rs` — the settings view, four pages: Settings, Hidden files, Shortcuts and
   Assistant (the shortcut groups stay out of the general page, and nothing assistant-related
   is on it). `SettingsSection::Assistant` opens the last page (`ASSISTANT_PAGE`), which is
@@ -172,10 +197,12 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   also bound by gpui-component itself (the diff's arrows, `tab`) is flagged, since the deeper
   built-in binding wins where that control has focus.
 
-- Assistant page, four groups (they expand in the sidebar like the other pages' groups):
-  General (the enabled and auto-overview switches), Overview parts (a switch per overview
-  module, today "Impact labels" and "Hidden-file candidates", written to `agent.disabled_overview_modules`; the gist
-  and the blocks are not modules and are not listed), Agents (the profile dropdown, command,
+- Assistant page, four groups, five while the impact module is on (they expand in the sidebar
+  like the other pages' groups): General (the enabled and auto-overview switches), Overview
+  parts (a switch per overview module, today "Impact labels" and "Hidden-file candidates",
+  written to `agent.disabled_overview_modules`; the gist and the blocks are not modules and are
+  not listed), Impact labels (`settings_view_labels.rs`, shown only while that module is on),
+  Agents (the profile dropdown, command,
   model, "Check", the no-sandbox warning, custom agents) and Instructions. The dropdown sets
   `agent.active`; the command and model fields
   always show the stored override of the profile `active_profile` resolves (an empty field

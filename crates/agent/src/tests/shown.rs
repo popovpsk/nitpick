@@ -1,5 +1,5 @@
 use review_core::Side;
-use review_core::overview::Module;
+use review_core::overview::{Format, Module};
 use rstest::rstest;
 
 use crate::brief::*;
@@ -8,7 +8,9 @@ use crate::shown::{Shown, ShownKind, shown};
 
 const HEAD: &str = "2222222222222222222222222222222222222222";
 const OLD: &str = "1111111111111111111111111111111111111111";
-const ALL: &[Module] = &[Module::Hidden];
+fn hidden_only() -> Format {
+    Format::with_modules(&[Module::Hidden])
+}
 
 const LEGACY: &str = "\
 Write an overview of this change for the reviewer:
@@ -260,7 +262,7 @@ fn a_selection_behind_a_brief_and_comments() {
 #[case::no_user_text("")]
 #[case::user_text_with_a_rule("Be brief.\n\n---\n\nMore.")]
 fn updated_instructions_are_dropped(#[case] user: &str) {
-    let rules = instructions("Russian", true, user, ALL);
+    let rules = instructions("Russian", true, user, &hidden_only());
     let message = with_brief(&request("", Vec::new()), "q");
     let text = updated_instructions(&rules, &message);
     assert_eq!(shown(&text), chat("q", Some(HEAD)));
@@ -268,7 +270,7 @@ fn updated_instructions_are_dropped(#[case] user: &str) {
 
 #[test]
 fn the_earlier_instructions_separator_is_still_read() {
-    let rules = instructions("Russian", true, "", ALL);
+    let rules = instructions("Russian", true, "", &hidden_only());
     let text = format!("{}{rules}\n---\nhello", updated_prefix());
     assert_eq!(shown(&text), chat("hello", None));
 }
@@ -281,7 +283,12 @@ fn updated_prefix() -> String {
 
 #[test]
 fn the_instructions_are_recognised() {
-    assert!(is_instructions(&instructions("", false, "x", ALL)));
+    assert!(is_instructions(&instructions(
+        "",
+        false,
+        "x",
+        &hidden_only()
+    )));
     assert!(!is_instructions("You are assisting me"));
 }
 

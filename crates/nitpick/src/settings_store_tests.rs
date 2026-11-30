@@ -2,8 +2,8 @@ use forge::ForgeKind;
 use rstest::rstest;
 
 use super::{
-    AgentSettings, CustomAgent, Settings, SyntaxPalettes, WrapLines, clamp_agent_panel_width,
-    fit_split_ratio,
+    AgentSettings, CustomAgent, ImpactLabel, Settings, SyntaxPalettes, WrapLines,
+    clamp_agent_panel_width, fit_split_ratio,
 };
 
 #[test]
@@ -141,6 +141,21 @@ fn settings_without_the_overview_fields_turn_everything_on_and_blocks_off() {
 }
 
 #[test]
+fn a_partial_impact_label_fills_in_the_rest() {
+    let settings: Settings = serde_json::from_str(
+        r#"{ "agent": { "impact_labels": [{ "id": "perf", "color": "chartreuse" }] } }"#,
+    )
+    .unwrap();
+    let label = &settings.agent.impact_labels[0];
+    assert_eq!(label.id, "perf");
+    assert_eq!(label.color, "chartreuse");
+    assert!(label.tag.is_empty());
+    assert!(label.hint.is_empty());
+    assert!(label.enabled);
+    assert!(settings.agent.disabled_impact_labels.is_empty());
+}
+
+#[test]
 fn a_partial_agent_section_fills_in_the_rest() {
     let settings: Settings =
         serde_json::from_str(r#"{ "agent": { "auto_overview": true } }"#).unwrap();
@@ -166,6 +181,14 @@ fn the_agent_section_round_trips() {
             api_key: "sk-test".to_string(),
             instructions: "Be terse.\nAnswer in two sentences.".to_string(),
             disabled_overview_modules: vec!["hidden".to_string()],
+            disabled_impact_labels: vec!["infra".to_string()],
+            impact_labels: vec![ImpactLabel {
+                id: "perf".to_string(),
+                tag: "перф".to_string(),
+                color: "blue".to_string(),
+                hint: "makes a hot path slower".to_string(),
+                enabled: false,
+            }],
             panel_width: 620.,
         },
         ..Settings::default()

@@ -329,7 +329,8 @@ means and keeps the pending selection.
   true, also into `draft`, so a last line without a newline reaches the card): a parse
   turns the row into "Overview: N blocks", otherwise the row becomes the Markdown it was. Only a
   `Completed` turn that parsed emits `OverviewWritten { head, text, blocks }` (`blocks`: not
-  `no_blocks` and two careful or skim blocks, `logic::written_blocks`); an interrupted, failed
+  `no_blocks` and two careful or skim blocks, `logic::written_blocks` with the panel's format,
+  so a custom label promotes a glance block as the display does); an interrupted, failed
   or dropped turn keeps its parse as the draft, which the card shows when nothing is stored.
   Several overviews in one conversation and a restored history therefore never duplicate the
   card.
@@ -345,7 +346,7 @@ means and keeps the pending selection.
   reasons are rendered as Markdown, as the model writes code spans in them. A chevron that folds the card to the gist, block rows
   (the number in a small badge, the title wrapped to at most two lines with the depth, title,
   reason and impacts in the row's tooltip, `block_tooltip`, under it the impact chips
-  (`impact_chip`: the localized kind, warning-colored), the file count and the block's `+`/`−`,
+  (`impact_chip`: the label's tag in its color, from the panel's `ImpactStyles`), the file count and the block's `+`/`−`,
   viewed progress or a check; no depth marks, a glance block's title is muted), the reason and
   each impact's evidence (140 characters) under each row's chevron (300 characters, a click
   shows the rest), "Deleted files" and "Everything else" with their file counts and progress,
@@ -359,8 +360,11 @@ means and keeps the pending selection.
   fresh `Request::Overview` whenever a request can be sent, and is the way to get a module
   turned on after the overview was written. "New conversation" and another profile leave the
   stored overview and its card alone.
-- The enabled modules (`agent.disabled_overview_modules`) are part of `Launching`: a toggle
-  ends the process like a changed model, and the next session's instructions differ.
+- The overview format (`AgentSettings::overview_format`: the enabled modules and labels with
+  the custom labels' ids and hints; `prompted`, so a dormant id typed into an unfinished row
+  does not count) is part of `Launching`: a toggle or a saved hint edit ends
+  the process like a changed model, and the next session's instructions differ. A label's tag
+  or color is not: it only rebuilds the card.
 
 ### Links
 

@@ -432,12 +432,16 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   it. A new one arrives as `AgentEvent::OverviewWritten` (a completed turn whose text parsed),
   is upserted into `app_db` and replaces the stored one; every later install reads the stored
   row again and takes it when its `created_at` is newer than the one held, so another window on
-  the review sees it at its next load. The text is parsed with the enabled modules and laid out
+  the review sees it at its next load. The text is parsed with the settings' `overview_format`
+  (enabled modules and labels) and laid out
   (`review_core::overview::resolve`) on the background executor over owned copies of each
   file's path, old path, `changes`, `+`/`-`, hidden flag and whether it is deleted; a result whose generation or
   install is not the current one is dropped. It is laid out again on install (a new head, a
   whitespace change, the work tree's reload), on a hidden-files change, on a new stored
-  overview and when the disabled modules change; never in the single-commit view, whose file
+  overview and when the format or the label styles change (`sync_overview_format`: a module
+  or label toggle, a custom label's id, hint, tag or color), so the chips always show the
+  current tags and colors (the single-commit view records them too, so it is not asked
+  again); never in the single-commit view, whose file
   indices are another diff's (its layout is dropped). Until the new layout lands, an install
   carries the old one over to the new review's file indices by path (`remap_layout`; runs past
   a file's new count are dropped), so the tree stays in block mode and never points at another
@@ -457,7 +461,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   "Everything else" (the rest; with "Show hidden files" also the hidden files, muted); each has its own `FileTree` built with the current shape, over the
   tracked files it got atoms of, so a file split by ranges appears in every block that got a run
   of it. Rows come from `review_core::section_rows`: a header (`TreeRow::heading`: the number
-  in a small badge, the title wrapped to at most two lines, under it the impact chips, the file
+  in a small badge, the title wrapped to at most two lines, under it the impact chips (each
+  label's tag in its color, from the `ImpactStyles` the layout was made with), the file
   count and the block's `+`/`−` in the success and danger colors, wrapping when the panel is
   narrow; the depth, title, reason and impacts with their evidence in the header's tooltip
   (`block_tooltip`, shared with the card: at most `TIP_WIDTH_REMS` wide and wrapped, the

@@ -499,6 +499,34 @@ pub struct Strings {
     pub whole_file_on: SharedString,
     pub whole_file_off: SharedString,
     pub partial_tooltip: SharedString,
+    pub impact_labels_group: SharedString,
+    pub impact_labels_desc: SharedString,
+    pub impact_api_desc: SharedString,
+    pub impact_data_desc: SharedString,
+    pub impact_removed_desc: SharedString,
+    pub impact_infra_desc: SharedString,
+    pub impact_contract_desc: SharedString,
+    pub impact_custom: SharedString,
+    pub impact_custom_desc: SharedString,
+    pub impact_add: SharedString,
+    pub impact_id_placeholder: SharedString,
+    pub impact_tag_placeholder: SharedString,
+    pub impact_hint_placeholder: SharedString,
+    pub impact_remove: SharedString,
+    pub impact_color: SharedString,
+    pub impact_no_id: SharedString,
+    pub impact_bad_id_t: SharedString,
+    pub impact_builtin: SharedString,
+    pub impact_taken: SharedString,
+    pub impact_no_hint: SharedString,
+    pub label_color_red: SharedString,
+    pub label_color_orange: SharedString,
+    pub label_color_yellow: SharedString,
+    pub label_color_green: SharedString,
+    pub label_color_cyan: SharedString,
+    pub label_color_blue: SharedString,
+    pub label_color_magenta: SharedString,
+    pub label_color_gray: SharedString,
 }
 
 fn fill(template: &str, args: &[&str]) -> String {
@@ -616,6 +644,10 @@ impl Strings {
 
     pub fn assistant_custom_invalid(&self, lines: &str) -> String {
         fill(&self.assistant_custom_invalid_t, &[lines])
+    }
+
+    pub fn impact_bad_id(&self, chars: usize) -> String {
+        fill(&self.impact_bad_id_t, &[&chars.to_string()])
     }
 
     pub fn assistant_missing_hint(&self, command: &str) -> String {

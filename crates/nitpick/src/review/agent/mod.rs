@@ -20,9 +20,10 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, TextareaState};
 use gpui_component::message_scroller::MessageScrollerState;
-use review_core::overview::{Module, Overview};
+use review_core::overview::{Format, Overview};
 
 use crate::agent_profiles::Profile;
+use crate::impact_labels::ImpactStyles;
 use crate::localization::tr;
 use crate::review::overview::StoredContext;
 use crate::settings_store::{SettingsStore, clamp_agent_panel_width, settings, update_settings};
@@ -139,7 +140,8 @@ pub(super) struct AgentPanel {
     model: Option<String>,
     api_key: String,
     instructions: String,
-    modules: Vec<Module>,
+    format: Format,
+    styles: ImpactStyles,
     lookup: Lookup,
     missing_hint: SharedString,
     lookup_generation: u64,
@@ -193,7 +195,8 @@ impl AgentPanel {
         let model = agent.model(&profile);
         let api_key = agent.api_key.trim().to_string();
         let instructions = agent.instructions.trim().to_string();
-        let modules = Module::enabled(&agent.disabled_overview_modules);
+        let format = agent.overview_format();
+        let styles = agent.impact_styles();
         let width = clamp_agent_panel_width(agent.panel_width).round();
         let placeholder = tr().assistant_input_placeholder.clone();
         let input = cx.new(|cx| {
@@ -222,7 +225,8 @@ impl AgentPanel {
             model,
             api_key,
             instructions,
-            modules,
+            format,
+            styles,
             lookup: Lookup::Checking,
             lookup_generation: 0,
             context: None,
@@ -382,7 +386,7 @@ impl AgentPanel {
             &self.command,
             self.model.as_deref(),
             &self.instructions,
-            &self.modules,
+            &self.format,
         )
     }
 
@@ -394,7 +398,8 @@ impl AgentPanel {
         let model = agent.model(&profile);
         let api_key = agent.api_key.trim().to_string();
         let instructions = agent.instructions.trim().to_string();
-        let modules = Module::enabled(&agent.disabled_overview_modules);
+        let format = agent.overview_format();
+        let styles = agent.impact_styles();
         let enabled = agent.enabled;
         let key_changed = profile.kind == HarnessKind::Api && api_key != self.api_key;
         self.profile_name = profile.name.clone().into();
@@ -403,7 +408,8 @@ impl AgentPanel {
         self.model = model;
         self.api_key = api_key;
         self.instructions = instructions;
-        self.modules = modules;
+        self.format = format;
+        self.styles = styles;
         self.missing_hint = tr().assistant_missing_hint(&self.command).into();
         self.rebuild_card();
         if !enabled {

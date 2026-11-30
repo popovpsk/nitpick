@@ -146,8 +146,12 @@ pub(super) fn no_blocks(brief: &Brief) -> bool {
     )
 }
 
-pub(super) fn written_blocks(text: &str, no_blocks: bool) -> Option<(bool, usize)> {
-    let parsed = overview::parse(text, &overview::Module::ALL, true)?;
+pub(super) fn written_blocks(
+    text: &str,
+    no_blocks: bool,
+    format: &overview::Format,
+) -> Option<(bool, usize)> {
+    let parsed = overview::parse(text, format, true)?;
     Some((!no_blocks && parsed.has_blocks(), parsed.blocks.len()))
 }
 
@@ -331,7 +335,7 @@ pub(super) struct Launching {
     pub command: String,
     pub model: Option<String>,
     pub instructions: String,
-    pub modules: Vec<overview::Module>,
+    pub format: overview::Format,
 }
 
 impl Launching {
@@ -340,10 +344,10 @@ impl Launching {
         command: &str,
         model: Option<&str>,
         instructions: &str,
-        modules: &[overview::Module],
+        format: &overview::Format,
     ) -> Self {
         Self {
-            modules: modules.to_vec(),
+            format: format.prompted(),
             profile: profile.trim().to_owned(),
             command: command.trim().to_owned(),
             model: model
@@ -424,7 +428,7 @@ pub(super) fn restored(entries: &[Entry], fallback_head: &str) -> Vec<Restored> 
                     continue;
                 }
                 let blocks = (answer_kind == Kind::Overview)
-                    .then(|| written_blocks(&entry.text, false))
+                    .then(|| written_blocks(&entry.text, false, &overview::Format::default()))
                     .flatten()
                     .map(|(_, count)| count);
                 out.push(Restored {

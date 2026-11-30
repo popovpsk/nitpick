@@ -175,6 +175,20 @@ pub struct CustomAgent {
     pub command: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpactLabel {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub tag: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub hint: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentSettings {
     #[serde(default = "default_true")]
@@ -195,6 +209,10 @@ pub struct AgentSettings {
     pub instructions: String,
     #[serde(default)]
     pub disabled_overview_modules: Vec<String>,
+    #[serde(default)]
+    pub disabled_impact_labels: Vec<String>,
+    #[serde(default)]
+    pub impact_labels: Vec<ImpactLabel>,
     #[serde(
         default = "default_agent_panel_width",
         deserialize_with = "deserialize_agent_panel_width"
@@ -238,6 +256,8 @@ impl Default for AgentSettings {
             api_key: String::new(),
             instructions: String::new(),
             disabled_overview_modules: Vec::new(),
+            disabled_impact_labels: Vec::new(),
+            impact_labels: Vec::new(),
             panel_width: default_agent_panel_width(),
         }
     }

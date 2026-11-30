@@ -111,14 +111,18 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   renumbering, where word marks may go.
 - `overview.rs` — the assistant's overview: `Module` (the switchable parts: `id` for settings,
   `tag` for a module with entries of its own, `enabled` from the disabled list), `Depth`,
-  `ImpactKind` and `Impact`, `parse` (text → `Overview`: `gist`, the whole change's
+  `ImpactKind` (the built-in labels), `CustomLabel`, `Format` (the enabled modules, built-in
+  labels and custom labels the prompt asks for and `parse` reads, the `dormant` ids of custom
+  labels that are configured but off, and `prompted` without them), `label_id_valid` /
+  `label_id_reserved`, `Impact`, `parse` (text → `Overview`: `gist`, the whole change's
   `impacts`, `Block`s with their impacts and `Link`s, `HiddenCandidate`s), `resolve` (an
   `Overview` over `FileInput`s → `Layout`: `PlacedBlock`s, the deleted files no block claims
   and the rest as `Placement`s), `match_files` (the path rule `diff:` links and blocks share),
   `fits_one_block` (the no-blocks threshold), `check_hidden` (whether a candidate's pattern
   may be offered), `clip`, the block size hint and the threshold.
 - `overview_tests.rs` — the example, introductions and fences, lenient headers, `diff:` and
-  `impact:` lines, streaming, Russian text, clipping, modules, the markdown fallback;
+  `impact:` lines, custom and disabled labels, label ids, streaming, Russian text, clipping,
+  modules, the markdown fallback;
   precedence, touching runs from both sides, old paths, folders, hidden and deleted files,
   sizes, every run placed once on several patches, the threshold, hidden-pattern checks.
 
@@ -277,13 +281,21 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   entries are dropped at parse, so a stored overview needs no regeneration. An `impact:` line
   (list markers, `*`, `` ` `` and `_` around the keyword and the kind allowed, `@impact <kind>`
   too; "Impact on…" is text) is read anywhere in a block, also after its links; its first word
-  is an `ImpactKind` keyword (`config` and `removal` are accepted too) and the rest, cut of the
-  separators before it (spaces, dashes, colons, `|`, `·`, `,`) but not of code marks, is the
+  (ASCII letters and digits, case-folded) is a known kind: an `ImpactKind` keyword (`config`
+  and `removal` are accepted too), the id of a custom label in the `Format` or a dormant one
+  (known so its lines are dropped, never kept, like a built-in label turned off; only a deleted
+  label's lines are unknown again). `Impact::kind`
+  is that id as a string, so the app styles built-in and custom labels alike. The rest, cut of
+  the separators before it (spaces, dashes, colons, `|`, `·`, `,`) but not of code marks, is the
   evidence. The lines after it up to a blank or `diff:` line continue that evidence (a wrapped
-  line), or are dropped when the impact was not kept. A block keeps at most `MAX_IMPACTS`, one
-  per kind, the first one winning. With the module on, a line with an unknown kind is dropped
-  rather than read as the reason; with it off, known kinds are dropped (a stored overview
-  never leaks them into a reason) and unknown ones stay text. Lines before the first block,
+  line), or are dropped when the impact was not kept. A kind is kept only when the `Format`
+  enables it, so a built-in label turned off is dropped like any line of a disabled part.
+  A block keeps at most `MAX_IMPACTS`, one per kind, the first one winning. The impact part is
+  on when its module is on and at least one label is enabled (`Format::impacts`). With it on, a
+  line with an unknown kind is dropped rather than read as the reason; with it off, known kinds
+  are dropped (a stored overview never leaks them into a reason) and unknown ones stay text.
+  A custom label id is `[a-z][a-z0-9]*`, at most `LABEL_ID_CHARS`, and never a built-in keyword
+  or alias (`label_id_reserved`), so a custom id cannot shadow a built-in one. Lines before the first block,
   outside a `@hidden` entry, are the whole change's (`Overview::impacts`, for an overview
   without blocks); later ones outside a block are dropped. A glance block with an impact line
   of a known kind becomes skim whether the module is on or not, so a block with consequences
@@ -329,5 +341,7 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
 - Impact kinds (owner): changes to what others already use, data formats, removed checks and
   infrastructure, because those trigger incidents, and new contracts, because they have to be
   maintained; dependencies are not a kind. They are labels with evidence, not a 1–5 score.
+- Labels are configurable (owner): each built-in label can be turned off, and a user adds
+  labels of their own with an id, a color, a tag and a hint for the prompt.
 - Wholly deleted files nobody puts in a block go to a list of their own (owner): reviewers
   rarely read them.

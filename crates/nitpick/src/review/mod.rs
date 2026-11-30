@@ -1013,7 +1013,7 @@ impl ReviewView {
             self.sync_find(cx);
         }
         self.refresh_find_view(cx);
-        self.sync_overview_modules(cx);
+        self.sync_overview_format(cx);
         let patterns_changed = settings(cx).hidden_files != self.hide_patterns.0
             || settings(cx).repo_hidden(self.repo.root()) != self.hide_patterns.1.as_slice();
         if !patterns_changed && Self::tree_view(cx) != self.tree_view {

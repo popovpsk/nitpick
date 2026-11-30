@@ -1,4 +1,4 @@
-use review_core::overview::Module;
+use review_core::overview::{Format, Module};
 use serde_json::{Value, json};
 
 use crate::acp::history::Replay;
@@ -34,7 +34,7 @@ fn replayed_with(current: &str, updates: &[Value]) -> Vec<Entry> {
 
 #[test]
 fn the_instructions_block_of_a_first_prompt_is_dropped() {
-    let rules = instructions("", true, "", &[Module::Hidden]);
+    let rules = instructions("", true, "", &Format::with_modules(&[Module::Hidden]));
     assert_eq!(
         replayed_with(
             &rules,
@@ -53,14 +53,19 @@ fn the_instructions_block_of_a_first_prompt_is_dropped() {
 
 #[test]
 fn instructions_joined_to_the_first_prompt_are_cut_off() {
-    let rules = instructions("", true, "", &[Module::Hidden]);
+    let rules = instructions("", true, "", &Format::with_modules(&[Module::Hidden]));
     let joined = format!("{rules}\n# Review context\n\nbrief\nWhy?");
     let expected = vec![entry(EntryRole::User, "# Review context\n\nbrief\nWhy?")];
     assert_eq!(
         replayed_with(&rules, &[chunk("user_message_chunk", Some("u1"), &joined)]),
         expected
     );
-    let changed = instructions("Russian", false, "Short.\n\nMore.", &[Module::Hidden]);
+    let changed = instructions(
+        "Russian",
+        false,
+        "Short.\n\nMore.",
+        &Format::with_modules(&[Module::Hidden]),
+    );
     let joined = format!("{changed}\n# Review context\n\nbrief\nWhy?");
     assert_eq!(
         replayed_with(&rules, &[chunk("user_message_chunk", Some("u1"), &joined)]),
@@ -102,8 +107,8 @@ fn two_prompts_without_an_answer_between_them_stay_apart() {
 
 #[test]
 fn a_changed_text_without_a_user_part_is_cut_at_its_end() {
-    let rules = instructions("", true, "", &[Module::Hidden]);
-    let changed = instructions("Russian", true, "", &[]);
+    let rules = instructions("", true, "", &Format::with_modules(&[Module::Hidden]));
+    let changed = instructions("Russian", true, "", &Format::with_modules(&[]));
     let joined = format!("{changed}\nhello");
     assert_eq!(
         replayed_with(&rules, &[chunk("user_message_chunk", None, &joined)]),

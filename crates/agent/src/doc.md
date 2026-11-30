@@ -34,7 +34,7 @@ calls).
 - `catalog.rs` — `models(kind, command)`, `api_models(url, key)` and the `Model` they return
   (`id`, `name`, `description`, `is_default`); the per-harness question and its parsers
   (`claude_models`, `acp_models`, `codex_models`, `pi_models`, `opencode_models`).
-- `prompt.rs` — system instructions (`instructions(language, disk_matches_head, user, modules)`,
+- `prompt.rs` — system instructions (`instructions(language, disk_matches_head, user, format)`,
   `overview_format`, `is_instructions`), `updated_instructions` and `instructions_fingerprint`
   (what a resumed session is told when its instructions changed), the overview and update tasks
   (`overview_task`, `update_task`, `local_update_task`, their first-line markers), `with_brief`,
@@ -244,7 +244,7 @@ sessions without the login shell.
   enforces with launch flags and the harness's sandbox, never with this text. The head and base
   ids come from the brief, so after a head change the app sends a fresh brief along with
   `update_task`.
-- The overview format (`overview_format(modules)`) sits after the link rule and before the
+- The overview format (`overview_format(format)`) sits after the link rule and before the
   `Answer in <language>. Be concise; use Markdown.` line, whose tail must stay as written:
   `shown::after_instructions` and the older end of `strip_updated_instructions` look for it, so
   the format text never contains it. It holds the grammar, the block rules (one idea per
@@ -253,14 +253,19 @@ sessions without the login shell.
   for most changes, rarely over twelve; reading order, the depths, splitting a file by ranges,
   deleted files left to the app's own list, no findings), each enabled module's grammar line
   (the `impact:` line sits inside the block grammar, a module with entries of its own after
-  it), rules and part of the example (in `Module::ALL` order; with the impact module off the
-  example's `impact:` lines are left out), and the example. Keywords are English; titles,
-  reasons and evidence are in the answer language, which the language line already asks for.
-  The impact rules ask for a line only when the change shows it, at most two per block, never
-  on a glance block, blocks with impacts first among independent ones, and after `@gist` when
-  there are no blocks. A disabled module is absent from
-  the text, so a toggle changes the fingerprint and reaches a resumed session as updated
-  instructions. Every profile gets the same text.
+  it), rules and part of the example (in `Module::ALL` order), and the example. Keywords are
+  English; titles, reasons and evidence are in the answer language, which the language line
+  already asks for. The impact part is there only when `Format::impacts` holds: its grammar
+  line lists the enabled label ids (built-in ones first, then custom ones in the user's order),
+  its rules give one line per enabled label (a built-in label's English text here, a custom
+  label's hint as the user wrote it, whitespace folded and the answer line's tail phrase losing
+  its final period, so a hint never ends the instructions early), and the example keeps only the
+  `impact:` lines of enabled built-in kinds. The rules ask for a line only when the change
+  shows it, only of the listed kinds, at most two per block, never on a glance block, blocks
+  with impacts first among independent ones, and after `@gist` when there are no blocks. A
+  disabled module or label is absent from the text, so a toggle or a hint edit changes the
+  fingerprint and reaches a resumed session as updated instructions. Every profile gets the
+  same text.
 - A request's task (after the brief and any prefix) starts with a fixed line:
   `[nitpick:overview]`, `[nitpick:overview no-blocks]`
   (adds "this change fits in one block: do not write @block entries") or `[nitpick:update]`
@@ -307,6 +312,6 @@ sessions without the login shell.
 - Drivers sit on `AsyncRead` + `AsyncWrite`, not on `Child`, so recorded sessions replay over
   `duplex` the same on every OS.
 - `agent` depends on `review_core` only for `Side`, the `diff:` encoder and
-  `overview::Module` with the overview limits, so the link a prompt asks for and the one the
-  app parses cannot drift apart, nor the modules and sizes the prompt names and the ones the
-  parser and the layout use.
+  `overview::Format` with the overview limits, so the link a prompt asks for and the one the
+  app parses cannot drift apart, nor the modules, labels and sizes the prompt names and the
+  ones the parser and the layout use.

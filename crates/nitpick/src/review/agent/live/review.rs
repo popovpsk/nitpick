@@ -5,7 +5,7 @@ use ::agent::brief::{self, Brief};
 use ::agent::{Event, Launch, Session, prompt};
 use forge::ForgeKind;
 use git_repo::Repo;
-use review_core::overview::{self, FileInput, Module};
+use review_core::overview::{self, FileInput, Format};
 use review_core::{FileStatus, LineKind, Side, diff_link};
 use rstest::rstest;
 
@@ -148,7 +148,12 @@ fn flow(harness: &Harness, config: &Config, mr: &Mr, report: &mut Report) {
     } else {
         config.language.trim()
     };
-    let rules = prompt::instructions(language, mr.workdir.disk_matches_head, "", &Module::ALL);
+    let rules = prompt::instructions(
+        language,
+        mr.workdir.disk_matches_head,
+        "",
+        &Format::default(),
+    );
     let limits = config.timeouts;
     let scratch_one = tempfile::tempdir().expect("a scratch folder");
     let launch = Launch {
@@ -289,7 +294,7 @@ fn flow(harness: &Harness, config: &Config, mr: &Mr, report: &mut Report) {
         language,
         mr.workdir.disk_matches_head,
         &format!("When the user asks for the codeword, answer with exactly: {code}"),
-        &Module::ALL,
+        &Format::default(),
     );
     let scratch_three = tempfile::tempdir().expect("a scratch folder");
     let launch = Launch {
@@ -407,7 +412,7 @@ fn pick_selection(review: &LoadedReview, cwd: &Path) -> Option<PendingSelection>
 }
 
 fn format_notes(text: &str, review: &LoadedReview) -> Check {
-    let Some(parsed) = overview::parse(text, &Module::ALL, true) else {
+    let Some(parsed) = overview::parse(text, &Format::default(), true) else {
         return Err("the answer is not in the overview format (it would show as markdown)".into());
     };
     let files: Vec<FileInput> = review
@@ -455,7 +460,7 @@ fn format_notes(text: &str, review: &LoadedReview) -> Check {
         .impacts
         .iter()
         .chain(parsed.blocks.iter().flat_map(|block| &block.impacts))
-        .map(|impact| impact.kind.keyword())
+        .map(|impact| impact.kind.as_str())
         .collect();
     let largest = layout
         .blocks

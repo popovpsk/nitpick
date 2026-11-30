@@ -11,6 +11,7 @@ pub const TITLE_CHARS: usize = 60;
 pub const WHY_CHARS: usize = 300;
 pub const EVIDENCE_CHARS: usize = 140;
 pub const MAX_IMPACTS: usize = 2;
+pub const LABEL_ID_CHARS: usize = 16;
 
 const RANGE: u8 = 0;
 const FILE: u8 = 1;
@@ -117,9 +118,92 @@ impl ImpactKind {
     }
 }
 
+pub fn label_id_valid(id: &str) -> bool {
+    id.len() <= LABEL_ID_CHARS
+        && id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+pub fn label_id_reserved(id: &str) -> bool {
+    ImpactKind::from_word(id).is_some()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomLabel {
+    pub id: String,
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Format {
+    pub modules: Vec<Module>,
+    pub kinds: Vec<ImpactKind>,
+    pub custom: Vec<CustomLabel>,
+    pub dormant: Vec<String>,
+}
+
+impl Default for Format {
+    fn default() -> Self {
+        Format::with_modules(&Module::ALL)
+    }
+}
+
+impl Format {
+    pub fn with_modules(modules: &[Module]) -> Format {
+        Format {
+            modules: modules.to_vec(),
+            kinds: ImpactKind::ALL.to_vec(),
+            custom: Vec::new(),
+            dormant: Vec::new(),
+        }
+    }
+
+    pub fn prompted(&self) -> Format {
+        Format {
+            dormant: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    pub fn impacts(&self) -> bool {
+        self.modules.contains(&Module::Impact)
+            && (!self.kinds.is_empty() || !self.custom.is_empty())
+    }
+
+    pub fn has(&self, module: Module) -> bool {
+        match module {
+            Module::Impact => self.impacts(),
+            Module::Hidden => self.modules.contains(&module),
+        }
+    }
+
+    pub fn labels(&self) -> impl Iterator<Item = &str> {
+        self.kinds
+            .iter()
+            .map(|kind| kind.keyword())
+            .chain(self.custom.iter().map(|label| label.id.as_str()))
+    }
+
+    fn recognize(&self, word: &str) -> Option<String> {
+        if let Some(kind) = ImpactKind::from_word(word) {
+            return Some(kind.keyword().to_owned());
+        }
+        let word = word.to_ascii_lowercase();
+        let known =
+            self.custom.iter().any(|label| label.id == word) || self.dormant.contains(&word);
+        known.then_some(word)
+    }
+
+    fn allows(&self, id: &str) -> bool {
+        self.impacts() && self.labels().any(|known| known == id)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Impact {
-    pub kind: ImpactKind,
+    pub kind: String,
     pub evidence: String,
 }
 
@@ -188,13 +272,13 @@ enum Wrap {
     Drop,
 }
 
-pub fn parse(text: &str, enabled: &[Module], complete: bool) -> Option<Overview> {
+pub fn parse(text: &str, format: &Format, complete: bool) -> Option<Overview> {
     let body = if complete {
         text
     } else {
         text.rfind('\n').map_or("", |at| &text[..at])
     };
-    let impacts_on = enabled.contains(&Module::Impact);
+    let impacts_on = format.impacts();
     let mut overview = Overview::default();
     let mut open = Open::Nothing;
     let mut promoted: Vec<usize> = Vec::new();
@@ -217,7 +301,7 @@ pub fn parse(text: &str, enabled: &[Module], complete: bool) -> Option<Overview>
                         wrap: Wrap::No,
                     }
                 }
-                Tag::Module(module) if enabled.contains(&module) => match module {
+                Tag::Module(module) if format.has(module) => match module {
                     Module::Hidden => match hidden_header(rest) {
                         Some(candidate) => {
                             overview.hidden.push(candidate);
@@ -231,19 +315,20 @@ pub fn parse(text: &str, enabled: &[Module], complete: bool) -> Option<Overview>
             };
             continue;
         }
-        match impact_of(line) {
+        match impact_of(line, format) {
             Some(Some(impact)) => {
+                let allowed = format.allows(&impact.kind);
                 match &mut open {
                     Open::Block { wrap, .. } => {
                         promoted.push(overview.blocks.len().saturating_sub(1));
-                        let stored = impacts_on
+                        let stored = allowed
                             && overview
                                 .blocks
                                 .last_mut()
                                 .is_some_and(|block| add_impact(&mut block.impacts, impact));
                         *wrap = if stored { Wrap::Evidence } else { Wrap::Drop };
                     }
-                    Open::Gist | Open::Nothing if impacts_on && overview.blocks.is_empty() => {
+                    Open::Gist | Open::Nothing if allowed && overview.blocks.is_empty() => {
                         add_impact(&mut overview.impacts, impact);
                     }
                     _ => {}
@@ -317,7 +402,7 @@ pub fn parse(text: &str, enabled: &[Module], complete: bool) -> Option<Overview>
     (overview.gist.is_some() || !overview.blocks.is_empty()).then_some(overview)
 }
 
-fn impact_of(line: &str) -> Option<Option<Impact>> {
+fn impact_of(line: &str, format: &Format) -> Option<Option<Impact>> {
     let marks = ['*', '`', '_'];
     let line = strip_list_marker(line).trim_start_matches(marks);
     let (at, line) = match line.strip_prefix('@') {
@@ -335,9 +420,9 @@ fn impact_of(line: &str) -> Option<Option<Impact>> {
         .trim_start()
         .trim_start_matches(marks);
     let end = rest
-        .find(|c: char| !c.is_ascii_alphabetic())
+        .find(|c: char| !c.is_ascii_alphanumeric())
         .unwrap_or(rest.len());
-    let Some(kind) = ImpactKind::from_word(&rest[..end]) else {
+    let Some(kind) = format.recognize(&rest[..end]) else {
         return Some(None);
     };
     let after_kind = &rest[end..];

@@ -9,14 +9,15 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme as _, h_flex, text::TextView, tooltip::Tooltip, v_flex};
 use review_core::overview::{
-    self, Depth, FileInput, HiddenCheck, Impact, ImpactKind, Layout, Module, Overview, PlacedBlock,
-    Placement, check_hidden,
+    self, Depth, FileInput, Format, HiddenCheck, Impact, Layout, Overview, PlacedBlock, Placement,
+    check_hidden,
 };
 use review_core::{FileStatus, FileTree, Progress, section_entries};
 
 use super::model::ReviewFile;
 use super::scope::ViewedState;
 use super::{ReviewEvent, ReviewView, agent, model};
+use crate::impact_labels::{ImpactStyles, LabelColor, label_chip};
 use crate::localization::tr;
 use crate::recent::now;
 use crate::settings_store::settings;
@@ -95,6 +96,7 @@ impl Section {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImpactTag {
     pub label: SharedString,
+    pub color: LabelColor,
     pub evidence: Option<SharedString>,
 }
 
@@ -135,7 +137,8 @@ pub(super) struct ReviewOverview {
     pub outdated: bool,
     pub parsed: Option<Rc<Overview>>,
     pub layout: Option<Rc<Layout>>,
-    pub disabled: Vec<String>,
+    pub format: Format,
+    pub styles: ImpactStyles,
     pub generation: u64,
     pub fresh: bool,
     pub sections: Vec<Section>,
@@ -160,39 +163,24 @@ pub(super) fn depth_label(depth: Option<Depth>) -> SharedString {
     }
 }
 
-pub(in crate::review) fn impact_label(kind: ImpactKind) -> SharedString {
-    let s = tr();
-    match kind {
-        ImpactKind::Api => s.overview_impact_api.clone(),
-        ImpactKind::Data => s.overview_impact_data.clone(),
-        ImpactKind::Removed => s.overview_impact_removed.clone(),
-        ImpactKind::Infra => s.overview_impact_infra.clone(),
-        ImpactKind::Contract => s.overview_impact_contract.clone(),
-    }
-}
-
-pub(in crate::review) fn impact_tags(impacts: &[Impact]) -> Vec<ImpactTag> {
+pub(in crate::review) fn impact_tags(impacts: &[Impact], styles: &ImpactStyles) -> Vec<ImpactTag> {
     impacts
         .iter()
-        .map(|impact| ImpactTag {
-            label: impact_label(impact.kind),
-            evidence: (!impact.evidence.is_empty()).then(|| {
-                SharedString::from(overview::clip(&impact.evidence, overview::EVIDENCE_CHARS).0)
-            }),
+        .map(|impact| {
+            let (label, color) = styles.style(&impact.kind);
+            ImpactTag {
+                label,
+                color,
+                evidence: (!impact.evidence.is_empty()).then(|| {
+                    SharedString::from(overview::clip(&impact.evidence, overview::EVIDENCE_CHARS).0)
+                }),
+            }
         })
         .collect()
 }
 
-pub(in crate::review) fn impact_chip(label: SharedString, cx: &App) -> Div {
-    let theme = cx.theme();
-    div()
-        .flex_none()
-        .px_1()
-        .rounded(theme.radius)
-        .bg(theme.warning.opacity(0.15))
-        .text_xs()
-        .text_color(theme.warning)
-        .child(label)
+pub(in crate::review) fn impact_chip(tag: &ImpactTag, cx: &App) -> Div {
+    label_chip(tag.label.clone(), tag.color, cx)
 }
 
 pub(in crate::review) fn impact_evidence(tag: &ImpactTag, cx: &App) -> Div {
@@ -200,7 +188,7 @@ pub(in crate::review) fn impact_evidence(tag: &ImpactTag, cx: &App) -> Div {
         .w_full()
         .items_start()
         .gap_1p5()
-        .child(impact_chip(tag.label.clone(), cx))
+        .child(impact_chip(tag, cx))
         .when_some(tag.evidence.clone(), |el, evidence| {
             el.child(
                 div()
@@ -229,14 +217,14 @@ pub(in crate::review) fn block_tip(
     label: SharedString,
     title: Option<&str>,
     why: &str,
-    impacts: &[Impact],
+    impacts: Vec<ImpactTag>,
 ) -> Rc<BlockTip> {
     let shallow = review_core::md_diff::shallow_or_code;
     Rc::new(BlockTip {
         depth: label,
         title: title.map(|title| SharedString::from(shallow(&format!("**{}**", title.trim())))),
         why: (!why.trim().is_empty()).then(|| SharedString::from(shallow(why))),
-        impacts: impact_tags(impacts),
+        impacts,
     })
 }
 
@@ -421,14 +409,17 @@ impl ReviewView {
             self.overview.resolve = None;
             return;
         };
+        let format = settings(cx).agent.overview_format();
+        let styles = settings(cx).agent.impact_styles();
         if review.commit.is_some() {
+            self.overview.format = format;
+            self.overview.styles = styles;
             self.overview.resolve = None;
             self.overview.layout = None;
             self.rebuild_sections(cx);
             return;
         }
-        let disabled = settings(cx).agent.disabled_overview_modules.clone();
-        let modules = Module::enabled(&disabled);
+        let used = format.clone();
         let files: Vec<FileInput> = review
             .files
             .iter()
@@ -449,7 +440,7 @@ impl ReviewView {
         self.overview.resolve = Some(cx.spawn(async move |this, cx| {
             let resolved = cx
                 .background_spawn(async move {
-                    let parsed = overview::parse(&text, &modules, true)?;
+                    let parsed = overview::parse(&text, &used, true)?;
                     let layout = overview::resolve(&parsed, &files);
                     let paths: Vec<(&str, bool)> = files
                         .iter()
@@ -464,7 +455,7 @@ impl ReviewView {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.install_layout(generation, install, disabled, resolved, cx)
+                this.install_layout(generation, install, (format, styles), resolved, cx)
             });
         }));
     }
@@ -473,7 +464,7 @@ impl ReviewView {
         &mut self,
         generation: u64,
         install: u64,
-        disabled: Vec<String>,
+        (format, styles): (Format, ImpactStyles),
         resolved: Option<(Overview, Layout, Vec<HiddenCheck>)>,
         cx: &mut Context<Self>,
     ) {
@@ -497,7 +488,8 @@ impl ReviewView {
                 .chain([SectionKey::Deleted])
                 .collect();
         }
-        self.overview.disabled = disabled;
+        self.overview.format = format;
+        self.overview.styles = styles;
         self.overview.parsed = parsed.map(Rc::new);
         self.overview.layout = layout.map(Rc::new);
         self.overview.hidden_checks = checks;
@@ -514,9 +506,13 @@ impl ReviewView {
         cx.notify();
     }
 
-    pub(super) fn sync_overview_modules(&mut self, cx: &mut Context<Self>) {
-        if settings(cx).agent.disabled_overview_modules != self.overview.disabled
-            && self.overview.stored.is_some()
+    pub(super) fn sync_overview_format(&mut self, cx: &mut Context<Self>) {
+        if self.overview.stored.is_none() {
+            return;
+        }
+        let agent = &settings(cx).agent;
+        if agent.overview_format() != self.overview.format
+            || agent.impact_styles() != self.overview.styles
         {
             self.request_layout(cx);
         }
@@ -836,15 +832,16 @@ impl ReviewView {
             SectionKey::Rest => (None, s.overview_rest.to_string(), s.overview_rest.clone()),
         };
         let (added, removed) = changed_labels(section.added, section.removed);
+        let impacts = impact_tags(&section.impacts, &self.overview.styles);
         Some(BlockHeading {
             number,
             tip: block_tip(
                 label,
                 section.depth.is_some().then_some(title.as_str()),
                 &section.why,
-                &section.impacts,
+                impacts.clone(),
             ),
-            impacts: impact_tags(&section.impacts),
+            impacts,
             title: title.into(),
             files: s.overview_files(section.files).into(),
             added,

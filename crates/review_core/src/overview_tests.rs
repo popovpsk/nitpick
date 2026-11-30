@@ -60,19 +60,34 @@ fn folder(path: &str) -> Link {
     }
 }
 
+fn with(modules: &[Module]) -> Format {
+    Format::with_modules(modules)
+}
+
 fn parsed(text: &str) -> Overview {
-    parse(text, ALL, true).expect("an overview")
+    parse(text, &with(ALL), true).expect("an overview")
 }
 
 fn impact(kind: ImpactKind, evidence: &str) -> Impact {
+    labelled(kind.keyword(), evidence)
+}
+
+fn labelled(id: &str, evidence: &str) -> Impact {
     Impact {
-        kind,
+        kind: id.to_owned(),
         evidence: evidence.to_owned(),
     }
 }
 
-fn kinds(impacts: &[Impact]) -> Vec<ImpactKind> {
-    impacts.iter().map(|impact| impact.kind).collect()
+fn kinds(impacts: &[Impact]) -> Vec<&str> {
+    impacts.iter().map(|impact| impact.kind.as_str()).collect()
+}
+
+fn custom(id: &str) -> CustomLabel {
+    CustomLabel {
+        id: id.to_owned(),
+        hint: "a hint".to_owned(),
+    }
 }
 
 #[test]
@@ -104,10 +119,7 @@ fn the_example_parses_into_its_parts() {
             "new public Token type that handlers and middleware build on"
         )]
     );
-    assert_eq!(
-        kinds(&overview.blocks[1].impacts),
-        vec![ImpactKind::Api, ImpactKind::Infra]
-    );
+    assert_eq!(kinds(&overview.blocks[1].impacts), vec!["api", "infra"]);
     assert!(overview.impacts.is_empty());
     assert_eq!(overview.blocks[2].depth, Depth::Skim);
     assert_eq!(overview.blocks[3].depth, Depth::Glance);
@@ -226,11 +238,11 @@ fn text_after_the_first_link_of_a_block_is_dropped() {
 #[test]
 fn an_unfinished_line_waits_for_its_end_while_streaming() {
     let text = "@gist Moves sessions.\n@block careful New tok";
-    let streaming = parse(text, ALL, false).unwrap();
+    let streaming = parse(text, &with(ALL), false).unwrap();
     assert!(streaming.blocks.is_empty());
-    let done = parse(text, ALL, true).unwrap();
+    let done = parse(text, &with(ALL), true).unwrap();
     assert_eq!(done.blocks[0].title.as_deref(), Some("New tok"));
-    assert_eq!(parse("@gist Half a sent", ALL, false), None);
+    assert_eq!(parse("@gist Half a sent", &with(ALL), false), None);
 }
 
 #[test]
@@ -264,7 +276,7 @@ fn clipping_counts_characters(
 
 #[test]
 fn a_disabled_module_is_filtered_out() {
-    let overview = parse(EXAMPLE, &[], true).unwrap();
+    let overview = parse(EXAMPLE, &with(&[]), true).unwrap();
     assert!(overview.hidden.is_empty());
     assert_eq!(overview.blocks.len(), 4);
     assert!(overview.blocks.iter().all(|block| block.impacts.is_empty()));
@@ -384,7 +396,7 @@ fn the_wrap_of_an_impact_that_was_not_kept_is_dropped() {
 #[test]
 fn with_the_module_off_impact_lines_go_but_a_reason_that_starts_with_impact_stays() {
     let text = "@block careful A\nImpact: handlers now reject unsigned tokens.\nimpact: api parse() changes\nmore of it\ndiff:a\n@block glance B\nimpact: infra CI image\ndiff:b\n";
-    let off = parse(text, &[Module::Hidden], true).unwrap();
+    let off = parse(text, &with(&[Module::Hidden]), true).unwrap();
     assert_eq!(
         off.blocks[0].why,
         "Impact: handlers now reject unsigned tokens."
@@ -451,9 +463,108 @@ fn an_impact_outside_a_block_after_the_blocks_began_is_dropped() {
 }
 
 #[test]
+fn a_custom_label_is_read_like_a_builtin_one() {
+    let format = Format {
+        custom: vec![custom("perf"), custom("i18n")],
+        ..Format::default()
+    };
+    let text = "@block careful A\nWhy.\nimpact: Perf the hot loop allocates\nimpact: i18n new strings\ndiff:a.rs\n@block glance B\nimpact: perf cache size\ndiff:b.rs\n";
+    let overview = parse(text, &format, true).unwrap();
+    assert_eq!(
+        overview.blocks[0].impacts,
+        vec![
+            labelled("perf", "the hot loop allocates"),
+            labelled("i18n", "new strings")
+        ]
+    );
+    assert_eq!(overview.blocks[0].why, "Why.");
+    assert_eq!(overview.blocks[1].depth, Depth::Skim);
+    assert!(parsed(text).blocks[0].impacts.is_empty());
+}
+
+#[test]
+fn a_dormant_label_is_dropped_even_with_the_impact_part_off() {
+    let text = "@block glance A\nWhy.\nimpact: perf slower loop\nmore of it\ndiff:a.rs\n";
+    let dormant = Format {
+        kinds: Vec::new(),
+        dormant: vec!["perf".to_owned()],
+        ..Format::default()
+    };
+    let overview = parse(text, &dormant, true).unwrap();
+    assert!(overview.blocks[0].impacts.is_empty());
+    assert_eq!(overview.blocks[0].why, "Why.");
+    assert_eq!(overview.blocks[0].depth, Depth::Skim);
+    let forgotten = Format {
+        kinds: Vec::new(),
+        ..Format::default()
+    };
+    assert_eq!(
+        parse(text, &forgotten, true).unwrap().blocks[0].why,
+        "Why. impact: perf slower loop more of it"
+    );
+    assert!(dormant.prompted().dormant.is_empty());
+}
+
+#[test]
+fn a_disabled_label_is_dropped_and_the_rest_stay() {
+    let format = Format {
+        kinds: vec![ImpactKind::Data],
+        ..Format::default()
+    };
+    let text = "@block glance A\nWhy.\nimpact: api one\nmore of one\nimpact: data two\ndiff:a.rs\n";
+    let overview = parse(text, &format, true).unwrap();
+    assert_eq!(
+        overview.blocks[0].impacts,
+        vec![impact(ImpactKind::Data, "two")]
+    );
+    assert_eq!(overview.blocks[0].why, "Why.");
+    assert_eq!(overview.blocks[0].depth, Depth::Skim);
+}
+
+#[test]
+fn without_any_label_the_impact_module_is_off() {
+    let format = Format {
+        kinds: Vec::new(),
+        ..Format::default()
+    };
+    assert!(!format.impacts());
+    assert!(!format.has(Module::Impact));
+    assert!(format.has(Module::Hidden));
+    let text = "@block careful A\nImpact: callers keep working.\nimpact: dep serde\ndiff:a.rs\n";
+    let overview = parse(text, &format, true).unwrap();
+    assert_eq!(
+        overview.blocks[0].why,
+        "Impact: callers keep working. impact: dep serde"
+    );
+}
+
+#[rstest]
+#[case::short("perf", true)]
+#[case::digits("i18n", true)]
+#[case::longest("abcdefghijklmnop", true)]
+#[case::too_long("abcdefghijklmnopq", false)]
+#[case::empty("", false)]
+#[case::upper("Perf", false)]
+#[case::leading_digit("1x", false)]
+#[case::dash("hot-path", false)]
+#[case::cyrillic("перф", false)]
+fn label_ids_are_short_latin_words(#[case] id: &str, #[case] valid: bool) {
+    assert_eq!(label_id_valid(id), valid);
+}
+
+#[rstest]
+#[case::builtin("api", true)]
+#[case::alias("config", true)]
+#[case::alias_removal("removal", true)]
+#[case::free("perf", false)]
+fn builtin_keywords_and_aliases_are_reserved(#[case] id: &str, #[case] reserved: bool) {
+    assert_eq!(label_id_reserved(id), reserved);
+}
+
+#[test]
 fn a_disabled_module_still_closes_the_block_before_it() {
     let text = "@block careful A\nWhy.\ndiff:a.rs\n@hidden gen.rs\nGenerated.\ndiff:b.rs\n";
-    let overview = parse(text, &[], true).unwrap();
+    let overview = parse(text, &with(&[]), true).unwrap();
     assert_eq!(overview.blocks[0].links, vec![link("a.rs")]);
 }
 
@@ -464,7 +575,7 @@ fn a_disabled_module_still_closes_the_block_before_it() {
 #[case::only_modules("@hidden gen.rs\nGenerated.\n")]
 #[case::empty("")]
 fn a_text_without_gist_and_blocks_is_markdown(#[case] text: &str) {
-    assert_eq!(parse(text, ALL, true), None);
+    assert_eq!(parse(text, &with(ALL), true), None);
 }
 
 #[test]

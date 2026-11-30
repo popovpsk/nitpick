@@ -18,6 +18,7 @@ use review_core::overview::{self, Depth, HiddenCheck, Impact, Overview};
 
 use super::AgentPanel;
 use super::messages::{Kind, guard_links};
+use crate::impact_labels::ImpactStyles;
 use crate::localization::tr;
 use crate::review::overview::{
     BlockTip, CardRest, ImpactTag, OverviewCard, block_tip, block_title, block_tooltip,
@@ -90,15 +91,17 @@ fn block_row(
     title: Option<&str>,
     why: &str,
     impacts: &[Impact],
+    styles: &ImpactStyles,
 ) -> CardRow {
     let title = block_title(number, title);
+    let impacts = impact_tags(impacts, styles);
     CardRow {
         block: Some(block),
         number: Some(number.to_string().into()),
-        tip: block_tip(depth_label(Some(depth)), Some(&title), why, impacts),
+        tip: block_tip(depth_label(Some(depth)), Some(&title), why, impacts.clone()),
         title: title.into(),
         why: (!why.is_empty()).then(|| Clipped::new(why, overview::WHY_CHARS)),
-        impacts: impact_tags(impacts),
+        impacts,
         files: None,
         added: None,
         removed: None,
@@ -113,7 +116,7 @@ fn group_row(title: SharedString, group: &CardRest) -> CardRow {
     CardRow {
         block: None,
         number: None,
-        tip: block_tip(title.clone(), None, "", &[]),
+        tip: block_tip(title.clone(), None, "", Vec::new()),
         title,
         why: None,
         impacts: Vec::new(),
@@ -132,7 +135,7 @@ fn progress(viewed: usize, total: usize) -> (Option<SharedString>, bool) {
     (label, complete)
 }
 
-pub(super) fn from_card(card: &OverviewCard) -> CardView {
+pub(super) fn from_card(card: &OverviewCard, styles: &ImpactStyles) -> CardView {
     let mut rows: Vec<CardRow> = card
         .blocks
         .iter()
@@ -144,6 +147,7 @@ pub(super) fn from_card(card: &OverviewCard) -> CardView {
                 block.title.as_deref(),
                 &block.why,
                 &block.impacts,
+                styles,
             );
             row.files = Some(tr().overview_files(block.files).into());
             (row.added, row.removed) = changed_labels(block.added, block.removed);
@@ -178,14 +182,14 @@ pub(super) fn from_card(card: &OverviewCard) -> CardView {
             .gist
             .as_deref()
             .map(|gist| Clipped::new(gist, overview::GIST_CHARS)),
-        impacts: impact_tags(&card.impacts),
+        impacts: impact_tags(&card.impacts, styles),
         hidden_label: s.overview_hidden(hidden.len()).into(),
         rows,
         hidden,
     }
 }
 
-pub(super) fn from_draft(draft: &Overview) -> CardView {
+pub(super) fn from_draft(draft: &Overview, styles: &ImpactStyles) -> CardView {
     let s = tr();
     let hidden: Vec<HiddenRow> = draft
         .hidden
@@ -203,7 +207,7 @@ pub(super) fn from_draft(draft: &Overview) -> CardView {
             .gist
             .as_deref()
             .map(|gist| Clipped::new(gist, overview::GIST_CHARS)),
-        impacts: impact_tags(&draft.impacts),
+        impacts: impact_tags(&draft.impacts, styles),
         rows: draft
             .blocks
             .iter()
@@ -216,6 +220,7 @@ pub(super) fn from_draft(draft: &Overview) -> CardView {
                     block.title.as_deref(),
                     &block.why,
                     &block.impacts,
+                    styles,
                 )
             })
             .collect(),
@@ -247,10 +252,11 @@ impl AgentPanel {
             .context
             .as_ref()
             .and_then(|context| context.card.clone());
+        let styles = &self.styles;
         let view = match (&self.draft, stored) {
-            (Some(draft), _) if fresh => Some(from_draft(draft)),
-            (_, Some(card)) => Some(from_card(&card)),
-            (Some(draft), None) => Some(from_draft(draft)),
+            (Some(draft), _) if fresh => Some(from_draft(draft, styles)),
+            (_, Some(card)) => Some(from_card(&card, styles)),
+            (Some(draft), None) => Some(from_draft(draft, styles)),
             (None, None) => None,
         };
         self.card = view.map(Rc::new);
@@ -420,11 +426,7 @@ impl AgentPanel {
                 .gap_1p5()
                 .text_xs()
                 .text_color(meta_color)
-                .children(
-                    row.impacts
-                        .iter()
-                        .map(|tag| impact_chip(tag.label.clone(), cx)),
-                )
+                .children(row.impacts.iter().map(|tag| impact_chip(tag, cx)))
                 .child(files)
                 .children(
                     row.added

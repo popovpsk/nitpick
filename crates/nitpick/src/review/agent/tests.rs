@@ -9,7 +9,7 @@ use ::agent::{Entry, EntryRole, Event, Failure, FailureKind, Outcome, prompt};
 use forge::ForgeKind;
 use git_repo::Repo;
 use gpui::SharedString;
-use review_core::overview::{Depth, Impact, ImpactKind, Module};
+use review_core::overview::{Depth, Format, Impact, ImpactKind, Module};
 use review_core::{DiffLink, FileStatus, Side};
 use rstest::rstest;
 use ui_resources::i18n::Lang;
@@ -30,6 +30,7 @@ use super::logic::{
 use super::messages::{Kind, Role};
 use super::{LinkPlan, Lookup, PendingSelection, Phase, locate_in, unread_after};
 use crate::agent_profiles::LoginHint;
+use crate::impact_labels::LabelColor;
 use crate::localization::tr;
 use crate::review::ReviewSource;
 use crate::review::overview::{CardBlock, CardRest, OverviewCard};
@@ -1140,8 +1141,8 @@ fn launch_settings_compare_after_trimming(
     #[case] same: bool,
 ) {
     assert_eq!(
-        Launching::new(old_profile, old_command, old_model, "", &[Module::Hidden])
-            == Launching::new(new_profile, new_command, new_model, "", &[Module::Hidden]),
+        Launching::new(old_profile, old_command, old_model, "", &hidden_only())
+            == Launching::new(new_profile, new_command, new_model, "", &hidden_only()),
         same
     );
 }
@@ -1159,18 +1160,52 @@ fn a_change_of_the_users_instructions_counts_as_a_launch_change(
     #[case] same: bool,
 ) {
     assert_eq!(
-        Launching::new("claude", "claude", None, old, &[])
-            == Launching::new("claude", "claude", None, new, &[]),
+        Launching::new("claude", "claude", None, old, &no_modules())
+            == Launching::new("claude", "claude", None, new, &no_modules()),
         same
     );
+}
+
+fn hidden_only() -> Format {
+    Format::with_modules(&[Module::Hidden])
+}
+
+fn no_modules() -> Format {
+    Format::with_modules(&[])
 }
 
 #[test]
 fn a_module_toggle_counts_as_a_launch_change() {
     assert_ne!(
-        Launching::new("claude", "claude", None, "", &[Module::Hidden]),
-        Launching::new("claude", "claude", None, "", &[])
+        Launching::new("claude", "claude", None, "", &hidden_only()),
+        Launching::new("claude", "claude", None, "", &no_modules())
     );
+}
+
+#[test]
+fn a_label_toggle_or_a_hint_edit_counts_as_a_launch_change() {
+    let launch = |format: &Format| Launching::new("claude", "claude", None, "", format);
+    let base = Format::default();
+    let fewer = Format {
+        kinds: vec![ImpactKind::Api],
+        ..Format::default()
+    };
+    let custom = |hint: &str| Format {
+        custom: vec![review_core::overview::CustomLabel {
+            id: "perf".to_owned(),
+            hint: hint.to_owned(),
+        }],
+        ..Format::default()
+    };
+    assert_ne!(launch(&base), launch(&fewer));
+    assert_ne!(launch(&base), launch(&custom("slower")));
+    assert_ne!(launch(&custom("slower")), launch(&custom("faster")));
+    assert_eq!(launch(&custom("slower")), launch(&custom("slower")));
+    let dormant = Format {
+        dormant: vec!["todo".to_owned()],
+        ..Format::default()
+    };
+    assert_eq!(launch(&base), launch(&dormant));
 }
 
 #[test]
@@ -1537,7 +1572,7 @@ fn a_restored_conversation_shows_what_the_user_saw() {
                 "Russian",
                 true,
                 "Be short.",
-                &[Module::Hidden],
+                &hidden_only(),
             )),
             compose_chat(
                 &new,
@@ -1722,7 +1757,7 @@ fn the_card_shows_impacts_and_lists_deleted_files_before_the_rest() {
     let card = OverviewCard {
         gist: Some("G.".into()),
         impacts: vec![Impact {
-            kind: ImpactKind::Data,
+            kind: "data".into(),
             evidence: "users.tier column".into(),
         }],
         blocks: vec![CardBlock {
@@ -1733,11 +1768,11 @@ fn the_card_shows_impacts_and_lists_deleted_files_before_the_rest() {
             why: String::new(),
             impacts: vec![
                 Impact {
-                    kind: ImpactKind::Api,
+                    kind: "api".into(),
                     evidence: "parse() takes a mode".into(),
                 },
                 Impact {
-                    kind: ImpactKind::Contract,
+                    kind: "perf".into(),
                     evidence: String::new(),
                 },
             ],
@@ -1756,18 +1791,28 @@ fn the_card_shows_impacts_and_lists_deleted_files_before_the_rest() {
         }),
         hidden: Vec::new(),
     };
-    let view = card::from_card(&card);
+    let agent = crate::settings_store::AgentSettings {
+        impact_labels: vec![crate::settings_store::ImpactLabel {
+            id: "perf".into(),
+            tag: "Perf".into(),
+            color: "green".into(),
+            hint: "slower".into(),
+            enabled: true,
+        }],
+        ..Default::default()
+    };
+    let view = card::from_card(&card, &agent.impact_styles());
     let s = tr();
-    let labels: Vec<SharedString> = view.rows[0]
+    let labels: Vec<(SharedString, LabelColor)> = view.rows[0]
         .impacts
         .iter()
-        .map(|tag| tag.label.clone())
+        .map(|tag| (tag.label.clone(), tag.color))
         .collect();
     assert_eq!(
         labels,
         vec![
-            s.overview_impact_api.clone(),
-            s.overview_impact_contract.clone()
+            (s.overview_impact_api.clone(), LabelColor::Red),
+            ("Perf".into(), LabelColor::Green)
         ]
     );
     assert_eq!(
@@ -1808,7 +1853,27 @@ fn an_answer_decides_its_blocks(
     #[case] no_blocks: bool,
     #[case] expected: Option<(bool, usize)>,
 ) {
-    assert_eq!(logic::written_blocks(text, no_blocks), expected);
+    assert_eq!(
+        logic::written_blocks(text, no_blocks, &Format::default()),
+        expected
+    );
+}
+
+#[test]
+fn a_custom_label_promotes_a_glance_block_as_the_display_does() {
+    let text = "@gist G.\n@block careful A\ndiff:a\n@block glance B\nimpact: perf slower\ndiff:b\n";
+    let format = Format {
+        custom: vec![review_core::overview::CustomLabel {
+            id: "perf".to_owned(),
+            hint: "slower".to_owned(),
+        }],
+        ..Format::default()
+    };
+    assert_eq!(logic::written_blocks(text, false, &format), Some((true, 2)));
+    assert_eq!(
+        logic::written_blocks(text, false, &Format::default()),
+        Some((false, 2))
+    );
 }
 
 #[test]

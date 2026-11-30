@@ -45,6 +45,11 @@ use crate::shortcut_dialog::{self, keystroke_element, where_label};
 use crate::workspace::{CloseWindow, ShowSettings};
 use crate::zoom::{ZoomIn, ZoomOut, ZoomReset};
 
+#[path = "settings_view_labels.rs"]
+mod labels;
+
+use labels::LabelsForm;
+
 actions!(settings_view, [CloseSettings]);
 
 const FIELD_MAX_WIDTH: f32 = 440.;
@@ -575,6 +580,7 @@ pub struct SettingsView {
     editor_baseline: String,
     _editor_subscription: Subscription,
     agent: AgentForm,
+    labels: LabelsForm,
     hidden_global: HiddenRules,
     repo_rules: Vec<RepoRules>,
     repo: Option<(PathBuf, SharedString)>,
@@ -617,6 +623,7 @@ impl SettingsView {
                 }
             });
         let agent = AgentForm::new(window, cx);
+        let labels = LabelsForm::new(window, cx);
         let zed_discovery = cx.spawn(async move |this, cx| {
             let files = cx
                 .background_spawn(async { ui_resources::themes::zed_theme_files() })
@@ -646,6 +653,7 @@ impl SettingsView {
             editor_baseline: current.editor_command.clone(),
             _editor_subscription: editor_subscription,
             agent,
+            labels,
             hidden_global: HiddenRules::new(global_input),
             repo_rules: Vec::new(),
             repo: None,
@@ -664,6 +672,7 @@ impl SettingsView {
                 this.reload_hidden(false, window, cx);
                 this.reload_editor_command(window, cx);
                 this.reload_agent(window, cx);
+                this.reload_labels(window, cx);
                 cx.notify();
             },
         ));
@@ -1472,7 +1481,12 @@ fn agent_model_field(view: &Entity<SettingsView>, window: &mut Window, cx: &mut 
         .into_any_element()
 }
 
-fn agent_page(view: &Entity<SettingsView>, profile: &Profile, s: &Strings) -> SettingPage {
+fn agent_page(
+    view: &Entity<SettingsView>,
+    profile: &Profile,
+    impact: bool,
+    s: &Strings,
+) -> SettingPage {
     let dropdown_view = view.clone();
     let command_view = view.clone();
     let model_view = view.clone();
@@ -1643,11 +1657,15 @@ fn agent_page(view: &Entity<SettingsView>, profile: &Profile, s: &Strings) -> Se
             )
             .description(s.assistant_module_hidden_desc.clone()),
         );
-    SettingPage::new(s.assistant.clone())
+    let page = SettingPage::new(s.assistant.clone())
         .group(general)
-        .group(parts)
-        .group(agents)
-        .group(instructions)
+        .group(parts);
+    let page = if impact {
+        page.group(labels::labels_group(view, s))
+    } else {
+        page
+    };
+    page.group(agents).group(instructions)
 }
 
 fn overview_module_on(cx: &App, module: Module) -> bool {
@@ -2199,7 +2217,8 @@ impl Render for SettingsView {
                     .layout(Axis::Vertical)
                     .description(s.editor_command_desc.clone()),
                 );
-        let assistant = agent_page(&view, &self.agent.profile, s);
+        let impact = overview_module_on(cx, Module::Impact);
+        let assistant = agent_page(&view, &self.agent.profile, impact, s);
         let gitlab = forge_group(&view, ForgeKind::GitLab, s);
         let github = forge_group(&view, ForgeKind::GitHub, s);
         let global_view = view.clone();

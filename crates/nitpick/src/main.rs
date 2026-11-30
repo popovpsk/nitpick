@@ -11,6 +11,7 @@ pub mod agent_models;
 pub mod agent_profiles;
 pub mod app_menu;
 pub mod db;
+pub mod impact_labels;
 pub mod keymap;
 pub mod localization;
 pub mod picker;

@@ -497,7 +497,7 @@ impl AgentPanel {
         let profile_id = self.profile.id.clone();
         let language = context::language_name(localization::resolve(cx));
         let user_instructions = self.instructions.clone();
-        let modules = self.modules.clone();
+        let format = self.format.clone();
         let owner = self.owner;
         let own = self.bound.as_ref().map(|bound| Resume {
             id: bound.claim.id().to_owned(),
@@ -570,7 +570,7 @@ impl AgentPanel {
                     language,
                     workdir.disk_matches_head,
                     &user_instructions,
-                    &modules,
+                    &format,
                 );
                 let launch = Launch {
                     kind,
@@ -1008,7 +1008,7 @@ impl AgentPanel {
         };
         self.messages[ix].append(&text, cx);
         if self.messages[ix].kind == Kind::Overview && self.messages[ix].role == Role::Assistant {
-            let parsed = overview::parse(&self.messages[ix].text, &self.modules, false);
+            let parsed = overview::parse(&self.messages[ix].text, &self.format, false);
             if parsed.as_ref() != self.draft.as_deref() {
                 self.draft = parsed.map(Rc::new);
                 self.rebuild_card();
@@ -1026,10 +1026,10 @@ impl AgentPanel {
             return;
         };
         let text = self.messages[ix].text.clone();
-        match logic::written_blocks(&text, turn.no_blocks) {
+        match logic::written_blocks(&text, turn.no_blocks, &self.format) {
             Some((blocks, count)) => {
                 self.messages[ix].marker = Some(tr().overview_marker(count).into());
-                self.draft = overview::parse(&text, &self.modules, true).map(Rc::new);
+                self.draft = overview::parse(&text, &self.format, true).map(Rc::new);
                 if completed {
                     self.written = Some(Rc::new(StoredContext {
                         head: turn.head.clone(),

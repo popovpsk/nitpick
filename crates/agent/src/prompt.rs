@@ -1,4 +1,4 @@
-use review_core::overview::{BLOCK_FILES, BLOCK_LINES, Module};
+use review_core::overview::{BLOCK_FILES, BLOCK_LINES, Format, ImpactKind, Module};
 use review_core::{DiffLink, Side, diff_link};
 
 use crate::brief::{self, Brief, Thread};
@@ -57,9 +57,6 @@ language. In overview entries write bare diff: lines, never Markdown links.
 <why: one or two lines, at most two or three short sentences>
 ";
 
-const IMPACT_GRAMMAR: &str =
-    "impact: <api|data|removed|infra|contract> <evidence: what in the change shows it>\n";
-
 const LINK_GRAMMAR: &str = "\
 diff:<path>                  the whole file
 diff:<path>#R<a>-R<b>        lines of the new version (L instead of R for the old version)
@@ -92,22 +89,35 @@ const FORMAT_RULES: &str = "\
   each block deserves, not what is wrong in it.
 ";
 
-const IMPACT_RULES: &str = "\
+const IMPACT_HEAD: &str = "\
 Impact lines (impact:) say what kind of consequences a block carries, so the reviewer reads it early
 and with care. They name the kind of change, not whether it is right. Kinds:
-- api: changes the signature or behaviour of code, an endpoint or a message that other code or
-  clients already use.
-- data: changes a database schema, a migration, or a stored, serialized or wire format.
-- removed: removes or weakens a check, validation, error handling, a fallback, or an assertion of an
-  existing test.
-- infra: changes CI, the build, deployment, runtime configuration, feature flags or defaults.
-- contract: adds a public interface, endpoint, protocol, schema or extension point that others will
-  build on and that will have to be maintained.
-Write one only when the change itself shows it, and name what shows it in a few words. At most two
-per block. A block with an impact line is careful or skim, never glance. Leave them out when nothing
-qualifies; a block without one is not declared safe. Among blocks that do not depend on each other,
-put the ones with impact lines first. In an overview without @block entries, write them right after
-@gist.
+";
+
+const IMPACT_API: &str = "\
+changes the signature or behaviour of code, an endpoint or a message that other code or
+  clients already use.";
+
+const IMPACT_DATA: &str =
+    "changes a database schema, a migration, or a stored, serialized or wire format.";
+
+const IMPACT_REMOVED: &str = "\
+removes or weakens a check, validation, error handling, a fallback, or an assertion of an
+  existing test.";
+
+const IMPACT_INFRA: &str =
+    "changes CI, the build, deployment, runtime configuration, feature flags or defaults.";
+
+const IMPACT_CONTRACT: &str = "\
+adds a public interface, endpoint, protocol, schema or extension point that others will
+  build on and that will have to be maintained.";
+
+const IMPACT_TAIL: &str = "\
+Use only these kinds. Write one only when the change itself shows it, and name what shows it in a
+few words. At most two per block. A block with an impact line is careful or skim, never glance. Leave
+them out when nothing qualifies; a block without one is not declared safe. Among blocks that do not
+depend on each other, put the ones with impact lines first. In an overview without @block entries,
+write them right after @gist.
 ";
 
 const EXAMPLE: &str = "\
@@ -198,7 +208,7 @@ pub fn instructions(
     language: &str,
     disk_matches_head: bool,
     user: &str,
-    modules: &[Module],
+    format: &Format,
 ) -> String {
     let mut out = String::from(INSTRUCTIONS_HEAD);
     out.push_str(if disk_matches_head {
@@ -208,7 +218,7 @@ pub fn instructions(
     });
     out.push_str(INSTRUCTIONS_LINKS);
     out.push('\n');
-    out.push_str(&overview_format(modules));
+    out.push_str(&overview_format(format));
     out.push('\n');
     out.push_str("- Answer in ");
     out.push_str(&language_name(language));
@@ -222,12 +232,16 @@ pub fn instructions(
     out
 }
 
-pub fn overview_format(modules: &[Module]) -> String {
-    let impact = modules.contains(&Module::Impact);
-    let enabled = || Module::ALL.into_iter().filter(|m| modules.contains(m));
+pub fn overview_format(format: &Format) -> String {
+    let impact = format.impacts();
+    let enabled = || Module::ALL.into_iter().filter(|m| format.has(*m));
     let mut out = String::from(FORMAT_HEAD);
     if impact {
-        out.push_str(IMPACT_GRAMMAR);
+        let kinds: Vec<&str> = format.labels().collect();
+        out.push_str(&format!(
+            "impact: <{}> <evidence: what in the change shows it>\n",
+            kinds.join("|")
+        ));
     }
     out.push_str(LINK_GRAMMAR);
     for grammar in enabled().filter_map(module_grammar) {
@@ -248,11 +262,24 @@ pub fn overview_format(modules: &[Module]) -> String {
     out.push_str(FORMAT_RULES);
     for module in enabled() {
         out.push('\n');
-        out.push_str(module_rules(module));
+        match module {
+            Module::Impact => out.push_str(&impact_rules(format)),
+            Module::Hidden => out.push_str(HIDDEN_RULES),
+        }
     }
     out.push('\n');
     for line in EXAMPLE.lines() {
-        if impact || !line.starts_with("impact:") {
+        let kept = match line.strip_prefix("impact: ") {
+            Some(rest) => {
+                impact
+                    && format
+                        .kinds
+                        .iter()
+                        .any(|kind| rest.split(' ').next() == Some(kind.keyword()))
+            }
+            None => true,
+        };
+        if kept {
             out.push_str(line);
             out.push('\n');
         }
@@ -264,17 +291,38 @@ pub fn overview_format(modules: &[Module]) -> String {
     out
 }
 
+fn impact_rules(format: &Format) -> String {
+    let mut out = String::from(IMPACT_HEAD);
+    for kind in &format.kinds {
+        out.push_str(&format!("- {}: {}\n", kind.keyword(), builtin_hint(*kind)));
+    }
+    for label in &format.custom {
+        out.push_str(&format!("- {}: {}\n", label.id, custom_hint(&label.hint)));
+    }
+    out.push_str(IMPACT_TAIL);
+    out
+}
+
+fn custom_hint(hint: &str) -> String {
+    let words: Vec<&str> = hint.split_whitespace().collect();
+    let tail = crate::shown::INSTRUCTIONS_TAIL.trim_end();
+    words.join(" ").replace(tail, tail.trim_end_matches('.'))
+}
+
+fn builtin_hint(kind: ImpactKind) -> &'static str {
+    match kind {
+        ImpactKind::Api => IMPACT_API,
+        ImpactKind::Data => IMPACT_DATA,
+        ImpactKind::Removed => IMPACT_REMOVED,
+        ImpactKind::Infra => IMPACT_INFRA,
+        ImpactKind::Contract => IMPACT_CONTRACT,
+    }
+}
+
 fn module_grammar(module: Module) -> Option<&'static str> {
     match module {
         Module::Impact => None,
         Module::Hidden => Some(HIDDEN_GRAMMAR),
-    }
-}
-
-fn module_rules(module: Module) -> &'static str {
-    match module {
-        Module::Impact => IMPACT_RULES,
-        Module::Hidden => HIDDEN_RULES,
     }
 }
 
