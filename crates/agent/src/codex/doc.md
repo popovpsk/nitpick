@@ -33,7 +33,8 @@ Not here: starting or killing the process (`session`, `process`), the JSON-RPC f
   `thread/start` and `thread/resume`, `approvalPolicy: "never"` and
   `sandboxPolicy: {"type":"readOnly"}` in every `turn/start`. Never `untrusted` (retired by
   Codex), never `thread/shellCommand` (runs outside the sandbox). `summary: "auto"` is in every
-  `turn/start`: without it no reasoning summary streams.
+  `turn/start`: without it no reasoning summary streams; `effort` is included only when
+  `Launch.effort` is non-empty.
 - `thread/resume` carries `threadId`, `excludeTurns: true` and the same settings as
   `thread/start`; the model and the developer instructions are sent again on resume (whether Codex
   applies them to an existing thread is unverified; the app also sends changed instructions as a
@@ -148,7 +149,9 @@ Not here: starting or killing the process (`session`, `process`), the JSON-RPC f
 - `catalog::codex_models` (unverified, written from public documentation): after `initialize` /
   `initialized`, `model/list` with `{}` and then `{cursor}` until `nextCursor` is null (at most
   20 pages); `hidden` entries are skipped, the value passed back is `model` (else `id`), the
-  label `displayName`, `isDefault` marks the default.
+  label `displayName`, `isDefault` marks the default, and `supportedReasoningEfforts` /
+  `defaultReasoningEffort` fill `Model.effort` (`Known` when non-empty, `Unsupported` when empty,
+  `Unknown` when absent).
 
 ## Decisions
 

@@ -406,6 +406,16 @@ pub struct Strings {
     pub assistant_model_search: SharedString,
     pub assistant_model_loading: SharedString,
     pub assistant_model_refresh: SharedString,
+    pub assistant_model_short_default: SharedString,
+    pub assistant_switch_agent: SharedString,
+    pub assistant_switch_model: SharedString,
+    pub assistant_effort: SharedString,
+    pub assistant_effort_desc: SharedString,
+    pub assistant_api_effort_desc: SharedString,
+    pub assistant_effort_default: SharedString,
+    pub assistant_effort_api_off: SharedString,
+    pub assistant_effort_api_off_short: SharedString,
+    pub assistant_effort_tooltip: SharedString,
     pub assistant_check: SharedString,
     pub assistant_auto_overview: SharedString,
     pub assistant_auto_overview_desc: SharedString,
@@ -446,9 +456,13 @@ pub struct Strings {
     pub assistant_restoring: SharedString,
     pub assistant_working: SharedString,
     pub assistant_thinking: SharedString,
-    pub assistant_new_conversation: SharedString,
+    pub assistant_reset_conversation: SharedString,
+    pub assistant_reset_title: SharedString,
+    pub assistant_reset_desc: SharedString,
+    pub assistant_reset_confirm: SharedString,
     pub assistant_jump_to_latest: SharedString,
     pub assistant_notice_agent_t: SharedString,
+    pub assistant_notice_model_t: SharedString,
     pub assistant_notice_settings: SharedString,
     pub assistant_notice_lost: SharedString,
     pub assistant_notice_stopped: SharedString,
@@ -684,6 +698,10 @@ impl Strings {
 
     pub fn assistant_notice_agent(&self, agent: &str) -> String {
         fill(&self.assistant_notice_agent_t, &[agent])
+    }
+
+    pub fn assistant_notice_model(&self, summary: &str) -> String {
+        fill(&self.assistant_notice_model_t, &[summary])
     }
 
     pub fn assistant_login_command(&self, command: &str) -> String {
@@ -984,6 +1002,7 @@ mod tests {
                 &s.assistant_custom_invalid_t,
                 &s.assistant_missing_hint_t,
                 &s.assistant_notice_agent_t,
+                &s.assistant_notice_model_t,
                 &s.assistant_login_command_t,
                 &s.assistant_login_env_t,
                 &s.assistant_api_ok_t,

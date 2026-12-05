@@ -40,6 +40,7 @@ struct HarnessEntry {
     profile: String,
     command: Option<String>,
     model: Option<String>,
+    effort: Option<String>,
     key: Option<String>,
 }
 
@@ -81,6 +82,7 @@ struct Harness {
     profile: Profile,
     command: String,
     model: Option<String>,
+    effort: Option<String>,
     api: Option<ApiAccess>,
 }
 
@@ -95,6 +97,7 @@ impl Harness {
             command: self.command.clone(),
             cwd: cwd.to_path_buf(),
             model: self.model.clone(),
+            effort: self.effort.clone(),
             resume: None,
             history: false,
             instructions: String::new(),
@@ -175,6 +178,7 @@ fn harnesses(config: &Config, settings: &Settings, case: &str) -> Vec<Harness> {
                     .clone()
                     .unwrap_or_else(|| agents.command(&profile)),
                 model: entry.model.clone().or_else(|| agents.model(&profile)),
+                effort: entry.effort.clone().or_else(|| agents.effort(&profile)),
                 api,
                 profile,
             }

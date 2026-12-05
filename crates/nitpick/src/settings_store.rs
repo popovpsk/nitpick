@@ -206,6 +206,8 @@ pub struct AgentSettings {
     #[serde(default)]
     pub models: BTreeMap<String, String>,
     #[serde(default)]
+    pub efforts: BTreeMap<String, String>,
+    #[serde(default)]
     pub custom: Vec<CustomAgent>,
     #[serde(default, with = "secret_store::serde_string")]
     pub api_key: String,
@@ -256,6 +258,7 @@ impl Default for AgentSettings {
             active: default_agent_active(),
             commands: BTreeMap::new(),
             models: BTreeMap::new(),
+            efforts: BTreeMap::new(),
             custom: Vec::new(),
             api_key: String::new(),
             instructions: String::new(),

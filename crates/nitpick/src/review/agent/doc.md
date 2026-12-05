@@ -18,9 +18,11 @@ means and keeps the attachments (selections and comment threads) of the next que
 ## Files
 
 - `mod.rs` — `AgentPanel` (open / closing / width state, `Phase`, the unread flag, the CLI
-  lookup, the conversation, the session binding, the overview draft and the card's state),
+  lookup, the model and reasoning-effort selectors and their cached labels/choices, the
+  conversation, the session binding, the overview draft and the card's state),
   `Turn`, `Live`, `Bound`, `Activity`, `AgentEvent` (`OpenSettings`, `OverviewWritten`,
-  `OpenBlock`), `apply_settings`, `locate` / `locate_in`, `unread_after`.
+  `OpenBlock`), `apply_settings` / `apply_pending_settings`, `select_profile`, `select_effort`,
+  `refresh_models`, `locate` / `locate_in`, `unread_after`.
 - `run.rs` — the orchestration: `set_review`, reading the stored session pointer, `evaluate`
   (overview decision), `dispatch` / `launch` / `dispatched` / `send_now`, the restore
   (`maybe_restore`, `on_history`, `finish_restore`), the event pump and `apply_event`, session
@@ -31,7 +33,7 @@ means and keeps the attachments (selections and comment threads) of the next que
 - `logic.rs` — the pure decisions: `OverviewState`, `overview_state`, `load_action`, `Request`,
   `compose` / `compose_chat`, `no_blocks` (the threshold before a request), `written_blocks`
   (an answer's block decision after it), `goes_out_at_once`, `adopt`, `Resume`, `instructions_due`,
-  `with_updated_instructions`, `Launching`, `classify` / `problem_text` / `exit_text`,
+  `with_updated_instructions`, `Launching` / `only_model_or_effort_changed`, `classify` / `problem_text` / `exit_text`,
   `limit_text`, `coalesce`, `restored` / `Restored` (harness history to rows).
 - `context.rs` — `ReviewContext` (key, head, the `Brief`, the work-directory plan), `from_view`
   (reads `ReviewView`), the GPUI-free pieces it is built from (`request_kind`, `file_inputs`,
@@ -57,8 +59,10 @@ means and keeps the attachments (selections and comment threads) of the next que
   `Pending` (either kind, with its readable marker and the agent's form), `attach`,
   `numbered`, `compose_question`, `input_with_marker`; on `AgentPanel`: `ask`.
 - `panel.rs` — `frame` (the animated, resizable frame `ReviewView` places in the body) and
-  `Render for AgentPanel` (title with "New conversation", outdated-overview banner, the card,
-  conversation or empty state, footer with the input).
+  `Render for AgentPanel` (title with the agent switcher dropdown and the "Reset conversation"
+  confirmation popover, outdated-overview banner, the card, conversation or empty state, and the
+  composer card with the textarea, inline model `Picker` (`Anchor::BottomLeft`), conditional
+  effort dropdown, and send/stop button).
 - `live/` — local-only checks against the installed agent CLIs and a real merge request
   (`#[ignore]`, run with `cargo live`); see `live/doc.md`.
 - `tests.rs` — everything without a GPU: the program lookup against a throwaway `PATH`, phases,
@@ -99,9 +103,20 @@ means and keeps the attachments (selections and comment threads) of the next que
   model changes, never in `render`; a result of an older run is dropped by `lookup_generation`.
   A launch that reports "not found" sets the lookup to missing as well, so a panel that was
   never opened learns it.
-- `render` only reads fields: the labels (`profile_name`, `missing_hint`) are rebuilt when
-  settings change, since a language change arrives as a settings change too. Rows are built by
+- `render` only reads fields: the labels (`profile_name`, `missing_hint`, `model_label`,
+  `model_tooltip`, `effort_label`, `effort_choices`) are rebuilt when settings or `ModelCache`
+  change, since a language change arrives as a settings change too. Rows are built by
   `render_row` for the visible items only; nothing is collected per frame.
+- Inline selectors: the title's profile name is a dropdown (`Anchor::TopLeft`) listing all
+  profiles plus `Settings…`; the composer footer holds a searchable `Picker` (`Anchor::BottomLeft`,
+  with a Refresh + `Settings…` footer) for the active profile's model and a conditional effort
+  dropdown (`Anchor::BottomLeft`, shown only when `ModelCache::resolve_effort` yields a non-empty
+  `EffortSupport::Known`; for OpenAI API `"Don't send"` is first and the default so servers that
+  reject `reasoning_effort` never receive it). All three write directly to `settings.json`
+  (`agent.active`, `agent.models`, `agent.efforts`) and are disabled while a turn is busy. The
+  panel never spawns a CLI on open just to list models: the catalog loads lazily when the model
+  picker is opened without a cached list or on Refresh, persists in `ModelCache`, and updates
+  passively whenever a live session emits `Event::EffortOptions`.
 - `enabled` turned off closes the panel (animated) and `open` refuses to open it; the header
   button is built from `settings.agent.enabled` in `ReviewView`. Turning it off does not end a
   running session, and with it off nothing starts one by itself.
@@ -231,7 +246,7 @@ means and keeps the attachments (selections and comment threads) of the next que
 - Session claims: a session id is used by at most one window at a time. A window holds a
   `claims::Claim` for the id it is bound to, taken when it adopts the stored id
   (`logic::adopt`, inside the dispatch task) or when `Event::Session` reports a new id, and
-  released when the binding ends: another review, "New conversation", a lost session, another
+  released when the binding ends: another review, "Reset conversation", a lost session, another
   profile, or the window closing. An adopted claim is handed to the panel (`Bound`) before the
   process starts (`logic::hand_over`, only while that dispatch is still current), so a start
   cancelled by Stop or a settings change leaves the id with the window and the next request
@@ -272,7 +287,8 @@ means and keeps the attachments (selections and comment threads) of the next que
   retired; a batch of a superseded session is dropped and its pump ends. Dropping `Live`
   cancels the pump.
 - Event handling: `Session` binds the window to the id (claim, then the stored pointer per
-  profile); `Text` creates or extends the turn's
+  profile); `EffortOptions` updates `ModelCache::put_live_effort` so the panel's and settings
+  screen's effort controls stay current; `Text` creates or extends the turn's
   assistant message; `ToolStarted` / `ToolFinished` / `Thinking` / `Notice` only change the
   progress row; `TurnFinished` ends the turn; `Exited` is last and retires the
   session. A turn that ends in `SessionLost` clears the binding and the stored id, retires the session, adds a
@@ -295,16 +311,24 @@ means and keeps the attachments (selections and comment threads) of the next que
   it cancels the start) and Enter sends nothing: the input stays editable for a draft and a line
   under it says why. Enter sends, Shift+Enter inserts a newline (`submit_on_enter` on the
   textarea; the `PressEnter` of a Shift+Enter is ignored).
-- A changed profile, command, model or the user's instructions (compared trimmed,
-  `logic::Launching`) ends the process and the next session uses the new settings; the
-  conversation stays. Session ids stay per profile: another profile ends the window's binding
-  (and its claim), the same profile with another command, model or instructions resumes its
-  session, which gets changed instructions through the update block above. A notice is added only when something ran under the previous settings (a live or
-  starting session, or a dispatch since the last change) and the conversation is not empty, and
-  never right after another settings notice (`logic::settings_notice`), so saving a half-typed
-  command several times leaves at most one. A change also makes the review's automatic overview
-  eligible again at the next evaluation, without starting anything by itself.
-- Closing the window, a review change and "New conversation" end the session too (and release
+- A changed profile, command, model, effective effort or the user's instructions (compared
+  trimmed, `logic::Launching`) ends the process and the next session uses the new settings; the
+  conversation stays. If a turn is busy when a launch-affecting setting changes (for example from
+  Settings or another window), `apply_settings` sets `settings_pending` instead of interrupting
+  the active turn or swapping `profile`/`model` mid-flight, and applies the pending change as
+  soon as the turn, restore, review switch or reset ends (`apply_pending_settings`). Session ids
+  stay per profile: another profile ends the window's binding (and its claim), the same profile
+  with another command, model, effort or instructions resumes its session, which gets changed
+  instructions through the update block above. A notice is added only when something ran under
+  the previous settings (a live or starting session, or a dispatch since the last change) and the
+  conversation is not empty, and never right after another settings notice
+  (`logic::settings_notice`), so saving a half-typed command several times leaves at most one;
+  when only the model or effort changes while the previous settings notice is still the last
+  message, that notice is updated in place (`replace_notice`) so picking a model then an effort
+  reads as one compact line ("Model: … · High. Applies from the next message."). A change also
+  makes the review's automatic overview eligible again at the next evaluation, without starting
+  anything by itself.
+- Closing the window, a review change and "Reset conversation" end the session too (and release
   the window's claim). Ending is `retire`: `Session::shutdown`, then the session's scratch folder is removed; `Live`
   retires on drop, and a started session is held in a `logic::Guard` from the moment it exists
   on the blocking thread, so a start whose dispatch was cancelled while `Session::start` ran is
@@ -314,7 +338,9 @@ means and keeps the attachments (selections and comment threads) of the next que
 - With `auto_overview` on and a missing CLI, a review makes one start attempt per head and
   window (`auto_attempted`); a "not found" sets the lookup to missing, which blocks further
   automatic attempts until the settings change or the panel is opened (which re-checks).
-- "New conversation" (title row) clears the window's messages and binding and deletes every
+- "Reset conversation" (title row, `RotateCcw` icon opening a confirmation popover explaining
+  that messages clear and the overview card stays; hidden while empty or busy) clears the
+  window's messages and binding and deletes every
   profile's stored session id for the review, except an id another window holds
   (`logic::clearable` with the window's owner: its own claim, still held while the old process
   retires, does not count), so that window's thread stays continuable after a restart; it does not start an overview by itself; it is
@@ -363,7 +389,7 @@ means and keeps the attachments (selections and comment threads) of the next que
   overview without blocks shows the gist, its impacts and the modules only. A click on a block row of the
   stored summary emits `AgentEvent::OpenBlock`; the ⋯ menu's "Rebuild the overview" sends a
   fresh `Request::Overview` whenever a request can be sent, and is the way to get a module
-  turned on after the overview was written. "New conversation" and another profile leave the
+  turned on after the overview was written. "Reset conversation" and another profile leave the
   stored overview and its card alone.
 - The overview format (`AgentSettings::overview_format`: the enabled modules and labels with
   the custom labels' ids and hints; `prompted`, so a dormant id typed into an unfinished row
@@ -436,7 +462,7 @@ means and keeps the attachments (selections and comment threads) of the next que
 - Attachments (`pending`, a list of `Pending`: a selection with its path, optional side and
   range and text clipped to 20 000 characters, or a thread) live in the panel until the next
   send; one question may carry several (two threads to compare, a thread and the code it is
-  about). "New conversation" and another review keep them: each is self-contained, and a
+  about). "Reset conversation" and another review keep them: each is self-contained, and a
   marker left in the input without its attachment would go out as readable text. `attach`
   adds one: asking again for the same source (a thread by id, a selection by path, range and
   text) takes the newer content and adds no marker, or puts the old one back when the user

@@ -168,6 +168,15 @@ pub fn arguments(launch: &Launch, session: &SessionArg) -> Vec<String> {
         args.push("--model".to_owned());
         args.push(model.to_owned());
     }
+    if let Some(effort) = launch
+        .effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|effort| !effort.is_empty())
+    {
+        args.push("--effort".to_owned());
+        args.push(effort.to_owned());
+    }
     match session {
         SessionArg::New(id) => {
             args.push("--session-id".to_owned());

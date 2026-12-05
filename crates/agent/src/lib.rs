@@ -18,11 +18,13 @@ pub mod shown;
 #[cfg(test)]
 mod tests;
 
-pub use catalog::{Model, api_models, models};
+pub use catalog::{
+    EffortOption, EffortSupport, Model, api_effort_options, api_models, effort_label, models,
+};
 pub use registry::{quit, shutdown_all};
 pub use session::Session;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum HarnessKind {
     Claude,
     Codex,
@@ -31,7 +33,7 @@ pub enum HarnessKind {
     Api,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum AcpFlavor {
     OpenCode,
     DeepSeek,
@@ -45,6 +47,7 @@ pub struct Launch {
     pub command: String,
     pub cwd: PathBuf,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub resume: Option<String>,
     pub history: bool,
     pub instructions: String,
@@ -82,11 +85,23 @@ pub struct Entry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     History(Vec<Entry>),
-    Session { id: String },
+    Session {
+        id: String,
+    },
+    EffortOptions {
+        model: Option<String>,
+        support: EffortSupport,
+    },
     Text(String),
     Thinking(String),
-    ToolStarted { id: String, title: String },
-    ToolFinished { id: String, failed: bool },
+    ToolStarted {
+        id: String,
+        title: String,
+    },
+    ToolFinished {
+        id: String,
+        failed: bool,
+    },
     Notice(String),
     TurnFinished(Outcome),
     Exited(Option<String>),

@@ -179,6 +179,10 @@ impl AgentSettings {
     pub fn model(&self, profile: &Profile) -> Option<String> {
         non_blank(self.models.get(&profile.id)).map(str::to_string)
     }
+
+    pub fn effort(&self, profile: &Profile) -> Option<String> {
+        non_blank(self.efforts.get(&profile.id)).map(str::to_string)
+    }
 }
 
 pub fn set_override(map: &mut BTreeMap<String, String>, id: &str, value: &str) {

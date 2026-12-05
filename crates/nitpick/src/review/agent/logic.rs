@@ -334,6 +334,7 @@ pub(super) struct Launching {
     pub profile: String,
     pub command: String,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub instructions: String,
     pub format: overview::Format,
 }
@@ -343,6 +344,7 @@ impl Launching {
         profile: &str,
         command: &str,
         model: Option<&str>,
+        effort: Option<&str>,
         instructions: &str,
         format: &overview::Format,
     ) -> Self {
@@ -354,9 +356,21 @@ impl Launching {
                 .map(str::trim)
                 .filter(|model| !model.is_empty())
                 .map(str::to_owned),
+            effort: effort
+                .map(str::trim)
+                .filter(|effort| !effort.is_empty())
+                .map(str::to_owned),
             instructions: instructions.trim().to_owned(),
         }
     }
+}
+
+pub(super) fn only_model_or_effort_changed(before: &Launching, after: &Launching) -> bool {
+    before.profile == after.profile
+        && before.command == after.command
+        && before.instructions == after.instructions
+        && before.format == after.format
+        && (before.model != after.model || before.effort != after.effort)
 }
 
 pub(super) fn settings_notice(used: bool, has_messages: bool, last_is_notice: bool) -> bool {

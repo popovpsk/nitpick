@@ -1323,10 +1323,72 @@ fn launch_settings_compare_after_trimming(
     #[case] same: bool,
 ) {
     assert_eq!(
-        Launching::new(old_profile, old_command, old_model, "", &hidden_only())
-            == Launching::new(new_profile, new_command, new_model, "", &hidden_only()),
+        Launching::new(
+            old_profile,
+            old_command,
+            old_model,
+            None,
+            "",
+            &hidden_only()
+        ) == Launching::new(
+            new_profile,
+            new_command,
+            new_model,
+            None,
+            "",
+            &hidden_only()
+        ),
         same
     );
+}
+
+#[rstest]
+#[case::same(Some("high"), Some(" high "), true)]
+#[case::blank_is_none(None, Some("   "), true)]
+#[case::changed(Some("low"), Some("high"), false)]
+#[case::cleared(Some("high"), None, false)]
+fn an_effort_change_counts_as_a_launch_change(
+    #[case] old: Option<&str>,
+    #[case] new: Option<&str>,
+    #[case] same: bool,
+) {
+    let before = Launching::new("claude", "claude", Some("opus"), old, "", &hidden_only());
+    let after = Launching::new("claude", "claude", Some("opus"), new, "", &hidden_only());
+    assert_eq!(before == after, same);
+    assert_eq!(logic::only_model_or_effort_changed(&before, &after), !same);
+}
+
+#[test]
+fn changing_profile_or_instructions_is_not_only_model_or_effort() {
+    let base = Launching::new(
+        "claude",
+        "claude",
+        Some("opus"),
+        Some("high"),
+        "",
+        &no_modules(),
+    );
+    let other_profile = Launching::new(
+        "codex",
+        "claude",
+        Some("opus"),
+        Some("high"),
+        "",
+        &no_modules(),
+    );
+    let other_instructions = Launching::new(
+        "claude",
+        "claude",
+        Some("opus"),
+        Some("high"),
+        "new",
+        &no_modules(),
+    );
+    assert!(!logic::only_model_or_effort_changed(&base, &other_profile));
+    assert!(!logic::only_model_or_effort_changed(
+        &base,
+        &other_instructions
+    ));
 }
 
 #[rstest]
@@ -1342,8 +1404,8 @@ fn a_change_of_the_users_instructions_counts_as_a_launch_change(
     #[case] same: bool,
 ) {
     assert_eq!(
-        Launching::new("claude", "claude", None, old, &no_modules())
-            == Launching::new("claude", "claude", None, new, &no_modules()),
+        Launching::new("claude", "claude", None, None, old, &no_modules())
+            == Launching::new("claude", "claude", None, None, new, &no_modules()),
         same
     );
 }
@@ -1359,14 +1421,14 @@ fn no_modules() -> Format {
 #[test]
 fn a_module_toggle_counts_as_a_launch_change() {
     assert_ne!(
-        Launching::new("claude", "claude", None, "", &hidden_only()),
-        Launching::new("claude", "claude", None, "", &no_modules())
+        Launching::new("claude", "claude", None, None, "", &hidden_only()),
+        Launching::new("claude", "claude", None, None, "", &no_modules())
     );
 }
 
 #[test]
 fn a_label_toggle_or_a_hint_edit_counts_as_a_launch_change() {
-    let launch = |format: &Format| Launching::new("claude", "claude", None, "", format);
+    let launch = |format: &Format| Launching::new("claude", "claude", None, None, "", format);
     let base = Format::default();
     let fewer = Format {
         kinds: vec![ImpactKind::Api],

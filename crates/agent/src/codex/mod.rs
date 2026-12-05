@@ -288,7 +288,7 @@ impl Conversation {
 
     async fn start_turn(&mut self, prompt: &str) -> Result<(), Stop> {
         self.normalizer.begin_turn();
-        let params = wire::turn_start_params(&self.thread, prompt);
+        let params = wire::turn_start_params(&self.thread, prompt, self.launch.effort.as_deref());
         let limit = self.limits.turn_start;
         match self.call("turn/start", params, limit).await {
             Ok(result) => {

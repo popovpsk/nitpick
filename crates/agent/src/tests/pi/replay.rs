@@ -48,6 +48,7 @@ impl Rig {
             command: "pi".into(),
             cwd: PathBuf::from("/work/toy"),
             model: None,
+            effort: None,
             resume: resume.map(str::to_owned),
             history,
             instructions: String::new(),

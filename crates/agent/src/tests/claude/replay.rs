@@ -47,6 +47,7 @@ impl Rig {
             command: "claude".into(),
             cwd: PathBuf::from("/work/toy"),
             model: None,
+            effort: None,
             resume: None,
             history: false,
             instructions: String::new(),

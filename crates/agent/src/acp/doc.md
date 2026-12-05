@@ -80,22 +80,31 @@ argument itself (it is part of the user's command; `Driver::plan` adds no argume
 - Options: an option with `category: "model"` and a `Launch.model` that is not already its
   `currentValue` is set through `session/set_config_option {sessionId, configId, value}`; values
   are opaque strings (DeepSeek's are JSON text). A refused model fails the session as
-  `ModelNotFound`. The options come from the answer of `new` / `resume` / `load`. An agent
+  `ModelNotFound`. The options come from the answer of `new` / `resume` / `load`, updated by the
+  `configOptions` returned from `session/set_config_option` (or `session/set_model`). An agent
   that has no model option but answers `models: {availableModels, currentModelId}` (the unstable
   shape) gets `session/set_model {sessionId, modelId}` instead when the model differs; a refusal
   is `ModelNotFound` too, except method-not-found (-32601), which means the agent lists models
-  but cannot switch: the start goes on with a notice. Both paths are covered by scripted peers only; the OpenCode recordings
-  have the config option.
+  but cannot switch: the start goes on with a notice. After model and mode are set, an option
+  with `category: "thought_level"` that offers `Launch.effort` and is not already at it is set
+  through `session/set_config_option` (an RPC refusal logs a warning and emits a `Notice` without
+  failing the session); when `thought_level` is known, `Event::EffortOptions` is emitted after
+  `Event::Session`. Incoming `session/update` frames with `sessionUpdate: "config_option_update"`
+  emit `Event::EffortOptions` for the same session. Both model paths are covered by scripted peers
+  only; the OpenCode recordings have the config option.
 - Model list (`catalog`): OpenCode is never asked over ACP, since every `session/new` leaves a
   session record in its store: `<command without a trailing acp> models --verbose` (about 0.6 s,
   no side effects; live 1.19.4) prints `provider/model` lines each followed by a JSON block, and
-  the stored value is `providerID/id` with the block's `name` as label. 2.x has no `--verbose`
+  the stored value is `providerID/id` with the block's `name` as label and its non-disabled
+  `variants` keys as `Model.effort`. 2.x has no `--verbose`
   (live 2.4.2: exit 1, "Unrecognized flag"), so a refused `--verbose` is asked again as plain
-  `models`, which prints only the `provider/model` lines; the id is then the label too. Both
+  `models`, which prints only the `provider/model` lines; the id is then the label too and
+  `effort` is `Unknown` until a live session reports `configOptions`. Both
   tries share the one time limit; a spawn failure or a timeout is not retried. Any other ACP agent
   (DeepSeek, custom) is asked with `initialize` and `session/new {cwd: an empty scratch folder,
   mcpServers: []}`, no prompt, and the list is the `category: "model"` option (groups are
-  flattened, `currentValue` marks the default) or else `models.availableModels`; either may be
+  flattened, `currentValue` marks the default, and any `category: "thought_level"` attaches to
+  that active model) or else `models.availableModels`; either may be
   absent, and then the list is empty. That path is covered by a scripted peer only.
 - Permissions: a `session/request_permission` is answered at once, in any phase. A tool kind of
   `edit`, `delete` or `move` is rejected, everything else (read, search, execute, think, fetch,

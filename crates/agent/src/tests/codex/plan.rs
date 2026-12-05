@@ -10,6 +10,7 @@ fn launch() -> Launch {
         command: "codex".into(),
         cwd: PathBuf::from("/work/toy"),
         model: Some("gpt-5.6-sol".into()),
+        effort: None,
         resume: Some("thread-old".into()),
         history: false,
         instructions: "Be brief.".into(),

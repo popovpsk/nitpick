@@ -14,6 +14,7 @@ fn launch() -> Launch {
         command: "pi".into(),
         cwd: PathBuf::from("/work/toy"),
         model: None,
+        effort: None,
         resume: None,
         history: false,
         instructions: "Be brief.".into(),
@@ -99,6 +100,24 @@ fn no_model_means_no_flag(#[case] model: Option<&str>) {
         ..launch()
     };
     assert!(!arguments(&launch, ID).contains(&"--model".to_owned()));
+}
+
+#[rstest]
+#[case::set(Some("high"), true)]
+#[case::padded(Some(" xhigh "), true)]
+#[case::empty(Some(""), false)]
+#[case::none(None, false)]
+fn thinking_flag_follows_effort(#[case] effort: Option<&str>, #[case] passed: bool) {
+    let launch = Launch {
+        effort: effort.map(str::to_owned),
+        ..launch()
+    };
+    let args = arguments(&launch, ID);
+    let position = args.iter().position(|arg| arg == "--thinking");
+    assert_eq!(position.is_some(), passed);
+    if let Some(position) = position {
+        assert_eq!(args[position + 1], effort.unwrap().trim());
+    }
 }
 
 #[test]

@@ -211,14 +211,17 @@ pub fn unarchive_params(thread_id: &str) -> Value {
     json!({"threadId": thread_id})
 }
 
-pub fn turn_start_params(thread_id: &str, text: &str) -> Value {
-    json!({
-        "threadId": thread_id,
-        "input": [{"type": "text", "text": text}],
-        "approvalPolicy": APPROVAL_POLICY,
-        "sandboxPolicy": {"type": "readOnly"},
-        "summary": "auto",
-    })
+pub fn turn_start_params(thread_id: &str, text: &str, effort: Option<&str>) -> Value {
+    let mut params = Map::new();
+    params.insert("threadId".into(), json!(thread_id));
+    params.insert("input".into(), json!([{"type": "text", "text": text}]));
+    params.insert("approvalPolicy".into(), json!(APPROVAL_POLICY));
+    params.insert("sandboxPolicy".into(), json!({"type": "readOnly"}));
+    params.insert("summary".into(), json!("auto"));
+    if let Some(effort) = effort.map(str::trim).filter(|effort| !effort.is_empty()) {
+        params.insert("effort".into(), json!(effort));
+    }
+    Value::Object(params)
 }
 
 pub fn interrupt_params(thread_id: &str, turn_id: &str) -> Value {

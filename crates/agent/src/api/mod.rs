@@ -275,6 +275,7 @@ enum Streamed {
 struct Conversation {
     id: String,
     stored: Stored,
+    effort: Option<String>,
     store: Option<PathBuf>,
     http: Http,
     tools: Tools,
@@ -393,9 +394,16 @@ async fn converse(
         },
     };
     stored.model = model;
+    let effort = launch
+        .effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|effort| !effort.is_empty())
+        .map(str::to_owned);
     let mut conversation = Conversation {
         id,
         stored,
+        effort,
         store,
         http,
         tools: Tools::new(&launch.cwd, env, limits.tool),
@@ -545,7 +553,12 @@ impl Conversation {
     }
 
     async fn stream(&mut self, texted: &mut bool) -> Result<Streamed, Failure> {
-        let body = wire::request_body(&self.stored.model, &self.stored.messages, &self.schemas);
+        let body = wire::request_body(
+            &self.stored.model,
+            &self.stored.messages,
+            &self.schemas,
+            self.effort.as_deref(),
+        );
         let response = match self.inbox.wait(true, self.http.chat(&body)).await {
             Waited::Done(response) => response?,
             Waited::Interrupted => return Ok(Streamed::Interrupted(String::new())),

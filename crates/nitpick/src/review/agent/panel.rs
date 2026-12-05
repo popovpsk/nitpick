@@ -1,15 +1,17 @@
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, CursorStyle,
+    Anchor, Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, CursorStyle,
     DragMoveEvent, ElementId, Empty, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div,
-    ease_out_quint, prelude::FluentBuilder as _, px, rems,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    div, ease_out_quint, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Textarea,
+    menu::{DropdownMenu as _, PopupMenuItem},
     message_scroller::MessageScroller,
+    popover::Popover,
     v_flex,
 };
 use ui_resources::Icons;
@@ -18,6 +20,7 @@ use super::logic::OverviewState;
 use super::{AgentEvent, AgentPanel, Lookup, Phase, SLIDE};
 use crate::localization::tr;
 use crate::review::diff_panel::TOOLBAR_HEIGHT_REMS;
+use crate::settings_store::settings;
 
 #[derive(Clone)]
 struct AgentResize;
@@ -25,6 +28,48 @@ struct AgentResize;
 impl Render for AgentResize {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Empty
+    }
+}
+
+pub(super) fn model_picker_footer(
+    panel: WeakEntity<AgentPanel>,
+) -> impl Fn(&mut Window, &mut App) -> AnyElement + 'static {
+    move |_, cx| {
+        let s = tr();
+        let loading = panel
+            .upgrade()
+            .is_some_and(|panel| panel.read(cx).models_loading);
+        let refresh_panel = panel.clone();
+        let settings_panel = panel.clone();
+        h_flex()
+            .w_full()
+            .justify_between()
+            .gap_1()
+            .child(
+                Button::new("agent-picker-refresh")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::RefreshCw)
+                    .label(s.refresh.clone())
+                    .loading(loading)
+                    .disabled(loading)
+                    .on_click(move |_, window, cx| {
+                        let _ = refresh_panel
+                            .update(cx, |this, cx| this.refresh_models(true, window, cx));
+                    }),
+            )
+            .child(
+                Button::new("agent-picker-settings")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Settings)
+                    .label(s.settings_ellipsis.clone())
+                    .on_click(move |_, _, cx| {
+                        let _ = settings_panel
+                            .update(cx, |this, cx| this.open_settings_from_picker(cx));
+                    }),
+            )
+            .into_any_element()
     }
 }
 
@@ -95,6 +140,137 @@ pub(in crate::review) fn frame(panel: &Entity<AgentPanel>, cx: &App) -> Option<A
 }
 
 impl AgentPanel {
+    fn render_profile_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let s = tr();
+        let theme = cx.theme();
+        let busy = self.is_busy();
+        let panel = cx.entity();
+        let button = Button::new("agent-profile-picker")
+            .ghost()
+            .xsmall()
+            .disabled(busy)
+            .dropdown_caret(true)
+            .tooltip(s.assistant_switch_agent.clone())
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(self.profile_name.clone()),
+            );
+        if busy {
+            return div()
+                .min_w_0()
+                .max_w_full()
+                .overflow_hidden()
+                .child(button)
+                .into_any_element();
+        }
+        div()
+            .min_w_0()
+            .max_w_full()
+            .overflow_hidden()
+            .child(
+                button.dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, cx| {
+                    let agent = &settings(cx).agent;
+                    let current = agent.active_profile().id;
+                    let menu = agent.profiles().into_iter().fold(menu, |menu, profile| {
+                        let checked = profile.id == current;
+                        let panel = panel.clone();
+                        let id = profile.id;
+                        menu.item(PopupMenuItem::new(profile.name).checked(checked).on_click(
+                            move |_, _, cx| {
+                                let id = id.clone();
+                                panel.update(cx, |this, cx| this.select_profile(id, cx));
+                            },
+                        ))
+                    });
+                    let settings_panel = panel.clone();
+                    menu.separator().item(
+                        PopupMenuItem::new(tr().settings_ellipsis.clone())
+                            .icon(IconName::Settings)
+                            .on_click(move |_, _, cx| {
+                                settings_panel
+                                    .update(cx, |_, cx| cx.emit(AgentEvent::OpenSettings));
+                            }),
+                    )
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn can_reset_conversation(&self) -> bool {
+        (!self.messages.is_empty() || self.resumable) && !self.is_busy()
+    }
+
+    fn render_reset_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let s = tr();
+        let panel = cx.entity();
+        Popover::new("agent-reset-conversation")
+            .anchor(Anchor::TopRight)
+            .trigger(
+                Button::new("agent-reset-trigger")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(Icons::RotateCcw))
+                    .tooltip(s.assistant_reset_conversation.clone()),
+            )
+            .content(move |_, _, cx| {
+                let s = tr();
+                let theme = cx.theme();
+                let popover = cx.entity();
+                let cancel_popover = popover.clone();
+                let confirm_popover = popover.clone();
+                let confirm_panel = panel.clone();
+                v_flex()
+                    .w(px(260.))
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_medium()
+                            .child(s.assistant_reset_title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(s.assistant_reset_desc.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_end()
+                            .gap_1p5()
+                            .child(
+                                Button::new("agent-reset-cancel")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(s.cancel.clone())
+                                    .on_click(move |_, window, cx| {
+                                        cancel_popover
+                                            .update(cx, |state, cx| state.dismiss(window, cx));
+                                    }),
+                            )
+                            .child(
+                                Button::new("agent-reset-confirm")
+                                    .danger()
+                                    .xsmall()
+                                    .label(s.assistant_reset_confirm.clone())
+                                    .on_click(move |_, window, cx| {
+                                        confirm_panel
+                                            .update(cx, |this, cx| this.clear_conversation(cx));
+                                        confirm_popover
+                                            .update(cx, |state, cx| state.dismiss(window, cx));
+                                    }),
+                            ),
+                    )
+            })
+            .into_any_element()
+    }
+
     fn render_title(&self, cx: &mut Context<Self>) -> AnyElement {
         let s = tr();
         let theme = cx.theme();
@@ -102,7 +278,7 @@ impl AgentPanel {
             .flex_none()
             .h(rems(TOOLBAR_HEIGHT_REMS))
             .px_3()
-            .gap_2()
+            .gap_1p5()
             .items_center()
             .border_b_1()
             .border_color(theme.border)
@@ -113,11 +289,7 @@ impl AgentPanel {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(self.profile_name.clone()),
+                    .child(self.render_profile_button(cx)),
             )
             .when(self.can_start_overview_from_title(), |el| {
                 el.child(
@@ -129,15 +301,8 @@ impl AgentPanel {
                         .on_click(cx.listener(|this, _, _, cx| this.request_overview(cx))),
                 )
             })
-            .when(!self.messages.is_empty() && !self.is_busy(), |el| {
-                el.child(
-                    Button::new("agent-new-conversation")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Plus)
-                        .tooltip(s.assistant_new_conversation.clone())
-                        .on_click(cx.listener(|this, _, _, cx| this.clear_conversation(cx))),
-                )
+            .when(self.can_reset_conversation(), |el| {
+                el.child(self.render_reset_button(cx))
             })
             .child(
                 Button::new("agent-close")
@@ -307,6 +472,124 @@ impl AgentPanel {
         .into_any_element()
     }
 
+    fn render_model_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let busy = self.is_busy();
+        let color = if self.model.is_some() {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        };
+        let trigger = Button::new("agent-model-picker")
+            .ghost()
+            .xsmall()
+            .disabled(busy)
+            .dropdown_caret(true)
+            .tooltip(self.model_tooltip.clone())
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_xs()
+                    .text_color(color)
+                    .child(self.model_label.clone()),
+            );
+        if busy {
+            return div()
+                .min_w_0()
+                .max_w_full()
+                .overflow_hidden()
+                .child(trigger)
+                .into_any_element();
+        }
+        div()
+            .min_w_0()
+            .max_w_full()
+            .overflow_hidden()
+            .child(
+                self.model_picker
+                    .read(cx)
+                    .popover("agent-model-popover", trigger, cx),
+            )
+            .into_any_element()
+    }
+
+    fn render_effort_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (label, overridden) = self.effort_label.as_ref()?;
+        let s = tr();
+        let theme = cx.theme();
+        let busy = self.is_busy();
+        let color = if *overridden {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        };
+        let trigger = Button::new("agent-effort-picker")
+            .ghost()
+            .xsmall()
+            .flex_none()
+            .disabled(busy)
+            .dropdown_caret(true)
+            .tooltip(s.assistant_effort_tooltip.clone())
+            .child(
+                div()
+                    .text_xs()
+                    .whitespace_nowrap()
+                    .text_color(color)
+                    .child(label.clone()),
+            );
+        if busy {
+            return Some(trigger.into_any_element());
+        }
+        let panel = cx.entity();
+        Some(
+            trigger
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, cx| {
+                    let state = panel.read(cx);
+                    let current = state.effective_effort().unwrap_or_default();
+                    let choices = state.effort_choices.clone();
+                    for (ix, choice) in choices.into_iter().enumerate() {
+                        if ix == 1 {
+                            menu = menu.separator();
+                        }
+                        let checked = choice.value == current;
+                        let value = choice.value;
+                        let title: gpui::SharedString = choice.title.into();
+                        let description = choice.description;
+                        let panel = panel.clone();
+                        let item = match description {
+                            Some(desc) => {
+                                let desc: gpui::SharedString = desc.into();
+                                PopupMenuItem::element(move |_, cx| {
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .py_0p5()
+                                        .max_w(px(240.))
+                                        .child(div().text_sm().child(title.clone()))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(desc.clone()),
+                                        )
+                                })
+                            }
+                            None => PopupMenuItem::new(title),
+                        };
+                        menu = menu.item(item.checked(checked).on_click(move |_, _, cx| {
+                            let value = value.clone();
+                            panel.update(cx, |this, cx| this.select_effort(value, cx));
+                        }));
+                    }
+                    menu
+                })
+                .into_any_element(),
+        )
+    }
+
     fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
         let s = tr();
         let theme = cx.theme();
@@ -335,14 +618,14 @@ impl AgentPanel {
         let action = if busy {
             Button::new("agent-stop")
                 .danger()
-                .small()
+                .xsmall()
                 .icon(Icon::new(Icons::Square))
                 .tooltip(s.assistant_stop.clone())
                 .on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
         } else {
             Button::new("agent-send")
                 .primary()
-                .small()
+                .xsmall()
                 .icon(Icon::new(Icons::Send))
                 .tooltip(s.assistant_send.clone())
                 .disabled(!self.can_send())
@@ -371,20 +654,31 @@ impl AgentPanel {
                 )
             })
             .child(
-                h_flex()
-                    .gap_2()
-                    .items_end()
+                v_flex()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.input)
+                    .bg(theme.background)
+                    .child(Textarea::new(&self.input).appearance(false))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .rounded(theme.radius)
-                            .border_1()
-                            .border_color(theme.input)
-                            .bg(theme.background)
-                            .child(Textarea::new(&self.input).appearance(false)),
-                    )
-                    .child(action),
+                        h_flex()
+                            .px_1p5()
+                            .pb_1p5()
+                            .pt_0p5()
+                            .gap_1()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .items_center()
+                                    .child(self.render_model_button(cx))
+                                    .children(self.render_effort_button(cx)),
+                            )
+                            .child(action),
+                    ),
             )
             .into_any_element()
     }

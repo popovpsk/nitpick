@@ -169,6 +169,21 @@ fn the_model_is_none_when_blank(#[case] stored: Option<&str>, #[case] expected: 
 }
 
 #[rstest]
+#[case::none(None, None)]
+#[case::blank(Some("  "), None)]
+#[case::set(Some(" high "), Some("high"))]
+fn the_effort_is_none_when_blank(#[case] stored: Option<&str>, #[case] expected: Option<&str>) {
+    let mut settings = AgentSettings::default();
+    if let Some(stored) = stored {
+        settings
+            .efforts
+            .insert("claude".to_string(), stored.to_string());
+    }
+    let profile = settings.profile("claude").unwrap();
+    assert_eq!(settings.effort(&profile).as_deref(), expected);
+}
+
+#[rstest]
 #[case::claude_unix("claude", false, true)]
 #[case::claude_windows("claude", true, false)]
 #[case::codex_unix("codex", false, true)]

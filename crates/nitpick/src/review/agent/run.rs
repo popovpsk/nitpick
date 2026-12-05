@@ -168,6 +168,7 @@ impl AgentPanel {
         self.rebuild_card();
         if !same {
             self.reset_conversation(cx);
+            self.apply_pending_settings(cx);
         } else if head_changed || stored_changed {
             self.evaluate(cx);
         }
@@ -263,6 +264,7 @@ impl AgentPanel {
 
     pub(super) fn maybe_restore(&mut self, cx: &mut Context<Self>) {
         let wanted = self.open
+            && self.context.is_some()
             && self.resumable
             && self.loaded
             && self.messages.is_empty()
@@ -462,6 +464,7 @@ impl AgentPanel {
         self.draft = None;
         self.rebuild_card();
         self.refresh_overview();
+        self.apply_pending_settings(cx);
         cx.notify();
     }
 
@@ -488,6 +491,7 @@ impl AgentPanel {
         let kind = self.profile.kind;
         let command = self.command.clone();
         let model = self.model.clone();
+        let effort = self.effective_effort();
         let api = (kind == ::agent::HarnessKind::Api).then(|| ::agent::ApiAccess {
             key: self.api_key.clone(),
             store: api_store(),
@@ -575,6 +579,7 @@ impl AgentPanel {
                     command,
                     cwd: workdir.cwd.clone(),
                     model,
+                    effort,
                     resume: resume.as_ref().map(|resume| resume.id.clone()),
                     history,
                     instructions: instructions.clone(),
@@ -660,6 +665,7 @@ impl AgentPanel {
                 self.set_phase(Phase::Failed(text.into()), cx);
             }
         }
+        self.apply_pending_settings(cx);
     }
 
     fn install_live(&mut self, parts: Parts, cwd: PathBuf, cx: &mut Context<Self>) {
@@ -705,6 +711,7 @@ impl AgentPanel {
     ) {
         let (Some(context), Some(live)) = (self.context.clone(), self.live.as_ref()) else {
             self.set_phase(Phase::Idle, cx);
+            self.apply_pending_settings(cx);
             return;
         };
         let included = !live.brief_delivered;
@@ -772,7 +779,7 @@ impl AgentPanel {
         }
         let mut alive = true;
         for event in events {
-            if !self.apply_event(event, cx) {
+            if generation != self.generation || !self.apply_event(event, cx) {
                 alive = false;
                 break;
             }
@@ -789,6 +796,15 @@ impl AgentPanel {
                 if self.restoring {
                     self.finish_restore(cx);
                 }
+            }
+            Event::EffortOptions { model, support } => {
+                let kind = self.profile.kind;
+                let command = self.command.clone();
+                if self.model.is_none() {
+                    crate::agent_models::put_live_effort(cx, kind, &command, None, support.clone());
+                }
+                let model = model.or_else(|| self.model.clone());
+                crate::agent_models::put_live_effort(cx, kind, &command, model, support);
             }
             Event::Text(text) => self.on_text(text, cx),
             Event::Thinking(_) => {
@@ -924,6 +940,7 @@ impl AgentPanel {
         if self.overview == OverviewState::None && !self.messages.is_empty() {
             self.auto_attempted = self.context.as_ref().map(|context| context.head.clone());
         }
+        self.apply_pending_settings(cx);
         self.evaluate(cx);
     }
 
@@ -935,6 +952,7 @@ impl AgentPanel {
         self.restoring = false;
         self.resumable = false;
         self.set_phase(Phase::Idle, cx);
+        self.apply_pending_settings(cx);
         self.evaluate(cx);
     }
 
@@ -1059,6 +1077,7 @@ impl AgentPanel {
                 self.clear_session_id(cx);
                 self.retire_live();
                 self.set_phase(Phase::Idle, cx);
+                self.apply_pending_settings(cx);
                 self.evaluate(cx);
                 return false;
             }
@@ -1174,6 +1193,7 @@ impl AgentPanel {
                 let problem = logic::Problem::Other(message);
                 let text = logic::problem_text(&problem, self.profile.login_hint(), tr());
                 self.set_phase(Phase::Failed(text.into()), cx);
+                self.apply_pending_settings(cx);
             }
         }
         false
@@ -1186,6 +1206,7 @@ impl AgentPanel {
             self.resumable = self.messages.is_empty();
             let text = logic::exit_text(reason.as_deref(), tr());
             self.set_phase(Phase::Failed(text.into()), cx);
+            self.apply_pending_settings(cx);
             return;
         }
         let turn = self.turn.take();
@@ -1196,12 +1217,16 @@ impl AgentPanel {
             let text = logic::exit_text(reason.as_deref(), tr());
             self.set_phase(Phase::Failed(text.into()), cx);
             self.after_turn(cx);
-        } else if let Some(reason) = reason {
-            log::warn!("the assistant stopped: {reason}");
+        } else {
+            if let Some(reason) = reason {
+                log::warn!("the assistant stopped: {reason}");
+            }
+            self.apply_pending_settings(cx);
         }
     }
 
     fn after_turn(&mut self, cx: &mut Context<Self>) {
+        self.apply_pending_settings(cx);
         if std::mem::take(&mut self.stale) {
             self.evaluate(cx);
         } else {
@@ -1223,6 +1248,16 @@ impl AgentPanel {
             return;
         };
         self.push_message(Role::Notice, Kind::Chat, head, text, cx);
+    }
+
+    pub(super) fn replace_notice(&mut self, id: u64, text: String, cx: &mut Context<Self>) {
+        let Some(ix) = self.index_of(id) else {
+            return;
+        };
+        self.messages[ix].set_notice(text);
+        self.scroll
+            .update(cx, |scroll, cx| scroll.remeasure_items(ix..ix + 1, cx));
+        cx.notify();
     }
 
     fn push_message(

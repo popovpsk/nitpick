@@ -104,6 +104,9 @@ fn main() {
         db::init(cx);
         settings_store::observe_theme_for_syntax_colors(cx);
         cx.set_global(recent::RecentRepos::load(data_dir.join("recent.json")));
+        cx.set_global(agent_models::ModelCache::load(
+            data_dir.join("agent-models.json"),
+        ));
         localization::sync_active_lang(cx);
         settings_store::apply_saved_theme(cx);
         ui_resources::themes::register_bundled_themes(cx, settings_store::apply_saved_theme);

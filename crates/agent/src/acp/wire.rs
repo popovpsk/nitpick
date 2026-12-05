@@ -116,6 +116,32 @@ pub fn model_state(result: &Value) -> Option<ModelState> {
     })
 }
 
+pub fn active_model_id(result: &Value) -> Option<String> {
+    if let Some(option) = config_option(result, "model")
+        && let Some(current) = option
+            .current
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    {
+        return Some(current.to_owned());
+    }
+    model_state(result)
+        .and_then(|state| state.current)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+pub fn config_options_update(params: &Value) -> Option<&Value> {
+    let update = params.get("update")?;
+    if update.get("sessionUpdate").and_then(Value::as_str) != Some("config_option_update") {
+        return None;
+    }
+    update.get("configOptions")?.as_array()?;
+    Some(update)
+}
+
 pub fn session_id(result: &Value) -> Option<&str> {
     result
         .get("sessionId")

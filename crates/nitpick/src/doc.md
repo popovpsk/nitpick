@@ -17,7 +17,8 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
 - `main.rs` — `main`, `build_window_options` (with the macOS `tabbing_identifier`),
   `open_window`, restoring the windows open at the last quit, app-level action handlers;
   at startup it makes the data and config folders owner-only (`restrict_to_owner`), since
-  the log, `nitpick.db` and imported themes inside are created with the default mode. An
+  the log, `nitpick.db`, `agent-models.json` and imported themes inside are created with the
+  default mode, and loads the persisted `ModelCache` from `agent-models.json`. An
   app-level handler that touches a window defers the work: gpui runs it while the window that
   dispatched the action is still borrowed, so updating that window directly fails. At startup
   it also calls `review::init_agent` (pruning of stale stored session ids, the login-shell snapshot
@@ -42,7 +43,7 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   `WrapLines`, `markdown_rendered`); the comments sheet's order (`CommentSort`, newest first by default); the start screen's request list order (`request_sort: forge::RequestSort`, created first by default); the diff's `split_ratio` and
   `fit_split_ratio` (each column at least `SPLIT_MIN_COLUMN`, 50/50 when the area is
   narrower); `AgentSettings` (the assistant: `enabled`, `auto_overview`, `active`, per-profile
-  `commands` and `models`, `custom` agents, `instructions` (the user's own text for every
+  `commands`, `models` and `efforts`, `custom` agents, `instructions` (the user's own text for every
   session), `disabled_overview_modules` (ids of `review_core::overview::Module`s turned off; empty
   means every module is on), `disabled_impact_labels` (keywords of built-in labels turned off),
   `impact_labels` (the user's `ImpactLabel`s: `id`, `tag`, `color` as a color id, `hint`,
@@ -69,20 +70,26 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
 - `impact_labels_tests.rs` — the default format, built-in labels turned off, each problem, the
   taken id, a draft against the saved labels, the chip text, what reaches the format and what
   stays dormant, the limits, styles and their fallbacks, color ids.
-- `agent_models.rs` — the model picker's data, GPUI-free apart from the cache's `Global`:
-  `choices` (the harness-default entry first, named after the default model when the harness
-  marks one, then every fetched model as "name (id)" with its description, then the stored id as
-  a custom entry when the list lacks it), `position`, `effective_command` (the typed command or
-  the profile's default, what the fetch is keyed on) and `ModelCache` (fetched lists per kind
-  and command, kept for the process).
+- `agent_models.rs` — the model and reasoning-effort picker's data, GPUI-free apart from the
+  cache's `Global`: `choices` (the harness-default entry first, named after the default model
+  when the harness marks one, then every fetched model as "name (id)" with its description, then
+  the stored id as a custom entry when the list lacks it), `display_model_name`,
+  `active_model_id`, `resolve_effort_support` (OpenAI API always gets `agent::api_effort_options`;
+  CLI/ACP profiles prefer live session effort over the cached model entry), `effective_effort`
+  (drops values unsupported or unlisted by a `Known` model, passes through when `Unknown`),
+  `effort_choices`, `display_effort_button`, `position`, `effective_command` (the typed command
+  or the profile's default, what the fetch is keyed on), `ModelCache` (fetched model lists per
+  `(kind, command)` and live `EffortSupport` per `(kind, command, model)`, loaded from and
+  atomically saved to `agent-models.json` in the data dir), and `put_models` / `put_live_effort`
+  helpers that notify global observers across windows.
 - `agent_profiles.rs` — the assistant's profile model over `AgentSettings`, GPUI-free: the
   built-in table (`claude`, `codex`, `opencode`, `deepseek`, `pi`, `antigravity` as
   `agy acp --sandbox`, `hermes` (the Hermes flavor), `openai` (`API_PROFILE`, the API mode,
   whose "command" is the base URL)), custom profiles
   (`custom:<name>`, generic ACP), `profiles`, `profile`, `active_profile` (falls back to
-  `claude`), `command` (the override when not blank, else the default), `model` (`None` when
-  blank), `Profile::has_sandbox` (Claude Code off Windows, Codex and the API mode, whose tools
-  cannot write, count as sandboxed),
+  `claude`), `command` (the override when not blank, else the default), `model` and `effort`
+  (`None` when blank), `Profile::has_sandbox` (Claude Code off Windows, Codex and the API mode,
+  whose tools cannot write, count as sandboxed),
   `Profile::login_hint`, `set_override`, and `parse_custom_agents` / `format_custom_agents`
   for the settings text field (`name = command` per line).
 - `agent_profiles_tests.rs` — the table, fallbacks, overrides, sandbox and login hints per
@@ -169,8 +176,10 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   `Popover` around gpui-component's searchable `List` with a `PickerDelegate` (`inline` renders
   the same list without the popover);
   `PickerEntry`, `branch_entries`, `WorktreeInfo` / `list_worktrees` / `sort_worktrees` / `worktree_entries` (usable checkouts sorted dirty-first with changed-file counts and `~`-shortened paths), `PickerEvent` (`Open`, `Confirm { entry, secondary }`);
-  `with_row_action` puts an icon button on the hovered and the selected row that confirms it
-  as secondary, and drops the checkmark of the current entry.
+  `with_anchor` overrides the popover corner (default `Anchor::TopLeft`; the assistant composer
+  uses `Anchor::BottomLeft` so the model picker opens upward); `with_row_action` puts an icon
+  button on the hovered and the selected row that confirms it as secondary, and drops the
+  checkmark of the current entry.
 - `window_registry.rs` — which repository each open window shows, persisted into
   `recent.json` as windows open, switch or close; only repository windows are registered, so
   `has_windows` (quit on the last one off macOS, reopen from the Dock on macOS) ignores the
@@ -215,8 +224,8 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   written to `agent.disabled_overview_modules`; the gist and the blocks are not modules and are
   not listed), Impact labels (`settings_view_labels.rs`, shown only while that module is on),
   Agents (the profile dropdown, command,
-  model, "Check", the no-sandbox warning, custom agents) and Instructions. The dropdown sets
-  `agent.active`; the command and model fields
+  model, reasoning effort when supported, "Check", the no-sandbox warning, custom agents) and
+  Instructions. The dropdown sets `agent.active`; the command and model fields
   always show the stored override of the profile `active_profile` resolves (an empty field
   shows the default command as its placeholder) and are saved 400 ms after typing by writing
   both values for the profile on screen, read when the timer fires, so a profile switch never
@@ -240,9 +249,17 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   enabled (the Assistant page is shown; the settings window alone never starts an agent CLI,
   which for Claude Code would run the user's session hooks), when the profile or its command
   changes (after the 400 ms save delay, once requested), and on refresh (which always fetches); results are cached per (kind, command)
-  in `ModelCache`, only the latest request counts (`catalog_generation`), and while it loads or
-  after a failure or an empty answer the select is absent and only the free-text field shows;
-  a failure is logged at debug level, never a notification. Each entry is one line (name and id, the description muted and
+  in `ModelCache` (written via `agent_models::put_models` so open assistant panels stay in sync,
+  and observed by the settings screen so refreshes or live `EffortOptions` from a panel update
+  both model and effort controls), only the latest request counts (`catalog_generation`), and
+  while it loads or after a failure or an empty answer the select is absent and only the
+  free-text field shows; a failure is logged at debug level, never a notification. The reasoning
+  effort dropdown sits under the model field whenever `ModelCache::resolve_effort` returns a
+  non-empty `EffortSupport::Known` (always for the API profile, whose default choice is "Don't
+  send" so servers that reject `reasoning_effort` never receive it; for CLIs, once the active
+  model's effort options are known from the catalog or a live session), precomputed on
+  `AgentForm` so `render` never resolves profiles or options, and writes directly to
+  `agent.efforts`. Each entry is one line (name and id, the description muted and
   truncated after it), since the select's rows have a fixed height. The items are rebuilt when
   the list or the stored value changes, never in `render`; the first draw only schedules the
   fetch. The no-sandbox warning is built into
@@ -322,7 +339,7 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
 - Syntax colors default to the app theme's; the choices are the palettes of every registered
   theme of the current appearance, bundled or imported, one choice per appearance.
 - The assistant's profiles are not stored: `settings.json` holds only the user's overrides
-  (`commands`, `models`) and custom agents, so a changed built-in default reaches everyone who
-  has not overridden it. A custom agent whose name is empty, repeats an earlier one or a
+  (`commands`, `models`, `efforts`) and custom agents, so a changed built-in default reaches
+  everyone who has not overridden it. A custom agent whose name is empty, repeats an earlier one or a
   built-in id (any case) is neither a profile nor kept by the field.
 - Zed themes are imported as files (converted once), not read from Zed at startup.

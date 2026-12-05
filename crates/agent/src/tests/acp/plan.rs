@@ -14,6 +14,7 @@ fn launch(flavor: AcpFlavor, command: &str) -> Launch {
         command: command.into(),
         cwd: PathBuf::from("/work/toy"),
         model: None,
+        effort: None,
         resume: None,
         history: false,
         instructions: "Be brief.".into(),

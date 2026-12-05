@@ -111,6 +111,7 @@ fn settings_without_the_agent_field_get_its_defaults() {
     assert_eq!(settings.agent.active, "claude");
     assert!(settings.agent.commands.is_empty());
     assert!(settings.agent.models.is_empty());
+    assert!(settings.agent.efforts.is_empty());
     assert!(settings.agent.custom.is_empty());
     assert!(settings.agent.instructions.is_empty());
     assert_eq!(settings.agent.panel_width, 480.);
@@ -192,6 +193,7 @@ fn the_agent_section_round_trips() {
             active: "custom:mine".to_string(),
             commands: [("claude".to_string(), "my-claude-code".to_string())].into(),
             models: [("claude".to_string(), "opus".to_string())].into(),
+            efforts: [("claude".to_string(), "high".to_string())].into(),
             custom: vec![CustomAgent {
                 name: "mine".to_string(),
                 command: "mine --acp".to_string(),

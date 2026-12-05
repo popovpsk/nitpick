@@ -24,6 +24,7 @@ fn launch() -> Launch {
         command: "codex".into(),
         cwd: PathBuf::from("/work/toy"),
         model: None,
+        effort: None,
         resume: None,
         history: false,
         instructions: "Be brief.".into(),
@@ -584,6 +585,28 @@ async fn resumed_with_history(rig: &mut Rig) {
     let (id, resume) = rig.request("thread/resume").await;
     assert_eq!(resume["excludeTurns"], true);
     rig.respond(id, thread_result("thread-old")).await;
+}
+
+#[tokio::test]
+async fn effort_is_sent_on_turn_start_when_configured() {
+    let mut launch = launch();
+    launch.effort = Some("xhigh".into());
+    let mut rig = Rig::start_with(launch, tight());
+    rig.prompt("Check this");
+    rig.handshake().await;
+    let (id, params) = rig.request("turn/start").await;
+    assert_eq!(params["effort"], "xhigh");
+    rig.respond(id, json!({"turn": {"id": "t1"}})).await;
+    rig.notify(
+        "turn/completed",
+        json!({"threadId": THREAD, "turn": {"id": "t1", "status": "completed"}}),
+    )
+    .await;
+    assert_eq!(
+        rig.until_finished().await,
+        vec![session(THREAD), completed()]
+    );
+    rig.stop().await;
 }
 
 fn history_launch() -> Launch {

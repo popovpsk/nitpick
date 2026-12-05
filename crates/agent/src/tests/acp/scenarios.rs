@@ -603,6 +603,117 @@ async fn the_unstable_model_list_is_set_through_set_model(
 }
 
 #[tokio::test]
+async fn thought_level_is_applied_from_the_model_switch_reply_and_emitted() {
+    let mut launch = with_model("b");
+    launch.effort = Some("high".into());
+    let mut rig = Rig::start_with(AcpFlavor::Generic, launch, relaxed());
+    rig.prompt("hi");
+    rig.initialize(NOTHING).await;
+    rig.new_session(model_option("a")).await;
+    let (id, params) = rig.request("session/set_config_option").await;
+    assert_eq!(params["configId"], "model");
+    assert_eq!(params["value"], "b");
+    let after_model = json!([
+        {
+            "id": "model",
+            "category": "model",
+            "type": "select",
+            "currentValue": "b",
+            "options": [{"value": "a"}, {"value": "b"}]
+        },
+        {
+            "id": "reasoning_effort",
+            "category": "thought_level",
+            "type": "select",
+            "currentValue": "low",
+            "options": [
+                {"value": "low", "name": "Low"},
+                {"value": "high", "name": "High"}
+            ]
+        }
+    ]);
+    rig.respond(id, json!({"configOptions": after_model})).await;
+    let (id, params) = rig.request("session/set_config_option").await;
+    assert_eq!(
+        params,
+        json!({"sessionId": SESSION, "configId": "reasoning_effort", "value": "high"})
+    );
+    let after_effort = json!([
+        {
+            "id": "model",
+            "category": "model",
+            "type": "select",
+            "currentValue": "b",
+            "options": [{"value": "a"}, {"value": "b"}]
+        },
+        {
+            "id": "reasoning_effort",
+            "category": "thought_level",
+            "type": "select",
+            "currentValue": "high",
+            "options": [
+                {"value": "low", "name": "Low"},
+                {"value": "high", "name": "High"}
+            ]
+        }
+    ]);
+    rig.respond(id, json!({"configOptions": after_effort}))
+        .await;
+    assert_eq!(rig.next().await, session(SESSION));
+    match rig.next().await {
+        Event::EffortOptions { model, support } => {
+            assert_eq!(model.as_deref(), Some("b"));
+            assert!(matches!(support, crate::EffortSupport::Known(ref v) if v.len() == 2));
+        }
+        other => panic!("expected EffortOptions, got {other:?}"),
+    }
+    let (_, params) = rig.read_prompt().await;
+    assert_eq!(params["sessionId"], SESSION);
+    rig.update(json!({
+        "sessionUpdate": "config_option_update",
+        "configOptions": [
+            {"id": "model", "category": "model", "currentValue": "b", "options": [{"value": "b"}]}
+        ]
+    }))
+    .await;
+    assert_eq!(
+        rig.next().await,
+        Event::EffortOptions {
+            model: Some("b".into()),
+            support: crate::EffortSupport::Unsupported,
+        }
+    );
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn a_refused_thought_level_emits_a_notice_and_keeps_the_session() {
+    let mut launch = launch();
+    launch.effort = Some("high".into());
+    let mut rig = Rig::start_with(AcpFlavor::Generic, launch, relaxed());
+    rig.prompt("hi");
+    rig.initialize(NOTHING).await;
+    let options = json!([
+        {
+            "id": "effort",
+            "category": "thought_level",
+            "type": "select",
+            "currentValue": "low",
+            "options": [{"value": "low"}, {"value": "high"}]
+        }
+    ]);
+    rig.new_session(options).await;
+    let (id, _) = rig.request("session/set_config_option").await;
+    rig.respond_error(id, -32602, "invalid effort", json!(null))
+        .await;
+    assert!(matches!(rig.next().await, Event::Notice(_)));
+    assert_eq!(rig.next().await, session(SESSION));
+    assert!(matches!(rig.next().await, Event::EffortOptions { .. }));
+    rig.read_prompt().await;
+    rig.stop().await;
+}
+
+#[tokio::test]
 async fn a_config_option_is_preferred_over_the_unstable_model_list() {
     let mut rig = Rig::start_with(AcpFlavor::Generic, with_model("b"), relaxed());
     rig.prompt("hi");

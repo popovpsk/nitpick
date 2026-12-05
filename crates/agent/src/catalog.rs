@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -16,12 +17,98 @@ const MAX_CODEX_PAGES: usize = 20;
 const CLAUDE_REQUEST: &str = "init-1";
 const PI_REQUEST: &str = "models-1";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffortOption {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffortSupport {
+    Unsupported,
+    Known(Vec<EffortOption>),
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Model {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default)]
     pub is_default: bool,
+    #[serde(default)]
+    pub effort: EffortSupport,
+}
+
+const EFFORT_ORDER: [&str; 8] = [
+    "none", "off", "minimal", "low", "medium", "high", "xhigh", "max",
+];
+
+pub fn effort_label(id: &str) -> String {
+    match id.trim().to_ascii_lowercase().as_str() {
+        "none" => "None".to_owned(),
+        "off" => "Off".to_owned(),
+        "minimal" => "Minimal".to_owned(),
+        "low" => "Low".to_owned(),
+        "medium" => "Medium".to_owned(),
+        "high" => "High".to_owned(),
+        "xhigh" | "extra_high" | "extra-high" => "Extra High".to_owned(),
+        "max" => "Max".to_owned(),
+        _ => {
+            let trimmed = id.trim();
+            let mut chars = trimmed.chars();
+            match chars.next() {
+                Some(first) if first.is_ascii_lowercase() => {
+                    let mut out = String::with_capacity(trimmed.len());
+                    out.push(first.to_ascii_uppercase());
+                    out.push_str(chars.as_str());
+                    out
+                }
+                _ => trimmed.to_owned(),
+            }
+        }
+    }
+}
+
+pub fn api_effort_options() -> Vec<EffortOption> {
+    ["none", "minimal", "low", "medium", "high", "xhigh"]
+        .into_iter()
+        .map(|id| EffortOption {
+            id: id.to_owned(),
+            name: effort_label(id),
+            description: None,
+            is_default: false,
+        })
+        .collect()
+}
+
+pub fn pi_effort_options() -> Vec<EffortOption> {
+    ["off", "minimal", "low", "medium", "high", "xhigh"]
+        .into_iter()
+        .map(|id| EffortOption {
+            id: id.to_owned(),
+            name: effort_label(id),
+            description: None,
+            is_default: false,
+        })
+        .collect()
+}
+
+fn effort_rank(id: &str) -> (usize, String) {
+    let lower = id.to_ascii_lowercase();
+    let rank = EFFORT_ORDER
+        .iter()
+        .position(|known| *known == lower)
+        .unwrap_or(EFFORT_ORDER.len());
+    (rank, lower)
 }
 
 pub async fn models(kind: HarnessKind, command: &str) -> Result<Vec<Model>, Error> {
@@ -128,6 +215,7 @@ async fn fetch(
         command: command.to_owned(),
         cwd: scratch.cwd(),
         model: None,
+        effort: None,
         resume: None,
         history: false,
         instructions: String::new(),
@@ -403,10 +491,37 @@ pub fn parse_claude(response: &Value) -> Vec<Model> {
             name: text(entry, "displayName").unwrap_or_else(|| id.clone()),
             description: text(entry, "description"),
             is_default: is_default && !models.iter().any(|model| model.is_default),
+            effort: parse_claude_effort(entry),
             id,
         });
     }
     models
+}
+
+fn parse_claude_effort(entry: &Value) -> EffortSupport {
+    if entry.get("supportsEffort").and_then(Value::as_bool) != Some(true) {
+        return EffortSupport::Unsupported;
+    }
+    let levels: Vec<EffortOption> = entry
+        .get("supportedEffortLevels")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|level| !level.is_empty())
+        .map(|level| EffortOption {
+            id: level.to_owned(),
+            name: effort_label(level),
+            description: None,
+            is_default: false,
+        })
+        .collect();
+    if levels.is_empty() {
+        EffortSupport::Unsupported
+    } else {
+        EffortSupport::Known(levels)
+    }
 }
 
 pub fn opencode_models(output: &str) -> Vec<Model> {
@@ -435,6 +550,7 @@ pub fn opencode_models(output: &str) -> Vec<Model> {
                     name: line.to_owned(),
                     description: None,
                     is_default: false,
+                    effort: EffortSupport::Unknown,
                 });
             }
         }
@@ -452,7 +568,73 @@ fn opencode_block(json: &str) -> Option<Model> {
         id: full,
         description: Some(provider),
         is_default: false,
+        effort: parse_opencode_variants(&value),
     })
+}
+
+fn parse_opencode_variants(value: &Value) -> EffortSupport {
+    let Some(variants) = value.get("variants").and_then(Value::as_object) else {
+        return EffortSupport::Unknown;
+    };
+    let mut keys: Vec<&str> = variants
+        .iter()
+        .filter(|(_, config)| config.get("disabled").and_then(Value::as_bool) != Some(true))
+        .map(|(key, _)| key.trim())
+        .filter(|key| !key.is_empty())
+        .collect();
+    keys.sort_by_key(|key| effort_rank(key));
+    if keys.is_empty() {
+        EffortSupport::Unsupported
+    } else {
+        EffortSupport::Known(
+            keys.into_iter()
+                .map(|key| EffortOption {
+                    id: key.to_owned(),
+                    name: effort_label(key),
+                    description: None,
+                    is_default: false,
+                })
+                .collect(),
+        )
+    }
+}
+
+pub fn parse_acp_effort(result: &Value) -> EffortSupport {
+    let Some(options) = result.get("configOptions").and_then(Value::as_array) else {
+        return EffortSupport::Unknown;
+    };
+    let Some(option) = options
+        .iter()
+        .find(|option| option.get("category").and_then(Value::as_str) == Some("thought_level"))
+    else {
+        return EffortSupport::Unsupported;
+    };
+    let current = text(option, "currentValue");
+    let mut levels = Vec::new();
+    collect_effort_options(option.get("options"), current.as_deref(), &mut levels);
+    if levels.is_empty() {
+        EffortSupport::Unsupported
+    } else {
+        EffortSupport::Known(levels)
+    }
+}
+
+fn collect_effort_options(
+    options: Option<&Value>,
+    current: Option<&str>,
+    out: &mut Vec<EffortOption>,
+) {
+    for entry in options.and_then(Value::as_array).into_iter().flatten() {
+        match text(entry, "value") {
+            Some(id) => out.push(EffortOption {
+                name: text(entry, "name").unwrap_or_else(|| effort_label(&id)),
+                description: text(entry, "description"),
+                is_default: current == Some(id.as_str()),
+                id,
+            }),
+            None => collect_effort_options(entry.get("options"), current, out),
+        }
+    }
 }
 
 pub fn parse_acp(result: &Value) -> Vec<Model> {
@@ -482,9 +664,16 @@ pub fn parse_acp(result: &Value) -> Vec<Model> {
                 name: text(entry, "name").unwrap_or_else(|| id.clone()),
                 description: text(entry, "description"),
                 is_default: current.as_deref() == Some(id.as_str()),
+                effort: EffortSupport::Unknown,
                 id,
             });
         }
+    }
+    let current_effort = parse_acp_effort(result);
+    if current_effort != EffortSupport::Unknown
+        && let Some(active) = models.iter_mut().find(|model| model.is_default)
+    {
+        active.effort = current_effort;
     }
     models
 }
@@ -496,6 +685,7 @@ fn collect_options(options: Option<&Value>, current: Option<&str>, out: &mut Vec
                 name: text(entry, "name").unwrap_or_else(|| id.clone()),
                 description: text(entry, "description"),
                 is_default: current == Some(id.as_str()),
+                effort: EffortSupport::Unknown,
                 id,
             }),
             None => collect_options(entry.get("options"), current, out),
@@ -516,11 +706,44 @@ pub fn parse_codex_page(result: &Value) -> (Vec<Model>, Option<String>) {
                 name: text(entry, "displayName").unwrap_or_else(|| id.clone()),
                 description: text(entry, "description"),
                 is_default: entry.get("isDefault").and_then(Value::as_bool) == Some(true),
+                effort: parse_codex_effort(entry),
                 id,
             })
         })
         .collect();
     (models, text(result, "nextCursor"))
+}
+
+fn parse_codex_effort(entry: &Value) -> EffortSupport {
+    let Some(entries) = entry
+        .get("supportedReasoningEfforts")
+        .and_then(Value::as_array)
+    else {
+        return EffortSupport::Unknown;
+    };
+    let default = text(entry, "defaultReasoningEffort");
+    let options: Vec<EffortOption> = entries
+        .iter()
+        .filter_map(|item| {
+            let id = text(item, "reasoningEffort").or_else(|| {
+                item.as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })?;
+            Some(EffortOption {
+                name: effort_label(&id),
+                description: text(item, "description"),
+                is_default: default.as_deref() == Some(id.as_str()),
+                id,
+            })
+        })
+        .collect();
+    if options.is_empty() {
+        EffortSupport::Unsupported
+    } else {
+        EffortSupport::Known(options)
+    }
 }
 
 pub fn parse_pi(data: &Value) -> Vec<Model> {
@@ -535,11 +758,17 @@ pub fn parse_pi(data: &Value) -> Vec<Model> {
                 Some(provider) => format!("{provider}/{id}"),
                 None => id.clone(),
             };
+            let effort = match entry.get("reasoning").and_then(Value::as_bool) {
+                Some(true) => EffortSupport::Known(pi_effort_options()),
+                Some(false) => EffortSupport::Unsupported,
+                None => EffortSupport::Unknown,
+            };
             Some(Model {
                 name: text(entry, "name").unwrap_or(id),
                 id: full,
                 description: provider,
                 is_default: false,
+                effort,
             })
         })
         .collect()

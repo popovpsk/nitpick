@@ -64,6 +64,11 @@ impl Message {
         self
     }
 
+    pub(super) fn set_notice(&mut self, text: String) {
+        self.notice = Some(SharedString::from(text.clone()));
+        self.text = text;
+    }
+
     pub(super) fn append(&mut self, delta: &str, cx: &mut gpui::App) {
         self.text.push_str(delta);
         let Some(view) = &self.view else {

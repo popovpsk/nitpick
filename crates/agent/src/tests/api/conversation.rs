@@ -184,6 +184,7 @@ fn launch(server: &Server, store: &Path, cwd: &Path, model: Option<&str>) -> Lau
         command: server.url.clone(),
         cwd: cwd.to_path_buf(),
         model: model.map(str::to_owned),
+        effort: None,
         resume: None,
         history: false,
         instructions: "Be helpful.".to_owned(),
@@ -201,6 +202,34 @@ fn limits() -> Limits {
         tool: Duration::from_secs(20),
         ..Limits::default()
     }
+}
+
+#[test]
+fn reasoning_effort_is_sent_only_when_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let store = dir.path().join("store");
+    let server = serve(vec![
+        Answer::Stream(vec![text("ok")]),
+        Answer::Stream(vec![text("ok2")]),
+    ]);
+
+    let (session, events) = start(launch(&server, &store, &repo, Some("gpt-5")));
+    session.prompt("hi".into());
+    until(&events, turn_end);
+    block(session.shutdown());
+
+    let mut with_effort = launch(&server, &store, &repo, Some("gpt-5"));
+    with_effort.effort = Some("high".into());
+    let (session, events) = start(with_effort);
+    session.prompt("deep".into());
+    until(&events, turn_end);
+    block(session.shutdown());
+
+    let bodies = server.bodies();
+    assert!(bodies[0].get("reasoning_effort").is_none());
+    assert_eq!(bodies[1]["reasoning_effort"], "high");
 }
 
 fn start(launch: Launch) -> (Session, flume::Receiver<Event>) {

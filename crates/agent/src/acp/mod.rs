@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::time::Instant;
 
+use crate::catalog::{EffortSupport, parse_acp_effort};
 use crate::jsonrpc::{self, CallError, Client, Connection, Id, Incoming, Options, RpcError};
 use crate::session::{BoxFuture, Channels, Command, Driver, Plan, Transport};
 use crate::{AcpFlavor, Error, Event, Failure, FailureKind, HarnessKind, Launch, Outcome};
@@ -297,23 +298,31 @@ impl Conversation {
         };
         self.session = id.clone();
         self.normalizer.set_session(&id);
-        self.configure(&result).await?;
+        let effort_event = self.configure(&result).await?;
         if self.announce.is_none() {
             let _ = self.events.send(Event::Session { id });
+        }
+        if let Some(event) = effort_event {
+            let _ = self.events.send(event);
         }
         Ok(())
     }
 
-    async fn configure(&mut self, result: &Value) -> Result<(), Stop> {
+    async fn configure(&mut self, result: &Value) -> Result<Option<Event>, Stop> {
         let limit = self.limits.option;
+        let mut latest = result.clone();
         let wanted = self.launch.model.clone().filter(|model| !model.is_empty());
-        if let (Some(model), None) = (&wanted, wire::config_option(result, "model"))
-            && let Some(state) = wire::model_state(result)
+        if let (Some(model), None) = (&wanted, wire::config_option(&latest, "model"))
+            && let Some(state) = wire::model_state(&latest)
             && state.current.as_deref() != Some(model.as_str())
         {
             let params = wire::set_model_params(&self.session, model);
             match self.call("session/set_model", params, limit).await {
-                Ok(_) => {}
+                Ok(reply) => {
+                    if reply.get("configOptions").is_some() {
+                        latest = reply;
+                    }
+                }
                 Err(Fault::Rpc(error)) if error.code == METHOD_NOT_FOUND => {
                     log::warn!("the agent cannot switch models: {error}");
                     let _ = self.events.send(Event::Notice(
@@ -331,12 +340,16 @@ impl Conversation {
                 }
             }
         }
-        if let (Some(model), Some(option)) = (wanted, wire::config_option(result, "model"))
+        if let (Some(model), Some(option)) = (wanted, wire::config_option(&latest, "model"))
             && !option.is_current(&model)
         {
             let params = wire::set_option_params(&self.session, &option.id, &Value::String(model));
             match self.call("session/set_config_option", params, limit).await {
-                Ok(_) => {}
+                Ok(reply) => {
+                    if reply.get("configOptions").is_some() {
+                        latest = reply;
+                    }
+                }
                 Err(Fault::Rpc(error)) => {
                     return Err(Stop::Failed(Failure {
                         kind: FailureKind::ModelNotFound,
@@ -349,13 +362,17 @@ impl Conversation {
             }
         }
         if flavor::wants_plan_mode(self.flavor)
-            && let Some(option) = wire::config_option(result, "mode")
+            && let Some(option) = wire::config_option(&latest, "mode")
             && option.offers("plan")
             && !option.is_current("plan")
         {
             let params = wire::set_option_params(&self.session, &option.id, &Value::from("plan"));
             match self.call("session/set_config_option", params, limit).await {
-                Ok(_) => {}
+                Ok(reply) => {
+                    if reply.get("configOptions").is_some() {
+                        latest = reply;
+                    }
+                }
                 Err(Fault::Rpc(error)) => {
                     log::warn!("the agent did not switch to plan mode: {error}");
                 }
@@ -364,7 +381,54 @@ impl Conversation {
                 }
             }
         }
-        Ok(())
+        let wanted_effort = self
+            .launch
+            .effort
+            .clone()
+            .map(|effort| effort.trim().to_owned())
+            .filter(|effort| !effort.is_empty());
+        if let (Some(effort), Some(option)) =
+            (wanted_effort, wire::config_option(&latest, "thought_level"))
+        {
+            if !option.offers(&effort) {
+                log::debug!("the agent does not offer thought_level `{effort}`");
+            } else if !option.is_current(&effort) {
+                let params =
+                    wire::set_option_params(&self.session, &option.id, &Value::String(effort));
+                match self.call("session/set_config_option", params, limit).await {
+                    Ok(reply) => {
+                        if reply.get("configOptions").is_some() {
+                            latest = reply;
+                        }
+                    }
+                    Err(Fault::Rpc(error)) => {
+                        log::warn!("the agent did not change thought_level: {error}");
+                        let _ = self.events.send(Event::Notice(
+                            "The agent did not accept the selected effort level.".to_owned(),
+                        ));
+                    }
+                    Err(fault) => {
+                        return Err(self.setup_stop(
+                            "session/set_config_option",
+                            fault,
+                            limit,
+                            false,
+                        ));
+                    }
+                }
+            }
+        }
+        let support = parse_acp_effort(&latest);
+        let effort_event = matches!(support, EffortSupport::Known(_)).then(|| {
+            let model = wire::active_model_id(&latest).or_else(|| {
+                self.launch
+                    .model
+                    .clone()
+                    .filter(|model| !model.trim().is_empty())
+            });
+            Event::EffortOptions { model, support }
+        });
+        Ok(effort_event)
     }
 
     async fn serve(&mut self) -> Stop {
@@ -515,6 +579,22 @@ impl Conversation {
         match incoming {
             Incoming::Notification { method, params } => {
                 if method == UPDATE_METHOD {
+                    if let Some(update) = wire::config_options_update(&params) {
+                        let same_session = params
+                            .get("sessionId")
+                            .and_then(Value::as_str)
+                            .is_none_or(|id| id == self.session);
+                        if same_session {
+                            let model = wire::active_model_id(update).or_else(|| {
+                                self.launch
+                                    .model
+                                    .clone()
+                                    .filter(|model| !model.trim().is_empty())
+                            });
+                            let support = parse_acp_effort(update);
+                            let _ = self.events.send(Event::EffortOptions { model, support });
+                        }
+                    }
                     if let Some(replay) = self.replay.as_mut() {
                         replay.feed(&params);
                     }

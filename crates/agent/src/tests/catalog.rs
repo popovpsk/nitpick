@@ -4,7 +4,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt, duplex, split};
 
 use crate::catalog::{
-    Model, acp_models, claude_models, codex_models, opencode_models, parse_acp, parse_claude,
+    EffortOption, EffortSupport, Model, acp_models, api_effort_options, claude_models,
+    codex_models, effort_label, opencode_models, parse_acp, parse_acp_effort, parse_claude,
     parse_codex_page, parse_pi, pi_models,
 };
 use crate::lines::Lines;
@@ -18,6 +19,20 @@ fn model(id: &str, name: &str, description: Option<&str>, is_default: bool) -> M
         name: name.to_owned(),
         description: description.map(str::to_owned),
         is_default,
+        effort: EffortSupport::Unknown,
+    }
+}
+
+fn model_with_effort(
+    id: &str,
+    name: &str,
+    description: Option<&str>,
+    is_default: bool,
+    effort: EffortSupport,
+) -> Model {
+    Model {
+        effort,
+        ..model(id, name, description, is_default)
     }
 }
 
@@ -27,6 +42,7 @@ fn launch() -> Launch {
         command: "agent".into(),
         cwd: std::env::temp_dir(),
         model: None,
+        effort: None,
         resume: None,
         history: false,
         instructions: String::new(),
@@ -67,13 +83,47 @@ fn the_recorded_claude_reply_gives_ids_names_and_the_default() {
     let opus = models.iter().find(|model| model.id == "opus").unwrap();
     assert_eq!(
         opus,
-        &model(
+        &model_with_effort(
             "opus",
             "Opus 5.5",
             Some("For complex work and everyday tasks"),
-            true
+            true,
+            EffortSupport::Known(
+                ["low", "medium", "high", "xhigh", "max"]
+                    .into_iter()
+                    .map(|id| EffortOption {
+                        id: id.to_owned(),
+                        name: effort_label(id),
+                        description: None,
+                        is_default: false,
+                    })
+                    .collect()
+            ),
         )
     );
+    let opus46 = models
+        .iter()
+        .find(|model| model.id == "claude-opus-4-6")
+        .unwrap();
+    assert_eq!(
+        opus46.effort,
+        EffortSupport::Known(
+            ["low", "medium", "high", "max"]
+                .into_iter()
+                .map(|id| EffortOption {
+                    id: id.to_owned(),
+                    name: effort_label(id),
+                    description: None,
+                    is_default: false,
+                })
+                .collect()
+        )
+    );
+    let haiku45 = models
+        .iter()
+        .find(|model| model.id == "claude-haiku-4-5-20251001")
+        .unwrap();
+    assert_eq!(haiku45.effort, EffortSupport::Unsupported);
     assert_eq!(models.iter().filter(|model| model.is_default).count(), 1);
 }
 
@@ -89,7 +139,16 @@ fn claude_entries_without_a_value_are_skipped_and_a_name_falls_back_to_the_value
         {"displayName": "Nameless"},
         {"value": "x", "description": "  "},
     ]});
-    assert_eq!(parse_claude(&reply), [model("x", "x", None, false)]);
+    assert_eq!(
+        parse_claude(&reply),
+        [model_with_effort(
+            "x",
+            "x",
+            None,
+            false,
+            EffortSupport::Unsupported
+        )]
+    );
 }
 
 async fn peer_answers_claude(reply: String) -> Result<Vec<Model>, String> {
@@ -208,8 +267,162 @@ fn acp_config_options_win_and_groups_are_flattened() {
         parse_acp(&config_options_reply()),
         [
             model("a/one", "One", None, false),
-            model("b/two", "Two", Some("second"), true),
+            model_with_effort(
+                "b/two",
+                "Two",
+                Some("second"),
+                true,
+                EffortSupport::Unsupported,
+            ),
         ]
+    );
+}
+
+#[test]
+fn acp_thought_level_attaches_to_the_active_model() {
+    let reply = json!({
+        "sessionId": "s",
+        "configOptions": [
+            {
+                "id": "model",
+                "category": "model",
+                "currentValue": "m1",
+                "options": [
+                    {"value": "m1", "name": "M1"},
+                    {"value": "m2", "name": "M2"}
+                ]
+            },
+            {
+                "id": "effort",
+                "category": "thought_level",
+                "currentValue": "high",
+                "options": [
+                    {"value": "low", "name": "Low"},
+                    {"group": "deep", "options": [
+                        {"value": "high", "name": "High", "description": "deep"}
+                    ]}
+                ]
+            }
+        ]
+    });
+    let models = parse_acp(&reply);
+    assert_eq!(
+        models[0].effort,
+        EffortSupport::Known(vec![
+            EffortOption {
+                id: "low".into(),
+                name: "Low".into(),
+                description: None,
+                is_default: false,
+            },
+            EffortOption {
+                id: "high".into(),
+                name: "High".into(),
+                description: Some("deep".into()),
+                is_default: true,
+            },
+        ])
+    );
+    assert_eq!(models[1].effort, EffortSupport::Unknown);
+    assert_eq!(parse_acp_effort(&reply), models[0].effort);
+}
+
+#[test]
+fn opencode_verbose_variants_are_parsed_without_disabled_entries() {
+    let output = "\
+openai/gpt-5
+{
+  \"id\": \"gpt-5\",
+  \"providerID\": \"openai\",
+  \"name\": \"GPT 5\",
+  \"variants\": {
+    \"high\": {},
+    \"low\": {},
+    \"fast\": {\"disabled\": true},
+    \"custom\": {}
+  }
+}
+";
+    let models = opencode_models(output);
+    assert_eq!(
+        models[0].effort,
+        EffortSupport::Known(vec![
+            EffortOption {
+                id: "low".into(),
+                name: "Low".into(),
+                description: None,
+                is_default: false,
+            },
+            EffortOption {
+                id: "high".into(),
+                name: "High".into(),
+                description: None,
+                is_default: false,
+            },
+            EffortOption {
+                id: "custom".into(),
+                name: "Custom".into(),
+                description: None,
+                is_default: false,
+            },
+        ])
+    );
+}
+
+#[test]
+fn codex_and_pi_and_api_effort_metadata_is_parsed() {
+    let page = json!({
+        "data": [
+            {
+                "id": "gpt-6",
+                "model": "gpt-6",
+                "displayName": "GPT 6",
+                "defaultReasoningEffort": "medium",
+                "supportedReasoningEfforts": [
+                    {"reasoningEffort": "low", "description": "Fast"},
+                    {"reasoningEffort": "medium", "description": "Balanced"}
+                ]
+            },
+            {
+                "id": "gpt-plain",
+                "supportedReasoningEfforts": []
+            }
+        ]
+    });
+    let (codex, _) = parse_codex_page(&page);
+    assert_eq!(
+        codex[0].effort,
+        EffortSupport::Known(vec![
+            EffortOption {
+                id: "low".into(),
+                name: "Low".into(),
+                description: Some("Fast".into()),
+                is_default: false,
+            },
+            EffortOption {
+                id: "medium".into(),
+                name: "Medium".into(),
+                description: Some("Balanced".into()),
+                is_default: true,
+            },
+        ])
+    );
+    assert_eq!(codex[1].effort, EffortSupport::Unsupported);
+
+    let pi = parse_pi(&json!({"models": [
+        {"id": "reasoner", "provider": "p", "reasoning": true},
+        {"id": "plain", "provider": "p", "reasoning": false},
+        {"id": "unknown", "provider": "p"}
+    ]}));
+    assert!(matches!(pi[0].effort, EffortSupport::Known(ref v) if v.len() == 6));
+    assert_eq!(pi[1].effort, EffortSupport::Unsupported);
+    assert_eq!(pi[2].effort, EffortSupport::Unknown);
+
+    let api_options = api_effort_options();
+    let api_ids: Vec<&str> = api_options.iter().map(|opt| opt.id.as_str()).collect();
+    assert_eq!(
+        api_ids,
+        ["none", "minimal", "low", "medium", "high", "xhigh"]
     );
 }
 

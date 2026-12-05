@@ -272,6 +272,9 @@ struct AgentForm {
     status: ForgeStatus,
     model_select: Entity<SelectState<SearchableVec<ModelChoice>>>,
     fetched: Vec<Model>,
+    effort_choices: Vec<Choice>,
+    effort_selected: String,
+    effort_label: Option<SharedString>,
     catalog: Catalog,
     models_requested: Rc<Cell<bool>>,
     catalog_key: Option<(agent::HarnessKind, String)>,
@@ -420,6 +423,8 @@ impl AgentForm {
                     this.agent
                         .model
                         .update(cx, |input, cx| input.set_value(value, window, cx));
+                    this.sync_agent_effort(cx);
+                    cx.notify();
                 },
             ),
             cx.subscribe(&custom, |this, _, event: &InputEvent, cx| {
@@ -454,6 +459,9 @@ impl AgentForm {
             status: ForgeStatus::Idle,
             model_select,
             fetched: Vec::new(),
+            effort_choices: Vec::new(),
+            effort_selected: String::new(),
+            effort_label: None,
             catalog: Catalog::Idle,
             models_requested: Rc::default(),
             catalog_key: None,
@@ -586,6 +594,7 @@ pub struct SettingsView {
     repo: Option<(PathBuf, SharedString)>,
     _hidden_subscription: Subscription,
     _settings_sync: Option<Subscription>,
+    _model_cache: Option<Subscription>,
     zed_files: Rc<Vec<ZedThemeFile>>,
     _zed_discovery: Task<()>,
     _zed_import: Task<()>,
@@ -659,6 +668,7 @@ impl SettingsView {
             repo: None,
             _hidden_subscription: global_subscription,
             _settings_sync: None,
+            _model_cache: None,
             zed_files: Rc::default(),
             _zed_discovery: zed_discovery,
             _zed_import: Task::ready(()),
@@ -666,6 +676,7 @@ impl SettingsView {
                 .map(|updater| cx.observe(&updater, |_, _, cx| cx.notify())),
         };
         this.reload_hidden(true, window, cx);
+        this.sync_agent_effort(cx);
         this._settings_sync = Some(cx.observe_global_in::<SettingsStore>(
             window,
             |this, window, cx| {
@@ -676,6 +687,11 @@ impl SettingsView {
                 cx.notify();
             },
         ));
+        this._model_cache = Some(
+            cx.observe_global_in::<ModelCache>(window, |this, window, cx| {
+                this.sync_agent_from_cache(window, cx);
+            }),
+        );
         this
     }
 
@@ -851,8 +867,8 @@ impl SettingsView {
         let generation = self.agent.catalog_generation;
         if !force
             && let Some(models) = cx
-                .default_global::<ModelCache>()
-                .get(kind, &command)
+                .try_global::<ModelCache>()
+                .and_then(|cache| cache.get(kind, &command))
                 .cloned()
         {
             self.agent._models = Task::ready(());
@@ -861,6 +877,7 @@ impl SettingsView {
         }
         self.agent.catalog = Catalog::Loading;
         self.agent.fetched.clear();
+        self.sync_agent_effort(cx);
         let key = self.agent.api_key.read(cx).value().trim().to_string();
         self.agent._models = cx.spawn_in(window, async move |this, cx| {
             let result = if kind == agent::HarnessKind::Api {
@@ -874,8 +891,7 @@ impl SettingsView {
                 }
                 match result {
                     Ok(models) => {
-                        cx.default_global::<ModelCache>()
-                            .put(kind, &command, models.clone());
+                        agent_models::put_models(cx, kind, &command, models.clone());
                         this.install_models(models, window, cx);
                     }
                     Err(err) => {
@@ -921,6 +937,66 @@ impl SettingsView {
             select.set_items(SearchableVec::new(items), window, cx);
             select.set_selected_index(Some(gpui_component::IndexPath::new(position)), window, cx);
         });
+        self.sync_agent_effort(cx);
+    }
+
+    fn sync_agent_effort(&mut self, cx: &App) {
+        let s = tr();
+        let kind = self.agent.profile.kind;
+        let typed = self.agent.command.read(cx).value().to_string();
+        let command = agent_models::effective_command(&typed, &self.agent.profile.default_command);
+        let model_text = self.agent.model.read(cx).value().trim().to_string();
+        let stored_model = (!model_text.is_empty()).then_some(model_text.as_str());
+        let support = match cx.try_global::<ModelCache>() {
+            Some(cache) => cache.resolve_effort(kind, &command, stored_model),
+            None => {
+                agent_models::resolve_effort_support(kind, &self.agent.fetched, stored_model, None)
+            }
+        };
+        let default_label = if kind == agent::HarnessKind::Api {
+            s.assistant_effort_api_off.as_ref()
+        } else {
+            s.assistant_effort_default.as_ref()
+        };
+        let choices = agent_models::effort_choices(&support, default_label);
+        let stored_effort = stored(&settings(cx).agent.efforts, &self.agent.profile.id);
+        let selected = agent_models::effective_effort(
+            (!stored_effort.is_empty()).then_some(stored_effort),
+            &support,
+        )
+        .unwrap_or_default();
+        let label = (!choices.is_empty()).then(|| {
+            let ix = agent_models::position(&choices, &selected);
+            SharedString::from(choices[ix].title.clone())
+        });
+        self.agent.effort_choices = choices;
+        self.agent.effort_selected = selected;
+        self.agent.effort_label = label;
+    }
+
+    fn sync_agent_from_cache(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = self.agent.profile.kind;
+        let typed = self.agent.command.read(cx).value().to_string();
+        let command = agent_models::effective_command(&typed, &self.agent.profile.default_command);
+        if self.agent.catalog != Catalog::Loading
+            && let Some(models) = cx
+                .try_global::<ModelCache>()
+                .and_then(|cache| cache.get(kind, &command))
+                .cloned()
+            && !models.is_empty()
+            && (self.agent.fetched != models || self.agent.catalog != Catalog::Ready)
+        {
+            self.agent.catalog_key = Some((kind, command));
+            self.install_models(models, window, cx);
+            return;
+        }
+        self.sync_agent_effort(cx);
+        cx.notify();
+    }
+
+    fn select_agent_effort(&mut self, value: String, cx: &mut Context<Self>) {
+        let id = self.agent.profile.id.clone();
+        update_settings(cx, move |s| set_override(&mut s.agent.efforts, &id, &value));
     }
 
     fn schedule_custom_save(&mut self, cx: &mut Context<Self>) {
@@ -1026,6 +1102,7 @@ impl SettingsView {
             self.refresh_models(false, window, cx);
             self.sync_model_select(window, cx);
         }
+        self.sync_agent_effort(cx);
         let focused = self
             .agent
             .custom
@@ -1481,15 +1558,71 @@ fn agent_model_field(view: &Entity<SettingsView>, window: &mut Window, cx: &mut 
         .into_any_element()
 }
 
+fn agent_effort_dropdown(view: Entity<SettingsView>, cx: &App) -> AnyElement {
+    let label = view
+        .read(cx)
+        .agent
+        .effort_label
+        .clone()
+        .unwrap_or_else(|| tr().assistant_effort_default.clone());
+    Button::new("settings-agent-effort")
+        .small()
+        .label(label)
+        .dropdown_caret(true)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, cx| {
+            let form = &view.read(cx).agent;
+            let current = form.effort_selected.clone();
+            let choices = form.effort_choices.clone();
+            for (ix, choice) in choices.into_iter().enumerate() {
+                if ix == 1 {
+                    menu = menu.separator();
+                }
+                let checked = choice.value == current;
+                let value = choice.value;
+                let title: SharedString = choice.title.into();
+                let description = choice.description;
+                let view = view.clone();
+                let item = match description {
+                    Some(desc) => {
+                        let desc: SharedString = desc.into();
+                        PopupMenuItem::element(move |_, cx| {
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .py_0p5()
+                                .max_w(px(260.))
+                                .child(div().text_sm().child(title.clone()))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(desc.clone()),
+                                )
+                        })
+                    }
+                    None => PopupMenuItem::new(title),
+                };
+                menu = menu.item(item.checked(checked).on_click(move |_, _, cx| {
+                    let value = value.clone();
+                    view.update(cx, |this, cx| this.select_agent_effort(value, cx));
+                }));
+            }
+            menu
+        })
+        .into_any_element()
+}
+
 fn agent_page(
     view: &Entity<SettingsView>,
     profile: &Profile,
+    has_effort: bool,
     labels: Option<&LabelsForm>,
     s: &Strings,
 ) -> SettingPage {
     let dropdown_view = view.clone();
     let command_view = view.clone();
     let model_view = view.clone();
+    let effort_view = view.clone();
     let check_view = view.clone();
     let custom_view = view.clone();
     let instructions_view = view.clone();
@@ -1575,39 +1708,52 @@ fn agent_page(
             .description(s.assistant_api_key_desc.clone()),
         );
     }
-    agents = agents
-        .item(
+    agents = agents.item(
+        SettingItem::new(
+            s.assistant_model.clone(),
+            SettingField::render(move |_, window, cx| agent_model_field(&model_view, window, cx)),
+        )
+        .layout(Axis::Vertical)
+        .description(model_desc),
+    );
+    if has_effort {
+        let effort_desc = if api {
+            s.assistant_api_effort_desc.clone()
+        } else {
+            s.assistant_effort_desc.clone()
+        };
+        agents = agents.item(
             SettingItem::new(
-                s.assistant_model.clone(),
-                SettingField::render(move |_, window, cx| {
-                    agent_model_field(&model_view, window, cx)
+                s.assistant_effort.clone(),
+                SettingField::render(move |_, _, cx| {
+                    agent_effort_dropdown(effort_view.clone(), cx)
                 }),
             )
-            .layout(Axis::Vertical)
-            .description(model_desc),
-        )
-        .item(SettingItem::render(move |_, _, cx| {
-            let status = check_view.read(cx).agent.status.clone();
-            let checking = matches!(status, ForgeStatus::Checking);
-            let click_view = check_view.clone();
-            h_flex()
-                .w_full()
-                .gap_2()
-                .justify_start()
-                .items_center()
-                .child(
-                    Button::new("agent-check")
-                        .small()
-                        .icon(IconName::Check)
-                        .label(tr().assistant_check.clone())
-                        .loading(checking)
-                        .disabled(checking)
-                        .on_click(move |_, _, cx| {
-                            click_view.update(cx, |this, cx| this.check_agent(cx))
-                        }),
-                )
-                .child(status_line(status, cx))
-        }));
+            .description(effort_desc),
+        );
+    }
+    agents = agents.item(SettingItem::render(move |_, _, cx| {
+        let status = check_view.read(cx).agent.status.clone();
+        let checking = matches!(status, ForgeStatus::Checking);
+        let click_view = check_view.clone();
+        h_flex()
+            .w_full()
+            .gap_2()
+            .justify_start()
+            .items_center()
+            .child(
+                Button::new("agent-check")
+                    .small()
+                    .icon(IconName::Check)
+                    .label(tr().assistant_check.clone())
+                    .loading(checking)
+                    .disabled(checking)
+                    .on_click(move |_, _, cx| {
+                        click_view.update(cx, |this, cx| this.check_agent(cx))
+                    }),
+            )
+            .child(status_line(status, cx))
+    }));
     if !profile.has_sandbox() {
         let message = s.assistant_no_sandbox.clone();
         agents = agents.item(SettingItem::render(move |_, _, cx| {
@@ -2228,6 +2374,7 @@ impl Render for SettingsView {
         let assistant = agent_page(
             &view,
             &self.agent.profile,
+            self.agent.effort_label.is_some(),
             impact.then_some(&self.labels),
             s,
         );

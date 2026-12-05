@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use git_repo::{Branch, Repo};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable as _, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, ScrollStrategy, SharedString, Styled as _, StyledText, Subscription, Task, WeakEntity,
-    Window, div, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable as _, HighlightStyle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, ScrollStrategy, SharedString, Styled as _, StyledText,
+    Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, IndexPath, Selectable, Sizable as _,
@@ -166,6 +166,7 @@ pub struct Picker {
     list: Entity<ListState<PickerDelegate>>,
     placeholder: fn() -> SharedString,
     width: Pixels,
+    anchor: Anchor,
     footer: Option<Footer>,
     open: bool,
     _subscription: Subscription,
@@ -202,10 +203,16 @@ impl Picker {
             list,
             placeholder,
             width,
+            anchor: Anchor::TopLeft,
             footer: None,
             open: false,
             _subscription: subscription,
         }
+    }
+
+    pub fn with_anchor(mut self, anchor: Anchor) -> Self {
+        self.anchor = anchor;
+        self
     }
 
     pub fn with_footer(
@@ -327,8 +334,10 @@ impl Picker {
         let footer = self.footer.clone();
         let placeholder = self.placeholder;
         let width = self.width;
+        let anchor = self.anchor;
         Popover::new(id)
             .p_0()
+            .anchor(anchor)
             .trigger(trigger)
             .open(self.open)
             .track_focus(&focus)

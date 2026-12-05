@@ -270,6 +270,17 @@ fn reasoning_content_goes_back_with_the_tool_calls_it_led_to() {
 }
 
 #[test]
+fn request_body_omits_reasoning_effort_unless_set() {
+    let tools = json!([]);
+    let plain = wire::request_body("m", &[], &tools, None);
+    assert!(plain.get("reasoning_effort").is_none());
+    let blank = wire::request_body("m", &[], &tools, Some("   "));
+    assert!(blank.get("reasoning_effort").is_none());
+    let set = wire::request_body("m", &[], &tools, Some("  high "));
+    assert_eq!(set["reasoning_effort"], "high");
+}
+
+#[test]
 fn reasoning_under_another_name_is_shown_but_not_sent_back() {
     let mut decoder = Decoder::default();
     decoder

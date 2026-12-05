@@ -41,10 +41,12 @@ Not here: the settings fields and the sealed key (`nitpick`), the instruction te
   stall detector: a local model can be silent for minutes while it reads a long context; the
   same bound as the ACP watchdog); a stalled read fails the turn with "The assistant is not
   responding.".
-- Request: `{model, messages, tools, stream: true}`. The system message is the launch
+- Request: `{model, messages, tools, stream: true}` plus `"reasoning_effort": <effort>` only when
+  `Launch.effort` is non-empty (omitted by default so servers that reject unknown or unsupported
+  reasoning fields stay unaffected). The system message is the launch
   instructions plus `TOOLS_NOTE` (the shared instructions mention a terminal, which this mode
   lacks); it is written once, when the session is created, and kept on resume, as harnesses keep
-  theirs. No token limit, temperature or reasoning setting is sent.
+  theirs. No token limit or temperature is sent.
 - Stream: SSE `data:` lines, `[DONE]` ends it, other lines are skipped; a line may span chunks.
   `delta.content` is `Text`, `delta.reasoning_content` or `delta.reasoning` is `Thinking`,
   `delta.tool_calls` fragments are joined by `index` (an id or name is taken from its first

@@ -14,17 +14,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use ::agent::process::{Environment, Invocation};
-use ::agent::{HarnessKind, Session};
+use ::agent::{EffortSupport, HarnessKind, Session};
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task, Window,
+    Anchor, App, AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task,
+    Window, px,
 };
 use gpui_component::input::{InputEvent, TextareaState};
 use gpui_component::message_scroller::MessageScrollerState;
 use review_core::overview::{Format, Overview};
+use ui_resources::Icons;
 
-use crate::agent_profiles::Profile;
+use crate::agent_models::{self, Choice, ModelCache};
+use crate::agent_profiles::{Profile, set_override};
 use crate::impact_labels::ImpactStyles;
 use crate::localization::tr;
+use crate::picker::{Picker, PickerEntry, PickerEvent};
 use crate::review::overview::StoredContext;
 use crate::settings_store::{SettingsStore, clamp_agent_panel_width, settings, update_settings};
 
@@ -41,6 +45,7 @@ use messages::{Kind, Message};
 
 pub(super) const SLIDE: Duration = Duration::from_millis(200);
 const WIDTH_SAVE_DELAY: Duration = Duration::from_millis(400);
+const MODEL_PICKER_WIDTH: f32 = 300.;
 
 static WIDTH_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -138,6 +143,16 @@ pub(super) struct AgentPanel {
     profile_name: SharedString,
     command: String,
     model: Option<String>,
+    effort: Option<String>,
+    effort_support: EffortSupport,
+    model_label: SharedString,
+    model_tooltip: SharedString,
+    effort_label: Option<(SharedString, bool)>,
+    effort_choices: Vec<Choice>,
+    model_choices: Vec<Choice>,
+    model_picker: Entity<Picker>,
+    models_loading: bool,
+    models_generation: u64,
     api_key: String,
     instructions: String,
     format: Format,
@@ -177,11 +192,17 @@ pub(super) struct AgentPanel {
     restoring: bool,
     settings_used: bool,
     settings_notice: Option<u64>,
+    settings_notice_agent: bool,
+    settings_pending: bool,
     _close: Task<()>,
     _lookup: Task<()>,
     _load: Task<()>,
     _dispatch: Task<()>,
+    _models: Task<()>,
     _settings: Subscription,
+    _model_cache: Subscription,
+    _model_picker: Subscription,
+    _model_picker_observe: Subscription,
     _input: Subscription,
 }
 
@@ -193,6 +214,7 @@ impl AgentPanel {
         let profile = agent.active_profile();
         let command = agent.command(&profile);
         let model = agent.model(&profile);
+        let effort = agent.effort(&profile);
         let api_key = agent.api_key.trim().to_string();
         let instructions = agent.instructions.trim().to_string();
         let format = agent.overview_format();
@@ -210,8 +232,25 @@ impl AgentPanel {
                 this.submit_input(window, cx);
             }
         });
+        let panel_weak = cx.entity().downgrade();
+        let model_picker = cx.new(|cx| {
+            Picker::new(
+                Icons::Sparkles,
+                || tr().assistant_model_search.clone(),
+                px(MODEL_PICKER_WIDTH),
+                window,
+                cx,
+            )
+            .with_anchor(Anchor::BottomLeft)
+            .with_footer(panel::model_picker_footer(panel_weak))
+        });
+        let model_picker_sub =
+            cx.subscribe_in(&model_picker, window, |this, _, event, window, cx| {
+                this.on_model_picker(event, window, cx);
+            });
+        let model_picker_observe = cx.observe(&model_picker, |_, _, cx| cx.notify());
         let scroll = cx.new(|cx| MessageScrollerState::new(0, cx));
-        Self {
+        let mut this = Self {
             open: false,
             closing: false,
             toggles: 0,
@@ -223,6 +262,16 @@ impl AgentPanel {
             missing_hint: tr().assistant_missing_hint(&command).into(),
             command,
             model,
+            effort,
+            effort_support: EffortSupport::Unknown,
+            model_label: SharedString::default(),
+            model_tooltip: SharedString::default(),
+            effort_label: None,
+            effort_choices: Vec::new(),
+            model_choices: Vec::new(),
+            model_picker,
+            models_loading: false,
+            models_generation: 0,
             api_key,
             instructions,
             format,
@@ -261,13 +310,24 @@ impl AgentPanel {
             restoring: false,
             settings_used: false,
             settings_notice: None,
+            settings_notice_agent: false,
+            settings_pending: false,
             _close: Task::ready(()),
             _lookup: Task::ready(()),
             _load: Task::ready(()),
             _dispatch: Task::ready(()),
+            _models: Task::ready(()),
             _settings: cx.observe_global::<SettingsStore>(|this, cx| this.apply_settings(cx)),
+            _model_cache: cx.observe_global::<ModelCache>(|this, cx| {
+                this.sync_model_labels(cx);
+                cx.notify();
+            }),
+            _model_picker: model_picker_sub,
+            _model_picker_observe: model_picker_observe,
             _input: submit,
-        }
+        };
+        this.sync_model_labels(cx);
+        this
     }
 
     pub(super) fn is_busy(&self) -> bool {
@@ -307,6 +367,7 @@ impl AgentPanel {
         self.open = false;
         self.closing = true;
         self.toggles += 1;
+        self.model_picker.update(cx, |picker, cx| picker.close(cx));
         self._close = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SLIDE).await;
             let _ = this.update(cx, |this, cx| {
@@ -362,6 +423,9 @@ impl AgentPanel {
 
     pub(super) fn set_phase(&mut self, phase: Phase, cx: &mut Context<Self>) {
         self.unread = unread_after(self.unread, self.open, &phase);
+        if phase.is_busy() {
+            self.model_picker.update(cx, |picker, cx| picker.close(cx));
+        }
         self.phase = phase;
         self.sync_rows(cx);
         cx.notify();
@@ -394,42 +458,271 @@ impl AgentPanel {
         cx.notify();
     }
 
+    pub(super) fn effective_effort(&self) -> Option<String> {
+        agent_models::effective_effort(self.effort.as_deref(), &self.effort_support)
+    }
+
+    pub(super) fn select_profile(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.is_busy() || self.profile.id == id {
+            return;
+        }
+        update_settings(cx, move |s| s.agent.active = id);
+    }
+
+    pub(super) fn select_effort(&mut self, value: String, cx: &mut Context<Self>) {
+        if self.is_busy() {
+            return;
+        }
+        let id = self.profile.id.clone();
+        update_settings(cx, move |s| set_override(&mut s.agent.efforts, &id, &value));
+    }
+
+    pub(super) fn open_settings_from_picker(&mut self, cx: &mut Context<Self>) {
+        self.model_picker.update(cx, |picker, cx| picker.close(cx));
+        cx.emit(AgentEvent::OpenSettings);
+    }
+
+    fn cached_models(&self, cx: &App) -> Vec<::agent::Model> {
+        cx.try_global::<ModelCache>()
+            .and_then(|cache| cache.get(self.profile.kind, &self.command))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn sync_model_labels(&mut self, cx: &App) {
+        let s = tr();
+        let models = self.cached_models(cx);
+        let support = match cx.try_global::<ModelCache>() {
+            Some(cache) => {
+                cache.resolve_effort(self.profile.kind, &self.command, self.model.as_deref())
+            }
+            None => agent_models::resolve_effort_support(
+                self.profile.kind,
+                &models,
+                self.model.as_deref(),
+                None,
+            ),
+        };
+        let label = agent_models::display_model_name(
+            &models,
+            self.model.as_deref(),
+            s.assistant_model_short_default.as_ref(),
+        );
+        let tooltip = match self.model.as_deref() {
+            Some(id) if id != label => format!("{} · {label} ({id})", self.profile.name),
+            Some(id) => format!("{} · {id}", self.profile.name),
+            None if label != s.assistant_model_short_default.as_ref() => {
+                format!(
+                    "{} · {} ({label})",
+                    self.profile.name, s.assistant_model_default
+                )
+            }
+            None => format!("{} · {}", self.profile.name, s.assistant_model_default),
+        };
+        let default_effort_label = if self.profile.kind == HarnessKind::Api {
+            s.assistant_effort_api_off.as_ref()
+        } else {
+            s.assistant_effort_default.as_ref()
+        };
+        self.effort_choices = agent_models::effort_choices(&support, default_effort_label);
+        self.effort_label = agent_models::display_effort_button(
+            self.profile.kind,
+            &support,
+            self.effort.as_deref(),
+            s.assistant_effort_default.as_ref(),
+            s.assistant_effort_api_off_short.as_ref(),
+        )
+        .map(|(text, overridden)| (SharedString::from(text), overridden));
+        self.effort_support = support;
+        self.model_label = label.into();
+        self.model_tooltip = tooltip.into();
+    }
+
+    fn sync_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let s = tr();
+        let models = self.cached_models(cx);
+        let stored = self.model.as_deref().unwrap_or("");
+        let choices = agent_models::choices(
+            &models,
+            stored,
+            s.assistant_model_default.as_ref(),
+            s.assistant_model_custom.as_ref(),
+        );
+        let checked = agent_models::position(&choices, stored);
+        let entries: Vec<PickerEntry> = choices
+            .iter()
+            .map(|choice| PickerEntry {
+                label: choice.title.clone().into(),
+                detail: choice.description.clone().unwrap_or_default().into(),
+                search_detail: true,
+            })
+            .collect();
+        self.model_choices = choices;
+        self.model_picker.update(cx, |picker, cx| {
+            picker.set_entries(entries, Some(checked), window, cx);
+        });
+    }
+
+    fn on_model_picker(
+        &mut self,
+        event: &PickerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            PickerEvent::Open => {
+                if self.is_busy() {
+                    self.model_picker.update(cx, |picker, cx| picker.close(cx));
+                    return;
+                }
+                self.sync_model_picker(window, cx);
+                let has_cached = cx
+                    .try_global::<ModelCache>()
+                    .and_then(|cache| cache.get(self.profile.kind, &self.command))
+                    .is_some_and(|list| !list.is_empty());
+                if !has_cached {
+                    self.refresh_models(false, window, cx);
+                }
+            }
+            PickerEvent::Confirm { entry, .. } => {
+                if self.is_busy() {
+                    return;
+                }
+                let Some(choice) = self.model_choices.get(*entry) else {
+                    return;
+                };
+                let value = choice.value.clone();
+                let id = self.profile.id.clone();
+                update_settings(cx, move |s| set_override(&mut s.agent.models, &id, &value));
+            }
+        }
+    }
+
+    pub(super) fn refresh_models(
+        &mut self,
+        force: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.models_loading && !force {
+            return;
+        }
+        let kind = self.profile.kind;
+        let command = self.command.clone();
+        let api_key = self.api_key.clone();
+        self.models_generation += 1;
+        let generation = self.models_generation;
+        self.models_loading = true;
+        self.model_picker
+            .update(cx, |picker, cx| picker.set_loading(true, cx));
+        self._models = cx.spawn_in(window, async move |this, cx| {
+            let result = if kind == HarnessKind::Api {
+                ::agent::api_models(&command, &api_key).await
+            } else {
+                ::agent::models(kind, &command).await
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.models_generation != generation {
+                    return;
+                }
+                this.models_loading = false;
+                match result {
+                    Ok(models) => {
+                        agent_models::put_models(cx, kind, &command, models);
+                    }
+                    Err(err) => {
+                        log::debug!("the model list of `{command}`: {err}");
+                    }
+                }
+                this.sync_model_labels(cx);
+                this.sync_model_picker(window, cx);
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
     fn launching(&self) -> logic::Launching {
         logic::Launching::new(
             &self.profile.id,
             &self.command,
             self.model.as_deref(),
+            self.effective_effort().as_deref(),
             &self.instructions,
             &self.format,
         )
     }
 
+    fn model_summary(&self) -> String {
+        match &self.effort_label {
+            Some((effort, true)) => format!("{} · {effort}", self.model_label),
+            _ => self.model_label.to_string(),
+        }
+    }
+
+    pub(super) fn apply_pending_settings(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.settings_pending) {
+            self.apply_settings(cx);
+        }
+    }
+
     fn apply_settings(&mut self, cx: &mut Context<Self>) {
+        let enabled = settings(cx).agent.enabled;
+        if !enabled {
+            self.close(cx);
+        }
         let before = self.launching();
         let agent = &settings(cx).agent;
         let profile = agent.active_profile();
         let command = agent.command(&profile);
         let model = agent.model(&profile);
+        let effort = agent.effort(&profile);
         let api_key = agent.api_key.trim().to_string();
         let instructions = agent.instructions.trim().to_string();
         let format = agent.overview_format();
         let styles = agent.impact_styles();
-        let enabled = agent.enabled;
         let key_changed = profile.kind == HarnessKind::Api && api_key != self.api_key;
+        let next_support = match cx.try_global::<ModelCache>() {
+            Some(cache) => cache.resolve_effort(profile.kind, &command, model.as_deref()),
+            None => agent_models::resolve_effort_support(profile.kind, &[], model.as_deref(), None),
+        };
+        let next_effort = agent_models::effective_effort(effort.as_deref(), &next_support);
+        let after = logic::Launching::new(
+            &profile.id,
+            &command,
+            model.as_deref(),
+            next_effort.as_deref(),
+            &instructions,
+            &format,
+        );
+        if (before != after || key_changed) && self.phase.is_busy() {
+            self.settings_pending = true;
+            self.styles = styles;
+            self.rebuild_card();
+            cx.notify();
+            return;
+        }
+        self.settings_pending = false;
+        let catalog_changed =
+            profile.kind != self.profile.kind || command != self.command || key_changed;
         self.profile_name = profile.name.clone().into();
         self.profile = profile;
         self.command = command;
         self.model = model;
+        self.effort = effort;
         self.api_key = api_key;
         self.instructions = instructions;
         self.format = format;
         self.styles = styles;
         self.missing_hint = tr().assistant_missing_hint(&self.command).into();
-        self.rebuild_card();
-        if !enabled {
-            self.close(cx);
+        if catalog_changed {
+            self.models_generation += 1;
+            self.models_loading = false;
+            self._models = Task::ready(());
+            self.model_picker.update(cx, |picker, cx| picker.close(cx));
         }
-        let after = self.launching();
+        self.sync_model_labels(cx);
+        self.rebuild_card();
         if before != after || key_changed {
             let used = self.settings_used || self.live.is_some() || self.phase.is_busy();
             let last_is_notice = self.settings_notice.is_some()
@@ -443,14 +736,23 @@ impl AgentPanel {
                 self.load_stored(!self.loaded, cx);
             }
             self.auto_attempted = None;
+            let notice_text = if before.profile != after.profile {
+                tr().assistant_notice_agent(&self.profile.name)
+            } else if logic::only_model_or_effort_changed(&before, &after) && !key_changed {
+                tr().assistant_notice_model(&self.model_summary())
+            } else {
+                tr().assistant_notice_settings.to_string()
+            };
             if notice {
-                let text = if before.profile != after.profile {
-                    tr().assistant_notice_agent(&self.profile.name)
-                } else {
-                    tr().assistant_notice_settings.to_string()
-                };
-                self.add_notice(text, cx);
+                self.add_notice(notice_text, cx);
                 self.settings_notice = self.messages.last().map(|message| message.id);
+                self.settings_notice_agent = before.profile != after.profile;
+            } else if last_is_notice
+                && (before.profile != after.profile || !self.settings_notice_agent)
+                && let Some(id) = self.settings_notice
+            {
+                self.settings_notice_agent = before.profile != after.profile;
+                self.replace_notice(id, notice_text, cx);
             }
             self.start_lookup(cx);
             self.maybe_restore(cx);

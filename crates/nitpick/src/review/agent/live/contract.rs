@@ -132,7 +132,14 @@ fn models(harness: &Harness) -> Check {
         }
         None => "no model configured (the harness default runs)".to_owned(),
     };
-    Ok(vec![format!("{} models", models.len()), listed])
+    let with_effort = models
+        .iter()
+        .filter(|entry| matches!(entry.effort, ::agent::EffortSupport::Known(ref opts) if !opts.is_empty()))
+        .count();
+    Ok(vec![
+        format!("{} models ({with_effort} with effort)", models.len()),
+        listed,
+    ])
 }
 
 fn hello(harness: &Harness, limits: Timeouts, report: &Report) -> Check {

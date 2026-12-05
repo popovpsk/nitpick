@@ -11,6 +11,7 @@ fn launch(kind: HarnessKind) -> Launch {
         command: "claude".into(),
         cwd: std::env::temp_dir(),
         model: None,
+        effort: None,
         resume: None,
         history: false,
         instructions: String::new(),

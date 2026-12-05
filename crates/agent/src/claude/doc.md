@@ -24,7 +24,8 @@ Not here: starting or killing the process (`session`, `process`), the instructio
   Bash,Read,Grep,Glob --disallowedTools Agent,Task,Workflow,AskUserQuestion,ExitPlanMode
   --permission-mode dontAsk --setting-sources user --strict-mcp-config --disable-slash-commands
   --settings <scratch>/settings.json --append-system-prompt-file <scratch>/instructions.md
-  [--model <m>]` and then `--session-id <uuid>` or `--resume=<id>`. Every flag repeats on resume:
+  [--model <m>] [--effort <e>]` and then `--session-id <uuid>` or `--resume=<id>`. Every flag
+  repeats on resume:
   none is restored from the session, except the system prompt (below). Not `--bare` (it breaks subscription login),
   `--permission-prompt-tool`, plan mode.
 - Environment added: `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`,
@@ -121,7 +122,9 @@ Not here: starting or killing the process (`session`, `process`), the instructio
   "request":{"subtype":"initialize"}}` on stdin and no prompt. The reply (about 0.3 s, no model
   call; live 2.1.330) is the `control_response` whose `request_id` matches, after
   `system/hook_*` frames; `response.response.models[]` has `value` (the id passed back with
-  `--model`), `displayName`, `description` and `resolvedModel`. The `default` entry is not
+  `--model`), `displayName`, `description`, `resolvedModel`, `supportsEffort` and
+  `supportedEffortLevels` (parsed into `EffortSupport::Known` when `supportsEffort` is true and
+  non-empty, else `Unsupported`). The `default` entry is not
   listed: the entry whose `resolvedModel` equals its own is marked `is_default`. The same reply
   carries an `account` object with the user's email: only `models` is read, nothing is logged
   or kept, and the fixture `fixtures/claude/models.jsonl` keeps only `models` and the version.

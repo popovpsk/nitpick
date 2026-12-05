@@ -56,8 +56,8 @@ tests (`../tests.rs`).
 }
 ```
 
-- `profile` is a nitpick profile id. A missing `command` or `model` falls back to the app's
-  settings for that profile, so an entry with only `profile` runs what nitpick would launch.
+- `profile` is a nitpick profile id. A missing `command`, `model` or `effort` falls back to the
+  app's settings for that profile, so an entry with only `profile` runs what nitpick would launch.
   For `openai` the command is the API address and `key` the API key (else the settings' key);
   its conversations go to `<report>/openai/sessions`.
   A `custom:` entry with a `command` that the app's settings lack is added in memory only.

@@ -14,10 +14,11 @@ calls).
 
 ## Files
 
-- `lib.rs` — the contract: `HarnessKind`, `AcpFlavor`, `Launch`, `ApiAccess`, `Event`,
-  `Entry`, `EntryRole`, `Outcome`, `Failure`, `FailureKind`, `Error`, `probe`; re-exports
-  `Session`, `models`, `api_models`, `shutdown_all` and `quit`. The app uses only these,
-  `prompt`, `brief`, `shown` and `api::DEFAULT_URL`.
+- `lib.rs` — the contract: `HarnessKind`, `AcpFlavor`, `Launch` (with optional `model` and
+  `effort`), `ApiAccess`, `Event` (including `EffortOptions`), `Entry`, `EntryRole`, `Outcome`,
+  `Failure`, `FailureKind`, `Error`, `probe`; re-exports `Session`, `Model`, `EffortOption`,
+  `EffortSupport`, `effort_label`, `api_effort_options`, `models`, `api_models`, `shutdown_all`
+  and `quit`. The app uses only these, `prompt`, `brief`, `shown` and `api::DEFAULT_URL`.
 - `process.rs` — command splitting, login-shell environment snapshot, environment merge and
   scrub, program lookup, `Invocation`, `Process` (spawn in a process group / job object, soft
   shutdown, stderr tail), the quit-time reaper (`reap`, `reaper_args`), `drain`, `probe_version`,
@@ -32,8 +33,10 @@ calls).
   `Command`, `driver_for`, `start_in`, the supervisor task; `start_task` for a session without
   a process (`api`).
 - `catalog.rs` — `models(kind, command)`, `api_models(url, key)` and the `Model` they return
-  (`id`, `name`, `description`, `is_default`); the per-harness question and its parsers
-  (`claude_models`, `acp_models`, `codex_models`, `pi_models`, `opencode_models`).
+  (`id`, `name`, `description`, `is_default`, `effort: EffortSupport` over `EffortOption`);
+  `effort_label`, `api_effort_options`, `pi_effort_options`, `parse_acp_effort`, the per-harness
+  question and its parsers (`claude_models`, `acp_models`, `codex_models`, `pi_models`,
+  `opencode_models`).
 - `prompt.rs` — system instructions (`instructions(language, disk_matches_head, user, format)`,
   `overview_format`, `is_instructions`), `updated_instructions` and `instructions_fingerprint`
   (what a resumed session is told when its instructions changed), the overview and update tasks

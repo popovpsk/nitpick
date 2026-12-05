@@ -20,6 +20,7 @@ fn launch() -> Launch {
         command: "claude".into(),
         cwd: PathBuf::from("/work/toy"),
         model: None,
+        effort: None,
         resume: None,
         history: false,
         instructions: "Be brief.".into(),
@@ -98,6 +99,26 @@ fn the_model_is_passed_only_when_set(#[case] model: Option<&str>, #[case] passed
     assert_eq!(position.is_some(), passed);
     if let Some(position) = position {
         assert_eq!(args[position + 1], model.unwrap());
+        assert_eq!(args[position + 2], "--session-id");
+    }
+}
+
+#[rstest]
+#[case::set(Some("high"), true)]
+#[case::padded(Some("  xhigh  "), true)]
+#[case::empty(Some(""), false)]
+#[case::blank(Some("   "), false)]
+#[case::none(None, false)]
+fn the_effort_is_passed_only_when_set(#[case] effort: Option<&str>, #[case] passed: bool) {
+    let launch = Launch {
+        effort: effort.map(str::to_owned),
+        ..launch()
+    };
+    let args = arguments(&launch, &SessionArg::New(ID.into()));
+    let position = args.iter().position(|arg| arg == "--effort");
+    assert_eq!(position.is_some(), passed);
+    if let Some(position) = position {
+        assert_eq!(args[position + 1], effort.unwrap().trim());
         assert_eq!(args[position + 2], "--session-id");
     }
 }

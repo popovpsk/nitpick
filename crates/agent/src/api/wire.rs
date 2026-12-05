@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use crate::catalog::Model;
+use crate::catalog::{EffortSupport, Model};
 use crate::{Failure, FailureKind};
 
 const MESSAGE_CHARS: usize = 400;
@@ -9,13 +9,17 @@ pub fn endpoint(base: &str, path: &str) -> String {
     format!("{}/{path}", base.trim().trim_end_matches('/'))
 }
 
-pub fn request_body(model: &str, messages: &[Value], tools: &Value) -> Value {
-    json!({
+pub fn request_body(model: &str, messages: &[Value], tools: &Value, effort: Option<&str>) -> Value {
+    let mut body = json!({
         "model": model,
         "messages": messages,
         "tools": tools,
         "stream": true,
-    })
+    });
+    if let Some(effort) = effort.map(str::trim).filter(|effort| !effort.is_empty()) {
+        body["reasoning_effort"] = Value::String(effort.to_owned());
+    }
+    body
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -364,6 +368,7 @@ pub fn models(body: &str) -> Result<Vec<Model>, String> {
             name: id.to_owned(),
             description: owner,
             is_default: false,
+            effort: EffortSupport::Unknown,
         });
     }
     Ok(models)
