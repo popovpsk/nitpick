@@ -6,6 +6,7 @@ pub mod language;
 pub mod line_map;
 pub mod markdown_edit;
 pub mod md_diff;
+pub mod moved;
 pub mod overview;
 pub mod svg;
 pub mod timestamp;
@@ -19,6 +20,7 @@ pub use language::language_override;
 pub use line_map::{
     Change, LineKind, LineMap, Side, Span, file_spans, line_maps, new_side_line, sub_patch,
 };
+pub use moved::{MovedBlock, MovedSpan};
 pub use svg::{SvgError, check_svg, svg_canvas};
 pub use timestamp::parse_timestamp;
 pub use tree::{
@@ -39,6 +41,8 @@ mod hidden_tests;
 mod markdown_edit_tests;
 #[cfg(test)]
 mod md_diff_tests;
+#[cfg(test)]
+mod moved_tests;
 #[cfg(test)]
 mod overview_tests;
 #[cfg(test)]

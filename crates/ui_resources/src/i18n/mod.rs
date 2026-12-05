@@ -172,6 +172,9 @@ pub struct Strings {
     pub unresolve: SharedString,
     pub ask_thread: SharedString,
     pub ask_thread_tip: SharedString,
+    pub copy_thread: SharedString,
+    pub copy_thread_tip: SharedString,
+    pub thread_copied: SharedString,
     pub resolved: SharedString,
     pub outdated: SharedString,
     pub new_comment: SharedString,
@@ -353,6 +356,14 @@ pub struct Strings {
 
     pub repositories_added_t: SharedString,
     pub viewed_progress_t: SharedString,
+    pub progress_blocks_t: SharedString,
+    pub progress_files_t: SharedString,
+    pub progress_changes_t: SharedString,
+    pub moved_to_t: SharedString,
+    pub moved_from_t: SharedString,
+    pub moved_to_lines_t: SharedString,
+    pub moved_from_lines_t: SharedString,
+    pub moved_edited: SharedString,
     pub zed_imported_t: SharedString,
     pub zed_import_failed_t: SharedString,
     pub shortcut_conflict_t: SharedString,
@@ -655,6 +666,43 @@ impl Strings {
             &self.viewed_progress_t,
             &[&viewed.to_string(), &total.to_string()],
         )
+    }
+
+    pub fn progress_blocks(&self, viewed: usize, total: usize) -> String {
+        fill(
+            &self.progress_blocks_t,
+            &[&viewed.to_string(), &total.to_string()],
+        )
+    }
+
+    pub fn progress_files(&self, viewed: usize, total: usize) -> String {
+        fill(
+            &self.progress_files_t,
+            &[&viewed.to_string(), &total.to_string()],
+        )
+    }
+
+    pub fn progress_changes(&self, viewed: usize, total: usize) -> String {
+        fill(
+            &self.progress_changes_t,
+            &[&viewed.to_string(), &total.to_string()],
+        )
+    }
+
+    pub fn moved_to(&self, target: &str) -> String {
+        fill(&self.moved_to_t, &[target])
+    }
+
+    pub fn moved_from(&self, source: &str) -> String {
+        fill(&self.moved_from_t, &[source])
+    }
+
+    pub fn moved_to_lines(&self, range: &str) -> String {
+        fill(&self.moved_to_lines_t, &[range])
+    }
+
+    pub fn moved_from_lines(&self, range: &str) -> String {
+        fill(&self.moved_from_lines_t, &[range])
     }
 
     pub fn zed_imported(&self, themes: &str) -> String {
@@ -1014,6 +1062,10 @@ mod tests {
                 &s.overview_block_t,
                 &s.overview_hidden_t,
                 &s.open_request_t,
+                &s.moved_to_t,
+                &s.moved_from_t,
+                &s.moved_to_lines_t,
+                &s.moved_from_lines_t,
             ] {
                 assert_eq!(template.matches("{}").count(), 1, "{lang:?}: {template}");
             }
@@ -1035,7 +1087,14 @@ mod tests {
                     assert_eq!(form.matches("{}").count(), 1, "{lang:?}: {template}");
                 }
             }
-            assert_eq!(s.viewed_progress_t.matches("{}").count(), 2, "{lang:?}");
+            for template in [
+                &s.viewed_progress_t,
+                &s.progress_blocks_t,
+                &s.progress_files_t,
+                &s.progress_changes_t,
+            ] {
+                assert_eq!(template.matches("{}").count(), 2, "{lang:?}: {template}");
+            }
         }
     }
 }

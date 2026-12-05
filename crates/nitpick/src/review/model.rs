@@ -9,7 +9,7 @@ use forge::ForgeKind;
 use git_repo::{ChangeStatus, ChangedFile, Comparison, DiffOptions, Repo};
 use gpui::SharedString;
 use gpui_component::diff::{DiffFile, DiffParseOptions};
-use review_core::{Change, FileStatus, FileTree, LineMap, TreeFile};
+use review_core::{Change, FileStatus, FileTree, LineMap, MovedBlock, TreeFile};
 
 const FULL_CONTEXT: u32 = 1_000_000;
 const SHORT_CONTEXT: u32 = 3;
@@ -156,6 +156,7 @@ pub struct LoadedReview {
     pub commit: Option<git_repo::Commit>,
     pub merge_base_sha: String,
     pub patch: String,
+    pub moved: Vec<MovedBlock>,
     parsed: RefCell<Option<(usize, DiffFile)>>,
     parsed_runs: RefCell<Option<PartCache>>,
 }
@@ -354,6 +355,17 @@ fn build_range(
         }
         aligned
     };
+    let sections: Vec<&str> = files
+        .iter()
+        .map(|file| {
+            if file.binary {
+                ""
+            } else {
+                patch.get(file.patch.clone()).unwrap_or("")
+            }
+        })
+        .collect();
+    let moved = review_core::moved::detect(&sections);
     let tree = Arc::new(FileTree::build(&tree_files(&files)));
     Ok(LoadedReview {
         base_sha: base,
@@ -369,6 +381,7 @@ fn build_range(
         commit: range.commit,
         merge_base_sha: range.merge_base_sha,
         patch,
+        moved,
         parsed: RefCell::new(None),
         parsed_runs: RefCell::new(None),
     })

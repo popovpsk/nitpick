@@ -51,7 +51,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   `BlockHeading`), the navigation entries and the current block, opening a block from the
   card (`open_block`), and the card's summary pushed to the panel (`overview_card`,
   `OverviewCard`, `StoredContext`).
-- `diff_panel_tests.rs` — where the tree header drops the count and shrinks the bar.
+- `diff_panel_tests.rs` — where the tree header drops the count and shrinks the bar, and
+  `ProgressSummary` display, fill percentage and breakdown lines.
 - `diff_panel.rs` — the review header (branch pickers with pull buttons, the MR, or the work
   tree; the commits button), the viewed progress widget the tree header shows
   (`render_viewed_progress`), the file toolbar (change and file navigation, the shown file's
@@ -83,8 +84,10 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   once per 100 ms batch. A picture that failed for a temporary reason is tried again the
   next time discussions load; any other failure (401 from a sign-in-only GitLab, not a
   picture) stays initials until the next launch, logged once.
-- `comments.rs` — discussion cards and the composer as `Diff` annotations, also used on the
-  sheet. Remote markdown (notes, the description) goes through `remote_markdown`: a text that
+- `comments.rs` — discussion cards, moved-code jump hints (`render_moved_hint`, `moved_hint_label`)
+  and the composer as `Diff` annotations, also used on the sheet; `format_thread_for_copy` formats
+  a discussion thread with its file, line, commit (flagging outdated heads) and notes for clipboard
+  copy. Remote markdown (notes, the description) goes through `remote_markdown`: a text that
   is not `review_core::md_diff::is_shallow` is replaced by a short notice (gpui-base parses
   every text again on a 512 KiB thread, where deep nesting overflows the stack and ends the app;
   the check scans without allocating, and a static notice keeps render free of allocations;
@@ -138,7 +141,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   `general_threads` precompute the rows, again when the setting changes; it opens on General when there is no
   code thread, and on Description when there is no comment at all, until the user picks a tab
   (`comments_tab_chosen`); from then on it opens on that tab for this review.
-- `review_tests.rs` — comment times in a fixed time zone; which file Viewed advances to.
+- `review_tests.rs` — comment times in a fixed time zone, which file Viewed advances to,
+  `format_thread_for_copy`, `moved_hint_label` and overview collapse carry-over.
 - `comment_list_tests.rs` — previews and row order in each sort.
 - `note_actions.rs` — `NoteEdit` and edit / delete (a danger confirm dialog) of the user's
   own notes, then a discussion reload; a resolve toggle is busy per thread (`resolving`) so a
@@ -313,9 +317,19 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   does, instead of the top of the file. Wrapping (`wrap_lines`): split
   view only (the default, as before), always, or never; with no wrapping in split view each
   column clips and both scroll together.
-- Progress reset: the tree header's progress opens a menu with "Reset viewed progress…"; after a
-  confirmation every viewed tracked file of the review (the ones the progress counts) is unmarked and forgotten as "kept unviewed",
+- Progress (`ProgressSummary`, `render_viewed_progress`): shows viewed/total tracked files on the
+  Files tab and completed/total tracked sections on the Blocks tab, with the bar filling smoothly
+  by viewed runs (`changes_progress`) so partial progress inside a block or file moves the bar and
+  all views reach 100% together. The tooltip and the dropdown menu (above "Reset viewed progress…")
+  list blocks (when a block layout exists), files and changes (when runs differ from file count);
+  after confirmation reset unmarks every viewed tracked file and forgets it as "kept unviewed",
   so auto-mark works on them again.
+- Moved-code hints (`LoadedReview::moved`, computed off the UI thread by `review_core::moved::detect`
+  over non-binary sections of the displayed patch): attached as `DiffAnnotation::line` entries
+  (`moved-from` on `Original` at `from.end`, `moved-to` on `Modified` at `to.end`) so each hint sits
+  under the moved block on its own side without splitting the code or altering the patch. Clicking
+  a hint jumps straight to the counterpart via `jump_to_moved` → `open_target` (widening a scoped
+  view when needed and staying inside a single-commit view).
 - What a branch review shows is `git_repo::Repo::compare`: the merge base of the source with
   the target and the target's upstream, so commits the target gained since never show up.
   A merge request shows the host's diff refs: GitLab reports the merge base (`base_sha`), so
@@ -333,7 +347,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   Resolve/Unresolve only with a `resolve_id` (GitHub: a review thread the viewer may toggle,
   from GraphQL; none when GraphQL failed), so no button is shown that cannot work; "Ask" (the
   assistant, only while it is enabled) puts the thread into the assistant's input (see
-  `agent/doc.md`, "Question about a comment thread"). GitHub
+  `agent/doc.md`, "Question about a comment thread"); "Copy" (`copy_thread`, always available on an
+  expanded card) copies the whole thread with file, line, commit (and current head if outdated),
+  review reference/status and all replies to the clipboard. GitHub
   accepts a line comment only inside its own diff hunks, so for it a line farther than
   `ForgeKind::comment_context` from a change (`LineMap::near_change`) opens no composer and
   says the line cannot be commented on. The UI names a request by `Request::reference` (`!5` / `#5`).

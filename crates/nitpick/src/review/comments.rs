@@ -58,6 +58,12 @@ pub fn render_annotation(
             .py_1p5()
             .child(render_composer(view, cx))
             .into_any_element(),
+        ElementId::NamedInteger(name, ix) if name.as_ref() == "moved-from" => {
+            render_moved_hint(view, *ix as usize, true, cx)
+        }
+        ElementId::NamedInteger(name, ix) if name.as_ref() == "moved-to" => {
+            render_moved_hint(view, *ix as usize, false, cx)
+        }
         _ => div().into_any_element(),
     }
 }
@@ -78,6 +84,7 @@ pub(super) fn render_discussion(
     let reply_view = view.clone();
     let resolve_view = view.clone();
     let ask_view = view.clone();
+    let copy_view = view.clone();
     let can_ask = settings(cx).agent.enabled;
     let collapsed = view.read(cx).thread_collapsed(discussion);
     let resolving = discussion
@@ -258,6 +265,17 @@ pub(super) fn render_discussion(
                             }),
                     )
                 })
+                .child(
+                    Button::new(ElementId::NamedInteger("copy-thread".into(), ix as u64))
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(Icons::Copy))
+                        .label(s.copy_thread.clone())
+                        .tooltip(s.copy_thread_tip.clone())
+                        .on_click(move |_, _, cx| {
+                            copy_view.update(cx, |this, cx| this.copy_thread(ix, cx));
+                        }),
+                )
                 .when(resolved, |el| {
                     el.child(Tag::success().small().child(s.resolved.clone()))
                 }),
@@ -642,4 +660,216 @@ pub fn opens_in_browser(url: &str) -> bool {
         .split_once(':')
         .map(|(scheme, _)| scheme.to_ascii_lowercase());
     matches!(scheme.as_deref(), Some("http" | "https" | "mailto"))
+}
+
+pub(super) fn moved_hint_label(
+    to_destination: bool,
+    same_file: bool,
+    target_path: &str,
+    start: u32,
+    end: u32,
+    s: &ui_resources::i18n::Strings,
+) -> String {
+    let range = if start == end {
+        start.to_string()
+    } else {
+        format!("{start}\u{2013}{end}")
+    };
+    if same_file {
+        if to_destination {
+            s.moved_to_lines(&range)
+        } else {
+            s.moved_from_lines(&range)
+        }
+    } else {
+        let target = format!("{target_path}:{range}");
+        if to_destination {
+            s.moved_to(&target)
+        } else {
+            s.moved_from(&target)
+        }
+    }
+}
+
+fn render_moved_hint(
+    view: &Entity<ReviewView>,
+    ix: usize,
+    to_destination: bool,
+    cx: &App,
+) -> AnyElement {
+    let this = view.read(cx);
+    let Some(review) = this.review.as_ref() else {
+        return div().into_any_element();
+    };
+    let Some(&block) = review.moved.get(ix) else {
+        return div().into_any_element();
+    };
+    let Some(label) = this.moved_label(ix, to_destination) else {
+        return div().into_any_element();
+    };
+    let s = tr();
+    let theme = cx.theme();
+    let jump_view = view.clone();
+    let tip = label.clone();
+    let id = if to_destination {
+        ElementId::NamedInteger("moved-jump-to".into(), ix as u64)
+    } else {
+        ElementId::NamedInteger("moved-jump-from".into(), ix as u64)
+    };
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .items_center()
+        .gap_1p5()
+        .child(
+            h_flex()
+                .id(id)
+                .min_w_0()
+                .max_w_full()
+                .overflow_hidden()
+                .items_center()
+                .gap_1()
+                .px_1p5()
+                .py_0p5()
+                .rounded(theme.radius)
+                .cursor_pointer()
+                .text_xs()
+                .text_color(theme.foreground)
+                .hover(|style| style.bg(theme.secondary))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .child(
+                    Icon::new(if to_destination {
+                        Icons::ArrowRight
+                    } else {
+                        Icons::ArrowLeft
+                    })
+                    .xsmall()
+                    .flex_none()
+                    .text_color(theme.muted_foreground),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(label),
+                )
+                .on_click(move |_, window, cx| {
+                    jump_view.update(cx, |this, cx| {
+                        this.jump_to_moved(ix, to_destination, window, cx)
+                    });
+                }),
+        )
+        .when(block.edited, |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(s.moved_edited.clone()),
+            )
+        })
+        .into_any_element()
+}
+
+pub(super) fn format_thread_for_copy(
+    discussion: &DiscussionView,
+    request_ref: Option<&str>,
+    current_head: Option<&str>,
+) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    if let Some(pos) = discussion.position.as_ref() {
+        let new_path = pos.new_path.as_deref().filter(|p| !p.is_empty());
+        let old_path = pos.old_path.as_deref().filter(|p| !p.is_empty());
+        match (pos.new_line, pos.old_line) {
+            (Some(new_line), Some(old_line)) => {
+                if let Some(path) = new_path.or(old_path) {
+                    if old_line != new_line {
+                        let _ = writeln!(out, "File: `{path}:{new_line}` (old line {old_line})");
+                    } else {
+                        let _ = writeln!(out, "File: `{path}:{new_line}`");
+                    }
+                }
+            }
+            (Some(new_line), None) => {
+                if let Some(path) = new_path.or(old_path) {
+                    let _ = writeln!(out, "File: `{path}:{new_line}`");
+                }
+            }
+            (None, Some(old_line)) => {
+                if let Some(path) = old_path.or(new_path) {
+                    let _ = writeln!(out, "File: `{path}:{old_line}` (old)");
+                }
+            }
+            (None, None) => {
+                if let Some(path) = new_path.or(old_path) {
+                    let _ = writeln!(out, "File: `{path}`");
+                }
+            }
+        }
+    }
+    let pos_head = discussion
+        .position
+        .as_ref()
+        .and_then(|p| p.head_sha.as_deref())
+        .filter(|sha| !sha.is_empty());
+    let cur_head = current_head.filter(|sha| !sha.is_empty());
+    match (pos_head, cur_head) {
+        (Some(ph), Some(ch)) if ph != ch => {
+            let _ = writeln!(out, "Commit: `{ph}` (outdated; current head `{ch}`)");
+        }
+        (Some(ph), _) => {
+            let _ = writeln!(out, "Commit: `{ph}`");
+        }
+        (None, Some(ch)) => {
+            let _ = writeln!(out, "Commit: `{ch}`");
+        }
+        (None, None) => {}
+    }
+    let status = if discussion.resolved {
+        "resolved"
+    } else {
+        "open"
+    };
+    match request_ref.filter(|r| !r.is_empty()) {
+        Some(reference) => {
+            let _ = writeln!(out, "Review: {reference} ({status})");
+        }
+        None => {
+            let _ = writeln!(out, "Status: {status}");
+        }
+    }
+    for note in &discussion.notes {
+        out.push('\n');
+        let author = note.author.trim();
+        let username = note.username.trim();
+        let created = note.created_at.trim();
+        let who = match (author.is_empty(), username.is_empty()) {
+            (false, false) => format!("{author} (@{username})"),
+            (true, false) => format!("@{username}"),
+            (false, true) => author.to_owned(),
+            (true, true) => String::new(),
+        };
+        match (who.is_empty(), created.is_empty()) {
+            (false, false) => {
+                let _ = writeln!(out, "{who} · {created}:");
+            }
+            (false, true) => {
+                let _ = writeln!(out, "{who}:");
+            }
+            (true, false) => {
+                let _ = writeln!(out, "{created}:");
+            }
+            (true, true) => {}
+        }
+        out.push_str(note.body.trim());
+        out.push('\n');
+    }
+    out.trim_end().to_owned()
 }

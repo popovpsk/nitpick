@@ -101,7 +101,7 @@ impl ReviewView {
                 })
             })
             .flatten();
-        self.refresh_header_text();
+        self.refresh_header_text(cx);
         let commits = self.render_commits_button(cx);
         let theme = cx.theme();
         let mut left = h_flex().flex_1().min_w_0().gap_2().items_center();
@@ -314,16 +314,16 @@ impl ReviewView {
         fit: ProgressFit,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        self.refresh_header_text();
-        let (progress_label, progress_tooltip) = self
-            .header_text
-            .as_ref()
-            .map(|text| (text.progress.clone(), text.progress_tooltip.clone()))
-            .unwrap_or_default();
+        let text = self.header_text.as_ref()?;
+        let summary = text.summary();
+        let progress_label = text.progress.clone();
+        let progress_tooltip = text.progress_tooltip.clone();
+        let progress_lines = text.progress_lines.clone();
         let theme = cx.theme();
-        let (viewed, total) = self.progress();
+        let (_, total) = summary.display();
         (total > 0).then(|| {
-            let complete = viewed == total;
+            let complete = summary.complete();
+            let percent = summary.bar_percent();
             let view = cx.entity();
             Button::new("viewed-progress")
                 .ghost()
@@ -348,13 +348,19 @@ impl ReviewView {
                             ProgressBar::new("viewed-progress-bar")
                                 .xsmall()
                                 .w(fit.bar)
-                                .value(viewed as f32 * 100. / total as f32)
+                                .value(percent)
                                 .when(complete, |bar| bar.color(theme.success)),
                         ),
                 )
                 .tooltip(progress_tooltip)
-                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
                     let view = view.clone();
+                    for line in progress_lines.iter() {
+                        menu = menu.label(line.clone());
+                    }
+                    if !progress_lines.is_empty() {
+                        menu = menu.separator();
+                    }
                     menu.item(
                         PopupMenuItem::new(tr().reset_progress_ellipsis.clone())
                             .icon(Icon::new(Icons::RotateCcw))
@@ -367,14 +373,36 @@ impl ReviewView {
         })
     }
 
-    fn refresh_header_text(&mut self) {
-        let (viewed, total) = self.progress();
+    pub(super) fn cached_progress(&mut self, cx: &App) -> ProgressSummary {
+        match self.header_text.as_ref() {
+            Some(text) => text.summary(),
+            None => {
+                self.refresh_header_text(cx);
+                self.header_text
+                    .as_ref()
+                    .map_or_else(|| self.progress_summary(cx), HeaderText::summary)
+            }
+        }
+    }
+
+    pub(super) fn moved_label(&self, ix: usize, to_destination: bool) -> Option<SharedString> {
+        let (to_label, from_label) = self.header_text.as_ref()?.moved_labels.get(ix)?;
+        Some(if to_destination {
+            to_label.clone()
+        } else {
+            from_label.clone()
+        })
+    }
+
+    fn refresh_header_text(&mut self, cx: &App) {
+        let summary = self.progress_summary(cx);
         let commits = self
             .review
             .as_ref()
             .map_or(0, |review| review.commits.len());
-        let review = self.review.as_ref().map_or(std::ptr::null(), Rc::as_ptr);
-        let key = (viewed, total, commits, review, ui_resources::i18n::active());
+        let has_review = self.review.is_some();
+        let lang = ui_resources::i18n::active();
+        let key = (summary, commits, self.install_generation, has_review, lang);
         if self
             .header_text
             .as_ref()
@@ -383,16 +411,32 @@ impl ReviewView {
             return;
         }
         let s = tr();
+        let moved_key = (self.install_generation, has_review, lang);
+        let moved_labels = match self.header_text.as_ref() {
+            Some(prev) if prev.moved_key == moved_key => prev.moved_labels.clone(),
+            _ => Rc::new(build_moved_labels(self.review.as_deref(), s)),
+        };
         let commits_tooltip = match (&self.source, &self.review) {
             (ReviewSource::Branches { .. }, Some(review)) => s
                 .merge_base(short_sha(&review.merge_base_sha), commits)
                 .into(),
             _ => s.pick_commit.clone(),
         };
+        let (viewed, total) = summary.display();
+        let lines = summary.lines(s);
+        let tooltip: SharedString = lines
+            .iter()
+            .map(SharedString::as_ref)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into();
         self.header_text = Some(HeaderText {
             key,
+            moved_key,
+            moved_labels,
             progress: format!("{viewed}/{total}").into(),
-            progress_tooltip: s.viewed_progress(viewed, total).into(),
+            progress_tooltip: tooltip,
+            progress_lines: Rc::new(lines),
             commits: s.commits_count(commits).into(),
             commits_tooltip,
         });
@@ -1056,18 +1100,128 @@ const GUTTER_DIGITS: f32 = 5.;
 const SPLIT_HANDLE: f32 = 8.;
 const SPLIT_GRIP: f32 = 2.;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ProgressSummary {
+    pub files: (usize, usize),
+    pub changes: (usize, usize),
+    pub blocks: Option<(usize, usize)>,
+    pub show_blocks: bool,
+}
+
+impl ProgressSummary {
+    pub(super) fn display(self) -> (usize, usize) {
+        if self.show_blocks
+            && let Some(blocks) = self.blocks
+        {
+            return blocks;
+        }
+        self.files
+    }
+
+    pub(super) fn complete(self) -> bool {
+        let (viewed, total) = self.display();
+        total > 0 && viewed == total
+    }
+
+    pub(super) fn bar_percent(self) -> f32 {
+        if self.complete() {
+            return 100.;
+        }
+        let (viewed, total) = if self.changes.1 > 0 {
+            self.changes
+        } else {
+            self.display()
+        };
+        if total == 0 {
+            0.
+        } else {
+            (viewed as f32 * 100. / total as f32).clamp(0., 100.)
+        }
+    }
+
+    pub(super) fn lines(self, s: &ui_resources::i18n::Strings) -> Vec<SharedString> {
+        let (fd, ft) = self.files;
+        let (cd, ct) = self.changes;
+        let show_changes = ct > 0 && self.changes != self.files;
+        if let Some((bd, bt)) = self.blocks {
+            let mut out = vec![
+                s.progress_blocks(bd, bt).into(),
+                s.progress_files(fd, ft).into(),
+            ];
+            if show_changes {
+                out.push(s.progress_changes(cd, ct).into());
+            }
+            return out;
+        }
+        if show_changes {
+            vec![
+                s.progress_files(fd, ft).into(),
+                s.progress_changes(cd, ct).into(),
+            ]
+        } else {
+            vec![s.viewed_progress(fd, ft).into()]
+        }
+    }
+}
+
+fn build_moved_labels(
+    review: Option<&LoadedReview>,
+    s: &ui_resources::i18n::Strings,
+) -> Vec<(SharedString, SharedString)> {
+    let Some(review) = review else {
+        return Vec::new();
+    };
+    review
+        .moved
+        .iter()
+        .map(|block| {
+            let same_file = block.from.file == block.to.file;
+            let to_path = review
+                .files
+                .get(block.to.file)
+                .map_or("", |file| file.path.as_ref());
+            let from_path = review
+                .files
+                .get(block.from.file)
+                .map_or("", |file| file.old_path.as_ref());
+            let to_label: SharedString = comments::moved_hint_label(
+                true,
+                same_file,
+                to_path,
+                block.to.start,
+                block.to.end,
+                s,
+            )
+            .into();
+            let from_label: SharedString = comments::moved_hint_label(
+                false,
+                same_file,
+                from_path,
+                block.from.start,
+                block.from.end,
+                s,
+            )
+            .into();
+            (to_label, from_label)
+        })
+        .collect()
+}
+
 pub(super) struct HeaderText {
-    key: (
-        usize,
-        usize,
-        usize,
-        *const LoadedReview,
-        ui_resources::i18n::Lang,
-    ),
+    key: (ProgressSummary, usize, u64, bool, ui_resources::i18n::Lang),
+    moved_key: (u64, bool, ui_resources::i18n::Lang),
+    moved_labels: Rc<Vec<(SharedString, SharedString)>>,
     progress: SharedString,
     progress_tooltip: SharedString,
+    progress_lines: Rc<Vec<SharedString>>,
     commits: SharedString,
     commits_tooltip: SharedString,
+}
+
+impl HeaderText {
+    fn summary(&self) -> ProgressSummary {
+        self.key.0
+    }
 }
 
 pub(super) struct FileLabel {

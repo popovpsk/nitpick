@@ -741,6 +741,58 @@ impl ReviewView {
         self.block_mode() && self.overview.outdated
     }
 
+    pub(super) fn blocks_progress(&self, cx: &App) -> Option<(usize, usize)> {
+        if self.block_mode() {
+            let mut viewed = 0;
+            let mut total = 0;
+            for (ix, section) in self.overview.sections.iter().enumerate() {
+                let mut has_tracked = false;
+                let mut all_viewed = true;
+                for &file in section.tree.file_order() {
+                    if !self.is_tracked(file) {
+                        continue;
+                    }
+                    has_tracked = true;
+                    if !self.entry_viewed(Some(ix), file) {
+                        all_viewed = false;
+                    }
+                }
+                if has_tracked {
+                    total += 1;
+                    if all_viewed {
+                        viewed += 1;
+                    }
+                }
+            }
+            return (total > 0).then_some((viewed, total));
+        }
+        if !settings(cx).blocks_tab_visible() || self.blocks_available() != BlocksAvailable::Yes {
+            return None;
+        }
+        let layout = self.overview.layout.as_ref()?;
+        let mut viewed = 0;
+        let mut total = 0;
+        for placements in layout
+            .blocks
+            .iter()
+            .map(|placed| placed.files.as_slice())
+            .chain(std::iter::once(layout.deleted.as_slice()))
+            .chain(std::iter::once(layout.rest.as_slice()))
+        {
+            if !placements
+                .iter()
+                .any(|placement| self.is_tracked(placement.file))
+            {
+                continue;
+            }
+            total += 1;
+            if self.placements_complete(placements) {
+                viewed += 1;
+            }
+        }
+        (total > 0).then_some((viewed, total))
+    }
+
     pub(super) fn rebuild_sections(&mut self, cx: &App) {
         self.overview.sections.clear();
         self.overview.entries.clear();

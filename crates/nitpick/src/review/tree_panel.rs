@@ -383,7 +383,7 @@ impl ReviewView {
         let results = self.render_search_results(cx);
         let blocks_empty =
             results.is_none() && blocks_tab && available == BlocksAvailable::NoOverview;
-        let (viewed, total) = self.progress();
+        let (viewed, total) = self.cached_progress(cx).display();
         let label_chars = digits(viewed) + digits(total) + 1;
         let fit = ProgressFit::for_width(px(self.tree_width), window.rem_size(), label_chars);
         let progress = self.render_viewed_progress(fit, cx);

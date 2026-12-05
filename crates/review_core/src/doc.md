@@ -109,6 +109,12 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   `inject_marks`.
 - `md_diff_tests.rs` — block splitting, definitions and front matter, hostile documents, alignment, list
   renumbering, where word marks may go.
+- `moved.rs` — cross-file and within-file moved-code detection (`detect(sections)` →
+  `Vec<MovedBlock>` of `MovedSpan { file, start, end }` pairs and `edited` flag): language-agnostic
+  matching of non-empty trimmed lines across removed/added runs.
+- `moved_tests.rs` — exact cross-file move with re-indentation, edited moves, same-file moves
+  across hunks, in-place re-indentation ignored, small/trivial and repetitive boilerplate ignored,
+  split moves, unrelated edge lines not absorbed.
 - `overview.rs` — the assistant's overview: `Module` (the switchable parts: `id` for settings,
   `tag` for a module with entries of its own, `enabled` from the disabled list), `Depth`,
   `ImpactKind` (the built-in labels), `CustomLabel`, `Format` (the enabled modules, built-in
@@ -332,6 +338,17 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   unrelated sets the button's count, taken over this review only, does not show), does not parse, does not hide its
   own path, names a path outside the review, or would hide every tracked file; a path already
   hidden reports `Hidden`; otherwise it counts the tracked files the pattern would hide.
+- Moved-code detection (`moved::detect`): extracts non-empty whitespace-trimmed lines from removed
+  and added runs of every file section using `line_map::parse_hunk_header` (capped at
+  `MAX_INDEXED_LINES` = 50 000 lines, saturating line increments on malformed headers), first
+  cancels exact matches within the same `(file, change_id)` so identical blocks re-indented in
+  place cannot criss-cross match, indexes 3-line windows on remaining added runs (skipping seeds
+  with over 8 occurrences so repetitive boilerplate stays linear and quiet), claims maximal exact
+  matches longest-first (breaking ties by total candidate lines for the run pair), merges monotonic
+  adjacent matches within the same run pair (gap ≤ 4) and bridges small local edits while keeping
+  ≥ 70% matched lines, steps outward up to 2 adjacent lines per side with symmetric multiset token
+  similarity (`lines_similar`, capped at 128 tokens per line), and reports blocks with at least 4
+  matched lines and 60 non-whitespace characters.
 
 ## Decisions
 

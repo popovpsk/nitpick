@@ -645,7 +645,7 @@ pub fn sub_patch(section: &str, keep: &[usize], context: u32) -> String {
     out
 }
 
-fn parse_hunk_header(line: &str) -> Option<((u32, u32), (u32, u32))> {
+pub(crate) fn parse_hunk_header(line: &str) -> Option<((u32, u32), (u32, u32))> {
     let rest = line.strip_prefix("@@ -")?;
     let (ranges, _) = rest.split_once(" @@")?;
     let (old, new) = ranges.split_once(" +")?;

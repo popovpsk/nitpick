@@ -35,9 +35,9 @@ use anyhow::anyhow;
 use forge::ForgeKind;
 use git_repo::{PullOutcome, Repo};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, ListAlignment, ListState, Pixels, SharedString, Subscription, Task,
-    UniformListScrollHandle, Window, actions, px,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, ClipboardItem, Context, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable, ListAlignment, ListState, Pixels, SharedString,
+    Subscription, Task, UniformListScrollHandle, Window, actions, px,
 };
 use gpui_component::{
     ActiveTheme as _, Theme, WindowExt as _,
@@ -690,6 +690,37 @@ impl ReviewView {
                 .count(),
             order.len(),
         )
+    }
+
+    fn changes_progress(&self) -> (usize, usize) {
+        let mut viewed = 0;
+        let mut total = 0;
+        for &file in &self.nav_order {
+            let marks = self.runs_viewed.get(file).map(Vec::as_slice).unwrap_or(&[]);
+            if marks.is_empty() {
+                total += 1;
+                if self.viewed.get(file).copied().unwrap_or(false) {
+                    viewed += 1;
+                }
+            } else {
+                total += marks.len();
+                viewed += marks.iter().filter(|&&mark| mark).count();
+            }
+        }
+        (viewed, total)
+    }
+
+    fn progress_summary(&self, cx: &App) -> diff_panel::ProgressSummary {
+        let files = self.progress();
+        let changes = self.changes_progress();
+        let blocks = self.blocks_progress(cx);
+        let show_blocks = self.block_mode() && blocks.is_some();
+        diff_panel::ProgressSummary {
+            files,
+            changes,
+            blocks,
+            show_blocks,
+        }
     }
 
     pub fn repo_root(&self) -> &std::path::Path {
@@ -1746,7 +1777,10 @@ impl ReviewView {
     }
 
     pub fn viewed_count(&self) -> usize {
-        self.progress().0
+        self.nav_order
+            .iter()
+            .filter(|&&f| self.viewed.get(f).copied().unwrap_or(false) || self.file_partial(f))
+            .count()
     }
 
     pub fn reset_progress(&mut self, cx: &mut Context<Self>) {
@@ -2211,15 +2245,52 @@ impl ReviewView {
                 return;
             }
         };
-        if self.current_file != Some(target.file) {
-            self.show_file(target.file, cx);
+        self.open_target(target.file, target.scroll, window, cx);
+    }
+
+    pub fn jump_to_moved(
+        &mut self,
+        ix: usize,
+        to_destination: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(review) = self.review.as_ref() else {
+            return;
+        };
+        let Some(&block) = review.moved.get(ix) else {
+            return;
+        };
+        let (span, side) = if to_destination {
+            (block.to, Side::New)
+        } else {
+            (block.from, Side::Old)
+        };
+        self.open_target(span.file, Some((side, span.start)), window, cx);
+    }
+
+    fn open_target(
+        &mut self,
+        file: usize,
+        scroll: Option<(Side, u32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(review) = self.review.clone() else {
+            return;
+        };
+        if file >= review.files.len() {
+            return;
         }
-        if target.scroll.is_some() {
+        if self.current_file != Some(file) {
+            self.show_file(file, cx);
+        }
+        if scroll.is_some() {
             self.show_markdown_code(cx);
         }
         self.focus_diff(window, cx);
-        if let Some((side, line)) = target.scroll {
-            let path = review.files[target.file].path.clone();
+        if let Some((side, line)) = scroll {
+            let path = review.files[file].path.clone();
             let side = match side {
                 Side::New => DiffSide::Modified,
                 Side::Old => DiffSide::Original,
@@ -2397,6 +2468,22 @@ impl ReviewView {
         });
     }
 
+    pub fn copy_thread(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(discussion) = self.discussions.get(ix) else {
+            return;
+        };
+        let request_ref = self.mr.as_ref().map(|mr| mr.request.reference());
+        let current_head = self
+            .mr
+            .as_ref()
+            .map(|mr| mr.refs.head_sha.as_str())
+            .or_else(|| self.review.as_ref().map(|review| review.head_sha.as_str()));
+        let text =
+            comments::format_thread_for_copy(discussion, request_ref.as_deref(), current_head);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.notify(Notification::info(tr().thread_copied.clone()), cx);
+    }
+
     pub fn thread_collapsed(&self, discussion: &DiscussionView) -> bool {
         let replying = matches!(
             self.composer.as_ref().map(|c| &c.target),
@@ -2475,6 +2562,28 @@ impl ReviewView {
                 && position.path() == &path
             {
                 placed.push((ElementId::from(("draft", 0usize)), position.clone()));
+            }
+            for (ix, block) in review.moved.iter().enumerate() {
+                if block.from.file == file {
+                    placed.push((
+                        ElementId::from(("moved-from", ix)),
+                        DiffLinePosition::new(
+                            path.clone(),
+                            DiffSide::Original,
+                            block.from.end as usize,
+                        ),
+                    ));
+                }
+                if block.to.file == file {
+                    placed.push((
+                        ElementId::from(("moved-to", ix)),
+                        DiffLinePosition::new(
+                            path.clone(),
+                            DiffSide::Modified,
+                            block.to.end as usize,
+                        ),
+                    ));
+                }
             }
         }
         let annotations = placed
