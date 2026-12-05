@@ -114,10 +114,10 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   `ImpactKind` (the built-in labels), `CustomLabel`, `Format` (the enabled modules, built-in
   labels and custom labels the prompt asks for and `parse` reads, the `dormant` ids of custom
   labels that are configured but off, and `prompted` without them), `label_id_valid` /
-  `label_id_reserved`, `Impact`, `parse` (text → `Overview`: `gist`, the whole change's
-  `impacts`, `Block`s with their impacts and `Link`s, `HiddenCandidate`s), `resolve` (an
-  `Overview` over `FileInput`s → `Layout`: `PlacedBlock`s, the deleted files no block claims
-  and the rest as `Placement`s), `match_files` (the path rule `diff:` links and blocks share),
+  `label_id_reserved`, `Impact`, `Link::format`, `is_ok` (`@ok` confirmation check), `parse` (text → `Overview`: `gist`, the whole change's
+  `impacts`, `Block`s with their impacts and `Link`s, `HiddenCandidate`s), `resolve` and `audit` (an
+  `Overview` over `FileInput`s → `Layout` / `Audit`: `PlacedBlock`s, the deleted files no block claims,
+  the rest as `Placement`s, omitted empty blocks and unmatched links), `match_files` (the path rule `diff:` links and blocks share),
   `fits_one_block` (the no-blocks threshold), `check_hidden` (whether a candidate's pattern
   may be offered), `clip`, the block size hint and the threshold.
 - `overview_tests.rs` — the example, introductions and fences, lenient headers, `diff:` and
@@ -318,7 +318,9 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   below it. Each atom goes to the most precise claim (range, then file, then folder), ties to
   the earlier block; atoms of a deleted file (`FileInput::deleted`) nobody claims are
   `Layout::deleted`, other atoms nobody claims are the rest; hidden files are not laid out
-  (listed in `Layout::hidden`). A block keeps only files it got atoms of, a block without atoms
+  (listed in `Layout::hidden`). `audit` returns the same `Layout` together with `empty_blocks`
+  (blocks that received no atoms) and deduplicated `unmatched_links` (links whose targets or
+  ranges matched no tracked atom); `is_ok` matches a single non-empty, non-fence `@ok` line. A block keeps only files it got atoms of, a block without atoms
   is left out, so every run of every tracked file is in exactly one block, the deleted list or
   the rest. A `PlacedBlock`'s `added` and `removed` count its atoms' lines (a run's added and
   removed lines; a whole-file atom: the file's `+`/`-`). There is no size limit on a block:

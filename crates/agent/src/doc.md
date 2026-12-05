@@ -39,8 +39,9 @@ calls).
   `opencode_models`).
 - `prompt.rs` — system instructions (`instructions(language, disk_matches_head, user, format)`,
   `overview_format`, `is_instructions`), `updated_instructions` and `instructions_fingerprint`
-  (what a resumed session is told when its instructions changed), the overview and update tasks
-  (`overview_task`, `update_task`, `local_update_task`, their first-line markers), `with_brief`,
+  (what a resumed session is told when its instructions changed), the overview, update and
+  self-review tasks (`overview_task`, `update_task`, `local_update_task`, `review_task`, their
+  first-line markers), `with_brief`,
   `with_new_comments`, `selection_link` / `agent_selection_link`, `comment_marker` /
   `agent_comment_marker` (the input's and the agent's form of a marker), `question_with` over
   `Attachment`s (a selection or a thread with the marker that heads its block),
@@ -224,7 +225,7 @@ sessions without the login shell.
 - Every value that comes from the repository or the forge sits between
   `<<< untrusted: <label> >>>` and `<<< end untrusted >>>` lines: the change header (reference,
   title, URL, author, state, branch names), description, commit list, file lists (changed,
-  hidden, viewed) and comments with their positions. Every other line of a brief is written by
+  hidden, update delta), overview layout diagnostics and comments with their positions. Every other line of a brief is written by
   Nitpick (headings, counts, the kind, the "files on disk" statement, the git commands, overflow
   notices); the preamble says so, and a test checks it. `<<<` and `>>>` inside any rendered
   content become `‹‹‹` and `›››`, so content cannot produce a boundary; the markers are fixed,
@@ -258,7 +259,9 @@ sessions without the login shell.
   block, cutting an idea being the worst mistake and a too-big block acceptable; the size hint
   from `review_core::overview` only as a seam hint; a new file never split; two to eight blocks
   for most changes, rarely over twelve; reading order, the depths, splitting a file by ranges,
-  deleted files left to the app's own list, no findings), each enabled module's grammar line
+  hidden files skipped, wholly deleted files falling back to the app's collapsed list unless
+  including one helps understand a block, no findings; `[nitpick:review]` follow-up with `@ok` or
+  a complete revision), each enabled module's grammar line
   (the `impact:` line sits inside the block grammar, a module with entries of its own after
   it), rules and part of the example (in `Module::ALL` order), and the example. Keywords are
   English; titles, reasons and evidence are in the answer language, which the language line
@@ -274,11 +277,14 @@ sessions without the login shell.
   fingerprint and reaches a resumed session as updated instructions. Every profile gets the
   same text.
 - A request's task (after the brief and any prefix) starts with a fixed line:
-  `[nitpick:overview]`, `[nitpick:overview no-blocks]`
-  (adds "this change fits in one block: do not write @block entries") or `[nitpick:update]`
-  (a full new overview; the moved-head sentence names both ids when they are ids; with a
-  previous overview, its text follows inside an untrusted fence with the ask to keep unchanged
-  blocks, titles and order; `no_blocks` adds the same sentence). What changes from turn to turn
+  `[nitpick:overview]`, `[nitpick:overview no-blocks]`, `[nitpick:update]`
+  (the moved-head sentence names both ids when they are ids; optional fenced delta file list for
+  files changed within the review since the last overview; with a previous overview, its text
+  follows inside an untrusted fence with edit-in-place consistency rules, or a `@gist`-only
+  update note when `no_blocks` holds; `no_blocks` adds "this change fits in one block: do not
+  write @block entries") or `[nitpick:review]` (the laid-out blocks, any "Everything else"
+  files/hunks framed neutrally, omitted empty blocks and unmatched links, all fenced as untrusted,
+  asking for `@ok` alone or a complete revised overview). What changes from turn to turn
   is in the request, never in the instructions.
 - `updated_instructions` puts the whole instruction text, marked as replacing the earlier one,
   in front of a message, closed by a fixed `--- end of the updated instructions ---` line (the
@@ -311,16 +317,16 @@ sessions without the login shell.
   (lines are scanned outside untrusted fences, which content cannot fake, up to the fixed end of
   the `## Review comments` section, the last one `render` writes; an unfenced `Head commit:`
   gives the head), the new-comments prefix and the moved-head note; the rest is the overview
-  task, an update task, or the user's text, whose trailing attachment blocks are taken off
+  task, an update task, a review task, or the user's text, whose trailing attachment blocks are taken off
   from the end one by one: a selection block (`Selected:` line, fence, text, the same fence
   last; the opening fence is the last line equal to the closing one, since no run in the text
   is as long) or a thread block (`Comment thread:` line, the `comment thread` fence, the end
   fence last, which a note cannot fake). What is left is the question; a block's marker that
   the question does not already hold (an older prompt, which took the marker out of the text)
-  is listed after it. An overview or update
+  is listed after it. An overview, update or review
   request is known by its first-line marker, whatever follows it, or by the earlier texts
   (`LEGACY_OVERVIEW`, the old update and local-update sentences), which a restored session may
-  still hold. Anything else is shown as sent. Any change to the texts in `prompt` or `brief::render` must keep this inverse: the
+  still hold; older briefs with an `Already viewed by the reviewer` section still strip cleanly. Anything else is shown as sent. Any change to the texts in `prompt` or `brief::render` must keep this inverse: the
   round-trip tests in `tests/shown.rs` compose with the real functions.
 
 ## Decisions

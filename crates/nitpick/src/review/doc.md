@@ -40,7 +40,7 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - `model_tests.rs` — the whole pipeline on a throwaway repository; every enabled language
   produces syntax colors.
 - `viewed.rs` — `SharedViewed`: one `ViewedStore` entity per repository for the whole app,
-  filled from `app_db` in the background; each mark is written to the database at once.
+  filled from `app_db` in the background (`is_loaded` reports whether that load landed); each mark is written to the database at once.
 - `tree_panel.rs` — the file tree panel (precomputed `TreeRow`s in a `uniform_list`, or in a
   `list` in block mode), the Files/Blocks underline tab bar and its empty/status states, block
   headers and their menu, the view options popover, and keyboard handling.
@@ -501,12 +501,18 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   belongs to, and every consumer of a node goes through `section_tree` (`toggle_dir`,
   `toggle_row_viewed`, `visible_row_of`, `tree_node` and the row menu). Section collapse is
   `ReviewOverview::collapsed` and folders `folded`, both keyed by `SectionKey` (the overview's
-  block index, the deleted files or the rest) and path, held by the window, reset when the
-  stored text changes (glance blocks and the deleted files start collapsed) and kept across reloads with the same text. Expanding a block
+  block index, the deleted files or the rest) and path, held by the window. When the stored text
+  changes, `initial_collapsed` carries over manual collapse state for blocks whose normalized
+  title matches the previous layout (waking up a previously completed block that gained unviewed
+  changes), starts new glance blocks and the deleted files collapsed, and when
+  `collapse_viewed_folders` is on also collapses already-completed blocks and folders (deferring
+  that fold to `sync_viewed` if `SharedViewed` has not finished loading yet); reloads with the
+  same text keep collapse state as-is. Expanding a block
   (its header, or opening a file in it) unfolds every folder inside it (`expand_section`): a
   block holds a few files, and its folders were folded only as it was finished or by a click,
   so reopening it should not need clicking through them. A header toggles
-  on click, Enter, h / l; space / v marks its runs; its menu marks the block viewed or
+  on click, Enter, h / l; space / v and its hover check/undo button mark its runs (matching
+  folder rows, shown when the section has tracked files); its menu marks the block viewed or
   unviewed and collapses or expands everything; collapse all / expand all fold the sections
   too (collapse all folds only the blocks themselves). Inside a block a file row is viewed when the block's runs of that file are
   (`entry_viewed`, `section_viewed`), so a split file shows its own progress in each block, and a

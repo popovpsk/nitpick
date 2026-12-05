@@ -506,6 +506,7 @@ pub static RU: Strings = lang! {
     overview_hidden_done: "Скрыто",
     overview_hidden_refused: "Этот паттерн здесь не применить",
     overview_writing: "Обзор пишется…",
+    overview_checking: "Обзор проверяется…",
     overview_marker_t: "Обзор: {} блок|Обзор: {} блока|Обзор: {} блоков",
     overview_marker_plain: "Обзор",
     overview_why: "Почему этот блок",

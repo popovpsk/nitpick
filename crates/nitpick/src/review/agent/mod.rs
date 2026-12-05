@@ -98,6 +98,7 @@ struct Turn {
     sent: HashMap<String, u64>,
     head: String,
     assistant: Option<u64>,
+    review_text: String,
     tools: Vec<(String, SharedString)>,
     activity: Activity,
 }

@@ -338,10 +338,18 @@ impl ReviewView {
         let blocks_tab_visible = current_settings.blocks_tab_visible();
         let blocks_tab = current_settings.blocks_enabled();
         let available = self.blocks_available();
-        let (overview_running, can_request, agent_missing, missing_hint, agent_failure) = {
+        let (
+            overview_running,
+            overview_checking,
+            can_request,
+            agent_missing,
+            missing_hint,
+            agent_failure,
+        ) = {
             let panel = self.agent.read(cx);
             (
                 panel.overview_running(),
+                panel.overview_checking(),
                 panel.can_request_overview(),
                 panel.is_missing(),
                 panel.missing_hint(),
@@ -554,7 +562,11 @@ impl ReviewView {
                                     .text_xs()
                                     .text_center()
                                     .text_color(theme.muted_foreground)
-                                    .child(s.overview_writing.clone()),
+                                    .child(if overview_checking {
+                                        s.overview_checking.clone()
+                                    } else {
+                                        s.overview_writing.clone()
+                                    }),
                             )
                         })
                         .when(overview_running, |el| {
@@ -773,6 +785,39 @@ impl ReviewView {
                 .child(number.clone()),
             None => div().flex_none().w(rems(1.25)),
         };
+        let toggle_tooltip = if complete {
+            tr().mark_block_unviewed.clone()
+        } else {
+            tr().mark_block_viewed.clone()
+        };
+        let viewed_button = (row.progress.total > 0).then(|| {
+            div()
+                .invisible()
+                .group_hover("tree-row", |style| style.visible())
+                .child(
+                    Button::new(("tree-heading-viewed", ix))
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(if complete {
+                            Icons::Undo2
+                        } else {
+                            Icons::SquareCheck
+                        }))
+                        .tooltip_with_action(toggle_tooltip, &ToggleViewed, Some("ReviewTree"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_row_viewed(ix, cx);
+                        })),
+                )
+        });
+        let right = h_flex()
+            .flex_none()
+            .h(rems(1.25))
+            .items_center()
+            .gap_1()
+            .children(comments)
+            .children(mark)
+            .children(viewed_button);
         h_flex()
             .id(("tree-row", ix))
             .group("tree-row")
@@ -834,8 +879,7 @@ impl ReviewView {
                             ),
                     ),
             )
-            .children(comments)
-            .children(mark)
+            .child(right)
             .tooltip(move |window, cx| block_tooltip(&tip, window, cx))
             .on_click(cx.listener(move |this, _, _, cx| this.click_row(ix, cx)))
             .context_menu(move |menu, _, _| block_menu(menu, &view, section, complete))

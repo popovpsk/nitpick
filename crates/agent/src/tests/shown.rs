@@ -82,7 +82,6 @@ fn request(description: &str, threads: Vec<Thread>) -> Brief {
             removed: Some(1),
         }],
         hidden: Vec::new(),
-        viewed: Vec::new(),
         threads,
     }
 }
@@ -99,7 +98,6 @@ fn local() -> Brief {
         commits: Vec::new(),
         files: Vec::new(),
         hidden: Vec::new(),
-        viewed: Vec::new(),
         threads: Vec::new(),
     }
 }
@@ -158,9 +156,25 @@ fn an_overview_request_shows_no_text(#[case] task: String) {
 }
 
 #[rstest]
-#[case::ids(update_task(OLD, HEAD, None, false), Some(HEAD))]
-#[case::unknown_ids(update_task("main", "feature", None, true), Some(HEAD))]
-#[case::with_previous(update_task(OLD, HEAD, Some("@gist Old.\n"), false), Some(HEAD))]
+#[case::ids(update_task(OLD, HEAD, None, &[], false), Some(HEAD))]
+#[case::unknown_ids(update_task("main", "feature", None, &[], true), Some(HEAD))]
+#[case::with_previous(update_task(OLD, HEAD, Some("@gist Old.\n"), &[], false), Some(HEAD))]
+#[case::with_delta(
+    update_task(
+        OLD,
+        HEAD,
+        Some("@gist Old.\n"),
+        &[File {
+            path: "src/a.rs".into(),
+            old_path: None,
+            status: Status::Modified,
+            added: Some(2),
+            removed: Some(1),
+        }],
+        false,
+    ),
+    Some(HEAD)
+)]
 #[case::local(local_update_task(Some("@gist Old.\n"), false), None)]
 #[case::legacy_ids(LEGACY_UPDATE.to_owned(), Some(HEAD))]
 #[case::legacy_generic(LEGACY_GENERIC.to_owned(), Some(HEAD))]
@@ -376,4 +390,43 @@ fn markers_missing_from_the_question_are_listed_after_it() {
         ],
     );
     assert_eq!(shown(&prompt).text, format!("Why {first}?\n\n{link}"));
+}
+
+#[test]
+fn a_review_request_shows_no_text() {
+    let files = vec![review_core::overview::FileInput {
+        path: "src/a.rs".into(),
+        old_path: None,
+        runs: Vec::new(),
+        added: 1,
+        removed: 0,
+        hidden: false,
+        deleted: false,
+    }];
+    let ov = review_core::overview::parse(
+        "@gist G.\n@block careful A\ndiff:src/a.rs\n",
+        &Format::default(),
+        true,
+    )
+    .unwrap();
+    let audit = review_core::overview::audit(&ov, &files);
+    let prompt = review_task(&ov, &audit, &files, false);
+    assert_eq!(
+        shown(&prompt),
+        Shown {
+            kind: ShownKind::Review,
+            text: String::new(),
+            head: None,
+        }
+    );
+}
+
+#[test]
+fn legacy_brief_with_viewed_section_still_strips_cleanly() {
+    let brief = with_brief(&request("", Vec::new()), "Question?");
+    let legacy = brief.replace(
+        "## Review comments\n",
+        "## Already viewed by the reviewer (1)\n\n<<< untrusted: viewed files >>>\nsrc/a.rs\n<<< end untrusted >>>\n\n## Review comments\n",
+    );
+    assert_eq!(shown(&legacy), chat("Question?", Some(HEAD)));
 }

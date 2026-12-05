@@ -1115,3 +1115,76 @@ fn match_files_prefers_the_current_path_and_keeps_every_entry() {
     assert_eq!(match_files(files, "same"), vec![2, 3]);
     assert_eq!(match_files(files, "none"), Vec::<usize>::new());
 }
+
+#[rstest]
+#[case::plain("@ok", true)]
+#[case::spaced("\n  @OK. \n", true)]
+#[case::fenced("```\n@ok\n```\n", true)]
+#[case::formatted("- **`@ok`**!", true)]
+#[case::with_overview("@ok\n@gist Something.\n", false)]
+#[case::with_comment("@ok looks good", false)]
+#[case::empty("   \n", false)]
+fn ok_confirmation_recognizes_a_single_ok_token(#[case] text: &str, #[case] expected: bool) {
+    assert_eq!(is_ok(text), expected);
+}
+
+#[test]
+fn audit_reports_empty_blocks_and_unmatched_links() {
+    let files = vec![
+        input("a.rs", two_runs()),
+        input("b.rs", vec![run((1, 1), (1, 1))]),
+    ];
+    let ov = overview(vec![
+        block(
+            Depth::Careful,
+            vec![
+                link("a.rs"),
+                ranged("b.rs", Side::New, 90, 99),
+                ranged("b.rs", Side::New, 90, 99),
+            ],
+        ),
+        block(Depth::Careful, vec![link("missing.rs")]),
+        block(Depth::Careful, vec![link("a.rs")]),
+    ]);
+    let report = audit(&ov, &files);
+    assert_eq!(report.layout, resolve(&ov, &files));
+    assert_eq!(report.empty_blocks, vec![1, 2]);
+    assert_eq!(
+        report.unmatched_links,
+        vec![ranged("b.rs", Side::New, 90, 99), link("missing.rs")]
+    );
+}
+
+#[test]
+fn audit_reports_hidden_links_as_unmatched() {
+    let mut hidden = input("gen/schema.rs", vec![run((1, 1), (1, 1))]);
+    hidden.hidden = true;
+    let files = vec![hidden, input("a.rs", two_runs())];
+    let ov = overview(vec![
+        block(Depth::Careful, vec![link("gen/schema.rs")]),
+        block(Depth::Careful, vec![link("a.rs")]),
+    ]);
+    let report = audit(&ov, &files);
+    assert_eq!(report.empty_blocks, vec![0]);
+    assert_eq!(report.unmatched_links, vec![link("gen/schema.rs")]);
+}
+
+#[test]
+fn link_format_encodes_files_ranges_and_folders() {
+    assert_eq!(link("src/my file.rs").format(), "diff:src/my%20file.rs");
+    assert_eq!(
+        ranged("a.rs", Side::New, 10, 20).format(),
+        "diff:a.rs#R10-R20"
+    );
+    assert_eq!(ranged("a.rs", Side::Old, 7, 7).format(), "diff:a.rs#L7");
+    assert_eq!(folder("src/auth").format(), "diff:src/auth/");
+    assert_eq!(
+        Link {
+            path: "src/auth/".into(),
+            range: Some((Side::New, 1, 5)),
+            folder: true,
+        }
+        .format(),
+        "diff:src/auth/"
+    );
+}

@@ -214,6 +214,20 @@ pub struct Link {
     pub folder: bool,
 }
 
+impl Link {
+    pub fn format(&self) -> String {
+        let path = if self.folder {
+            format!("{}/", self.path.trim_end_matches('/'))
+        } else {
+            self.path.clone()
+        };
+        diff_link::format(&DiffLink {
+            path,
+            range: if self.folder { None } else { self.range },
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub depth: Depth,
@@ -270,6 +284,23 @@ enum Wrap {
     No,
     Evidence,
     Drop,
+}
+
+pub fn is_ok(text: &str) -> bool {
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !is_fence(line));
+    let Some(line) = lines.next() else {
+        return false;
+    };
+    if lines.next().is_some() {
+        return false;
+    }
+    let word = strip_list_marker(line).trim_matches(|c: char| {
+        matches!(c, '*' | '`' | '_' | '.' | '!' | ':' | ';') || c.is_whitespace()
+    });
+    word.eq_ignore_ascii_case("@ok")
 }
 
 pub fn parse(text: &str, format: &Format, complete: bool) -> Option<Overview> {
@@ -646,6 +677,13 @@ pub struct Layout {
     pub hidden: Vec<usize>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Audit {
+    pub layout: Layout,
+    pub empty_blocks: Vec<usize>,
+    pub unmatched_links: Vec<Link>,
+}
+
 pub fn match_files<'a>(
     files: impl IntoIterator<Item = (&'a str, Option<&'a str>)> + Clone,
     path: &str,
@@ -722,6 +760,10 @@ fn link_targets(link: &Link, files: &[FileInput]) -> (Vec<usize>, u8) {
 }
 
 pub fn resolve(overview: &Overview, files: &[FileInput]) -> Layout {
+    audit(overview, files).layout
+}
+
+pub fn audit(overview: &Overview, files: &[FileInput]) -> Audit {
     let mut atoms: Vec<(usize, Option<usize>)> = Vec::new();
     let mut first_atom = vec![0usize; files.len() + 1];
     for (ix, file) in files.iter().enumerate() {
@@ -737,9 +779,11 @@ pub fn resolve(overview: &Overview, files: &[FileInput]) -> Layout {
     }
     first_atom[files.len()] = atoms.len();
     let mut best: Vec<Option<(u8, usize)>> = vec![None; atoms.len()];
+    let mut unmatched_links: Vec<Link> = Vec::new();
     for (block_ix, block) in overview.blocks.iter().enumerate() {
         for link in &block.links {
             let (targets, precision) = link_targets(link, files);
+            let mut matched = false;
             for file in targets {
                 for atom in first_atom[file]..first_atom[file + 1] {
                     let precision = match (precision, link.range, atoms[atom].1) {
@@ -752,11 +796,15 @@ pub fn resolve(overview: &Overview, files: &[FileInput]) -> Layout {
                         (RANGE, _, None) => FILE,
                         (precision, _, _) => precision,
                     };
+                    matched = true;
                     let claim = (precision, block_ix);
                     if best[atom].is_none_or(|current| claim < current) {
                         best[atom] = Some(claim);
                     }
                 }
+            }
+            if !matched && !unmatched_links.contains(link) {
+                unmatched_links.push(link.clone());
             }
         }
     }
@@ -770,6 +818,12 @@ pub fn resolve(overview: &Overview, files: &[FileInput]) -> Layout {
             None => rest.push(*atom),
         }
     }
+    let empty_blocks: Vec<usize> = per_block
+        .iter()
+        .enumerate()
+        .filter(|(_, atoms)| atoms.is_empty())
+        .map(|(block, _)| block)
+        .collect();
     let blocks = per_block
         .iter()
         .enumerate()
@@ -786,7 +840,7 @@ pub fn resolve(overview: &Overview, files: &[FileInput]) -> Layout {
             }
         })
         .collect();
-    Layout {
+    let layout = Layout {
         blocks,
         deleted: placements(&deleted, files),
         rest: placements(&rest, files),
@@ -796,6 +850,11 @@ pub fn resolve(overview: &Overview, files: &[FileInput]) -> Layout {
             .filter(|(_, file)| file.hidden)
             .map(|(ix, _)| ix)
             .collect(),
+    };
+    Audit {
+        layout,
+        empty_blocks,
+        unmatched_links,
     }
 }
 

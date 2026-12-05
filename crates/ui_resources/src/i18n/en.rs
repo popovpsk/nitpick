@@ -506,6 +506,7 @@ pub static EN: Strings = lang! {
     overview_hidden_done: "Hidden",
     overview_hidden_refused: "This pattern cannot be applied here",
     overview_writing: "Writing the overview…",
+    overview_checking: "Checking the overview…",
     overview_marker_t: "Overview: {} block|Overview: {} blocks",
     overview_marker_plain: "Overview",
     overview_why: "Why this block",

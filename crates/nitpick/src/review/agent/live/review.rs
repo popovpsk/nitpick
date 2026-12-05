@@ -108,7 +108,7 @@ fn load(settings: &Settings, entry: &MrEntry) -> Result<Mr, String> {
         head_sha: Some(resolved.head_sha.clone()),
         description: request.description.clone().unwrap_or_default(),
         commits: commit_inputs(&review),
-        files: file_inputs(&review, &[], &[]),
+        files: file_inputs(&review, &[]),
         discussions: discussions
             .iter()
             .filter_map(|discussion| DiscussionView::from_forge(discussion, None, false))
@@ -272,6 +272,7 @@ fn flow(harness: &Harness, config: &Config, mr: &Mr, report: &mut Report) {
         &Request::Update {
             old_head: mr.review.base_sha.clone(),
             previous: Some(overview.text.clone()).filter(|text| !text.trim().is_empty()),
+            delta: Vec::new(),
         },
         &mr.brief,
         false,

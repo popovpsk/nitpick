@@ -31,13 +31,13 @@ means and keeps the attachments (selections and comment threads) of the next que
 - `claims.rs` — the process-wide set of session ids held by a window (`Claim`, `is_held`, `is_held_by_other`,
   `next_owner`).
 - `logic.rs` — the pure decisions: `OverviewState`, `overview_state`, `load_action`, `Request`,
-  `compose` / `compose_chat`, `no_blocks` (the threshold before a request), `written_blocks`
+  `OverviewCandidate`, `ReviewResolution`, `resolve_review`, `compose` / `compose_chat`, `no_blocks` (the threshold before a request), `written_blocks`
   (an answer's block decision after it), `goes_out_at_once`, `adopt`, `Resume`, `instructions_due`,
   `with_updated_instructions`, `Launching` / `only_model_or_effort_changed`, `classify` / `problem_text` / `exit_text`,
   `limit_text`, `coalesce`, `restored` / `Restored` (harness history to rows).
-- `context.rs` — `ReviewContext` (key, head, the `Brief`, the work-directory plan), `from_view`
+- `context.rs` — `ReviewContext` (key, head, the `Brief`, `overview_files`, the work-directory plan), `from_view`
   (reads `ReviewView`), the GPUI-free pieces it is built from (`request_kind`, `file_inputs`,
-  `commit_inputs`, `discussion_input`, `thread_position`, `assemble`), `review_key`,
+  `commit_inputs`, `discussion_input`, `thread_position`, `assemble`, `update_delta`), `review_key`,
   `local_head`, `resolve_workdir`, `language_name`. A thread's position is the new line when
   there is one, else the old line, each with its own side's path (a renamed file's old-side
   line names the old path, which exists in the base).
@@ -50,7 +50,7 @@ means and keeps the attachments (selections and comment threads) of the next que
   (`render_row`, the progress row).
 - `card.rs` — the pinned overview card: `CardView` and its rows built from the review's
   `OverviewCard` (`from_card`, with sizes and progress) or from the streamed parse
-  (`from_draft`), `rebuild_card`, `render_card` (gist, block rows, the reason under a chevron,
+  (`from_draft`), `overview_running` / `overview_checking`, `rebuild_card`, `render_card` (gist, block rows, the reason under a chevron,
   hidden-file candidates, the ⋯ menu with "Rebuild the overview").
 - `links.rs` — everything about `diff:` links without a GPU: `classify`, `resolve_file`,
   `plan_link` (what a click does), the selection question (`selection_span`,
@@ -187,7 +187,8 @@ means and keeps the attachments (selections and comment threads) of the next que
   and its link), an overview or update request shows nothing and makes the next answer
   `Kind::Overview`; such an answer that parses as an overview becomes a marker row ("Overview:
   N blocks", `Restored::blocks`), any other stays Markdown, which is what overviews written
-  before the format look like. The card never comes from history, only from the stored
+  before the format look like; a `[nitpick:review]` request shows nothing, its `@ok` reply is
+  skipped, and a revised overview reply updates the preceding overview marker row in place. The card never comes from history, only from the stored
   overview. A row's `head` is the head named by the latest brief so far (a non-local
   review's `Head commit`), else the bound session's `brief_head`, else the review's head, so the
   overview state and its banner work on restored rows. Rows are inserted in one splice.
@@ -351,20 +352,28 @@ means and keeps the attachments (selections and comment threads) of the next que
 ### Overview turns and the card
 
 - An overview or update request carries the threshold: `logic::no_blocks` counts the `+`/`-`
-  of the brief's files that are neither hidden nor wholly deleted (viewed ones included: it is
-  the size of the change, not of what is left; deleted files are not its meaningful part), and
-  under `review_core::overview::fits_one_block` the request is sent with `no-blocks`. The turn remembers it (`Turn::no_blocks`).
+  of the brief's files that are neither hidden nor wholly deleted, and
+  under `review_core::overview::fits_one_block` the request is sent with `no-blocks`. Non-local
+  updates also compute `context::update_delta` off the UI thread (`old_head..head`, filtered to
+  the review's files and the previous overview's file links so rebase noise from the target branch is
+  dropped). The turn remembers `no_blocks` (`Turn::no_blocks`).
 - While an overview turn streams, its assistant message is a marker row ("Writing the
   overview…") and every text batch re-parses the message (`complete` false) into `draft`,
-  which the card shows without sizes. When the turn ends the text is parsed whole (`complete`
-  true, also into `draft`, so a last line without a newline reaches the card): a parse
-  turns the row into "Overview: N blocks", otherwise the row becomes the Markdown it was. Only a
-  `Completed` turn that parsed emits `OverviewWritten { head, text, blocks }` (`blocks`: not
-  `no_blocks` and two careful or skim blocks, `logic::written_blocks` with the panel's format,
-  so a custom label promotes a glance block as the display does); an interrupted, failed
-  or dropped turn keeps its parse as the draft, which the card shows when nothing is stored.
-  Several overviews in one conversation and a restored history therefore never duplicate the
-  card.
+  which the card shows without sizes. When a multi-block (`!no_blocks`) overview or update turn
+  completes with a parsed overview and the review's head has not moved, the panel runs one
+  mandatory self-review turn (`Request::Review`, `[nitpick:review]`) on the same live session
+  with `overview::audit` over `ReviewContext::overview_files`: the marker row switches to
+  "Checking the overview…", the card keeps Turn 1's draft unless Turn 2 streams a revised
+  overview, and Turn 2's text stays in `Turn::review_text` without adding a second chat row.
+  When Turn 2 ends (`logic::resolve_review`), `@ok`, a stop, an exit or a failure keeps and
+  commits Turn 1's valid overview (`SessionLost` during Turn 2 never retries in a fresh session),
+  while a completed valid revision replaces it; the one marker row updates to "Overview: N
+  blocks" and emits `OverviewWritten { head, text, blocks }`. A `no_blocks` overview or a turn
+  whose head moved commits directly after Turn 1 (`blocks`: not `no_blocks` and two careful or
+  skim blocks, `logic::written_blocks` with the panel's format); an unparseable answer falls
+  back to Markdown, and an interrupted, failed or dropped Turn 1 keeps its parse as the draft
+  without emitting `OverviewWritten`. Several overviews in one conversation and a restored
+  history therefore never duplicate the card or marker row.
 - The card (`card.rs`) sits above the conversation, outside the `MessageScroller`, at most half
   the panel high with its own scroll; with no messages it fills the panel instead of the
   empty-state invitation (the resume hint and a failure go under it). It shows the running

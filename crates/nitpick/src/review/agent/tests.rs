@@ -204,7 +204,6 @@ fn file(path: &str, status: FileStatus) -> FileInput {
         additions: 3,
         deletions: 1,
         binary: false,
-        viewed: false,
         hidden: false,
     }
 }
@@ -231,20 +230,18 @@ fn inputs(files: Vec<FileInput>, discussions: Vec<DiscussionInput>) -> BriefInpu
 }
 
 #[test]
-fn assembled_brief_lists_files_hidden_and_viewed() {
+fn assembled_brief_lists_files_and_hidden() {
     let mut renamed = file("new.rs", FileStatus::Renamed);
     renamed.old_path = Some("old.rs".to_owned());
-    let mut viewed = file("seen.rs", FileStatus::Modified);
-    viewed.viewed = true;
+    let modified = file("seen.rs", FileStatus::Modified);
     let mut hidden = file("lock.json", FileStatus::Modified);
     hidden.hidden = true;
-    hidden.viewed = true;
     let mut binary = file("logo.png", FileStatus::Added);
     binary.binary = true;
     let brief = assemble(inputs(
         vec![
             renamed,
-            viewed,
+            modified,
             hidden,
             binary,
             file("plain.rs", FileStatus::Deleted),
@@ -261,7 +258,6 @@ fn assembled_brief_lists_files_hidden_and_viewed() {
     );
     assert_eq!((brief.files[3].added, brief.files[3].removed), (None, None));
     assert_eq!(brief.files[4].status, brief::Status::Deleted);
-    assert_eq!(brief.viewed, vec!["seen.rs".to_owned()]);
     assert_eq!(brief.hidden, vec!["lock.json".to_owned()]);
     assert!(brief.disk_matches_head);
 }
@@ -452,6 +448,7 @@ fn the_overview_button_updates_only_an_outdated_overview() {
         Request::Update {
             old_head: "h0".to_owned(),
             previous: Some("@gist Old.".to_owned()),
+            delta: Vec::new(),
         }
     );
     assert_eq!(
@@ -510,6 +507,7 @@ fn requests_are_stored_as_the_matching_message_kind() {
         Request::Update {
             old_head: String::new(),
             previous: None,
+            delta: Vec::new(),
         }
         .kind(),
         Kind::Overview
@@ -1486,7 +1484,7 @@ fn a_guard_dropped_on_another_thread_still_disposes() {
 #[rstest]
 #[case::cancelled_overview(Request::Overview, Outcome::Cancelled, Some("h0"), Some("h1"))]
 #[case::cancelled_overview_unset(Request::Overview, Outcome::Cancelled, None, Some("h1"))]
-#[case::cancelled_update(Request::Update { old_head: "h0".to_owned(), previous: None }, Outcome::Cancelled, None, Some("h1"))]
+#[case::cancelled_update(Request::Update { old_head: "h0".to_owned(), previous: None, delta: Vec::new() }, Outcome::Cancelled, None, Some("h1"))]
 #[case::cancelled_chat(Request::Chat { prompt: "q".to_owned() }, Outcome::Cancelled, Some("h0"), Some("h0"))]
 #[case::cancelled_chat_unset(Request::Chat { prompt: "q".to_owned() }, Outcome::Cancelled, None, None)]
 #[case::completed_overview(Request::Overview, Outcome::Completed, Some("h0"), Some("h0"))]
@@ -1831,6 +1829,7 @@ fn a_restored_conversation_shows_what_the_user_saw() {
             &Request::Update {
                 old_head: OLD_HEAD.into(),
                 previous: Some("@gist Old.\n".into()),
+                delta: Vec::new(),
             },
             &new,
             false,
@@ -2079,13 +2078,6 @@ fn the_card_shows_impacts_and_lists_deleted_files_before_the_rest() {
     );
 }
 
-#[test]
-fn viewed_files_count_toward_the_threshold() {
-    let mut brief = sized_brief(&[("a.rs", 200), ("b.rs", 100)], &[]);
-    brief.viewed = vec!["b.rs".into()];
-    assert!(!logic::no_blocks(&brief));
-}
-
 #[rstest]
 #[case::two_blocks(PARSED_OVERVIEW, false, Some((true, 2)))]
 #[case::two_blocks_under_the_threshold(PARSED_OVERVIEW, true, Some((false, 2)))]
@@ -2121,11 +2113,19 @@ fn a_custom_label_promotes_a_glance_block_as_the_display_does() {
 }
 
 #[test]
-fn an_update_carries_the_previous_overview_and_its_marker() {
+fn an_update_carries_the_previous_overview_and_delta() {
+    let delta = vec![brief::File {
+        path: "a.rs".into(),
+        old_path: None,
+        status: brief::Status::Modified,
+        added: Some(10),
+        removed: Some(2),
+    }];
     let text = logic::compose(
         &Request::Update {
             old_head: OLD_HEAD.into(),
             previous: Some("@gist Old.\n".into()),
+            delta,
         },
         &sized_brief(&[("a.rs", 400)], &[]),
         false,
@@ -2135,6 +2135,146 @@ fn an_update_carries_the_previous_overview_and_its_marker() {
         None,
     );
     assert!(text.contains("\n[nitpick:update]\nThe review moved from"));
+    assert!(
+        text.contains("Files changed since the last overview (within this review: 1, +10 -2):")
+    );
+    assert!(text.contains("<<< untrusted: changed since last overview >>>\nM a.rs (+10 -2)\n"));
     assert!(text.contains("<<< untrusted: previous overview >>>\n@gist Old.\n"));
     assert!(!text.contains("no-blocks"));
+}
+
+#[rstest]
+#[case::ok("@ok", true, false, logic::ReviewResolution::KeepFirst)]
+#[case::interrupted(PARSED_OVERVIEW, false, false, logic::ReviewResolution::KeepFirst)]
+#[case::unparseable("Looks fine to me.", true, false, logic::ReviewResolution::KeepFirst)]
+#[case::revised(
+    PARSED_OVERVIEW,
+    true,
+    false,
+    logic::ReviewResolution::UseRevised {
+        text: PARSED_OVERVIEW.to_owned(),
+        blocks: true,
+        count: 2,
+    }
+)]
+#[case::revised_no_blocks(
+    PARSED_OVERVIEW,
+    true,
+    true,
+    logic::ReviewResolution::UseRevised {
+        text: PARSED_OVERVIEW.to_owned(),
+        blocks: false,
+        count: 2,
+    }
+)]
+fn resolve_review_keeps_first_on_ok_or_failure_and_uses_valid_revision(
+    #[case] reply: &str,
+    #[case] completed: bool,
+    #[case] no_blocks: bool,
+    #[case] expected: logic::ReviewResolution,
+) {
+    assert_eq!(
+        logic::resolve_review(reply, completed, no_blocks, &Format::default()),
+        expected
+    );
+}
+
+#[test]
+fn restored_review_turn_keeps_one_marker_row_for_ok_or_revision() {
+    let revised = "@gist Updated.\n\n@block careful One\nWhy.\ndiff:a.rs\n\n@block skim Two\nWhy.\ndiff:b.rs\n\n@block skim Three\nWhy.\ndiff:c.rs\n";
+    let entries = vec![
+        said(logic::compose(
+            &Request::Overview,
+            &brief_at(OLD_HEAD),
+            false,
+            OLD_HEAD,
+            true,
+            &HashMap::new(),
+            None,
+        )),
+        answer(PARSED_OVERVIEW),
+        said(format!("{}\nReview.\n", ::agent::prompt::REVIEW_MARKER)),
+        answer("@ok"),
+        said(format!("{}\nReview.\n", ::agent::prompt::REVIEW_MARKER)),
+        answer("Looks good, no changes needed."),
+        said(logic::compose(
+            &Request::Update {
+                old_head: OLD_HEAD.into(),
+                previous: Some(PARSED_OVERVIEW.into()),
+                delta: Vec::new(),
+            },
+            &brief_at(NEW_HEAD),
+            false,
+            NEW_HEAD,
+            true,
+            &HashMap::new(),
+            None,
+        )),
+        answer(PARSED_OVERVIEW),
+        said(format!("{}\nReview.\n", ::agent::prompt::REVIEW_MARKER)),
+        answer(revised),
+    ];
+    let rows = logic::restored(&entries, "fallback");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].blocks, Some(2));
+    assert_eq!(rows[0].text, PARSED_OVERVIEW);
+    assert_eq!(rows[1].blocks, Some(3));
+    assert_eq!(rows[1].text, revised);
+
+    let orphan = logic::restored(
+        &[
+            said(format!("{}\nReview.\n", ::agent::prompt::REVIEW_MARKER)),
+            answer(revised),
+        ],
+        "fallback",
+    );
+    assert_eq!(orphan.len(), 1);
+    assert_eq!(orphan[0].blocks, Some(3));
+}
+
+#[test]
+fn update_delta_filters_to_review_and_previous_overview_files() {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-b", "main"]);
+    git(dir.path(), &["config", "user.name", "Test"]);
+    git(dir.path(), &["config", "user.email", "test@example.com"]);
+    std::fs::write(dir.path().join("a.rs"), "one\n").unwrap();
+    std::fs::write(dir.path().join("reverted.rs"), "keep\n").unwrap();
+    std::fs::write(dir.path().join("unrelated.rs"), "base\n").unwrap();
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "-m", "base"]);
+    let old = git(dir.path(), &["rev-parse", "HEAD"]);
+
+    std::fs::write(dir.path().join("a.rs"), "one\ntwo\n").unwrap();
+    std::fs::write(dir.path().join("b.rs"), "added\n").unwrap();
+    std::fs::remove_file(dir.path().join("reverted.rs")).unwrap();
+    std::fs::write(dir.path().join("unrelated.rs"), "rebased from main\n").unwrap();
+    std::fs::write(dir.path().join("gen.lock"), "hidden\n").unwrap();
+    git(dir.path(), &["add", "-A"]);
+    git(dir.path(), &["commit", "-m", "next"]);
+    let new = git(dir.path(), &["rev-parse", "HEAD"]);
+
+    let repo = Repo::open(dir.path()).unwrap();
+    let brief = sized_brief(&[("a.rs", 2), ("b.rs", 1), ("gen.lock", 1)], &["gen.lock"]);
+    let delta = super::context::update_delta(
+        &repo,
+        &old,
+        &new,
+        &brief,
+        Some("@gist G.\n@block careful A\ndiff:a.rs\ndiff:reverted.rs\n"),
+        &Format::default(),
+    );
+    let paths: Vec<&str> = delta.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(paths, vec!["a.rs", "b.rs", "reverted.rs"]);
+    assert!(
+        super::context::update_delta(
+            &repo,
+            "0000000000000000000000000000000000000000",
+            &new,
+            &brief,
+            None,
+            &Format::default(),
+        )
+        .is_empty()
+    );
 }

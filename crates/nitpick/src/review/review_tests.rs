@@ -1,8 +1,14 @@
+use std::collections::HashSet;
+
 use chrono::FixedOffset;
+use review_core::overview::Depth;
 use rstest::rstest;
 
 use super::comments::opens_in_browser;
 use super::image_preview::first_frame_png;
+use super::overview::{
+    PriorCollapse, SectionCollapseInput, SectionKey, initial_collapsed, normalized_title,
+};
 use super::{nearest_unviewed, note_time};
 
 #[rstest]
@@ -64,4 +70,140 @@ fn an_animated_gif_previews_as_its_first_frame() {
     let frame = image::load_from_memory(&png).unwrap().into_rgba8();
     assert_eq!(frame.dimensions(), (4, 3));
     assert_eq!(frame.get_pixel(0, 0)[0], 10);
+}
+
+#[test]
+fn initial_collapsed_folds_completed_blocks_only_when_auto_fold_is_on() {
+    let sections = vec![
+        SectionCollapseInput {
+            key: SectionKey::Block(0),
+            depth: Some(Depth::Careful),
+            title: Some("Auth".into()),
+            complete: true,
+        },
+        SectionCollapseInput {
+            key: SectionKey::Block(1),
+            depth: Some(Depth::Skim),
+            title: Some("Tests".into()),
+            complete: false,
+        },
+        SectionCollapseInput {
+            key: SectionKey::Block(2),
+            depth: Some(Depth::Glance),
+            title: Some("Renames".into()),
+            complete: false,
+        },
+        SectionCollapseInput {
+            key: SectionKey::Deleted,
+            depth: None,
+            title: None,
+            complete: false,
+        },
+        SectionCollapseInput {
+            key: SectionKey::Rest,
+            depth: None,
+            title: None,
+            complete: true,
+        },
+    ];
+    let (with_auto, auto_set) = initial_collapsed(&sections, None, true);
+    assert_eq!(
+        with_auto,
+        HashSet::from([
+            SectionKey::Block(0),
+            SectionKey::Block(2),
+            SectionKey::Deleted,
+            SectionKey::Rest,
+        ])
+    );
+    assert_eq!(
+        auto_set,
+        HashSet::from([SectionKey::Block(0), SectionKey::Rest])
+    );
+    let (without_auto, auto_off) = initial_collapsed(&sections, None, false);
+    assert_eq!(
+        without_auto,
+        HashSet::from([SectionKey::Block(2), SectionKey::Deleted])
+    );
+    assert!(auto_off.is_empty());
+}
+
+#[test]
+fn initial_collapsed_preserves_prior_state_and_wakes_up_modified_completed_blocks() {
+    let prior = PriorCollapse {
+        known_titles: HashSet::from([
+            normalized_title(Some("Auth")).unwrap(),
+            normalized_title(Some("Cache")).unwrap(),
+            normalized_title(Some("Renames")).unwrap(),
+        ]),
+        collapsed_titles: HashSet::from([
+            normalized_title(Some("Auth")).unwrap(),
+            normalized_title(Some("Cache")).unwrap(),
+        ]),
+        completed_titles: HashSet::from([normalized_title(Some("Auth")).unwrap()]),
+        deleted_collapsed: false,
+        rest_collapsed: true,
+        rest_completed: true,
+    };
+    let sections = vec![
+        SectionCollapseInput {
+            key: SectionKey::Block(0),
+            depth: Some(Depth::Careful),
+            title: Some(" auth ".into()),
+            complete: false,
+        },
+        SectionCollapseInput {
+            key: SectionKey::Block(1),
+            depth: Some(Depth::Careful),
+            title: Some("Cache".into()),
+            complete: false,
+        },
+        SectionCollapseInput {
+            key: SectionKey::Block(2),
+            depth: Some(Depth::Glance),
+            title: Some("Renames".into()),
+            complete: false,
+        },
+        SectionCollapseInput {
+            key: SectionKey::Block(3),
+            depth: Some(Depth::Careful),
+            title: None,
+            complete: false,
+        },
+        SectionCollapseInput {
+            key: SectionKey::Deleted,
+            depth: None,
+            title: None,
+            complete: true,
+        },
+        SectionCollapseInput {
+            key: SectionKey::Rest,
+            depth: None,
+            title: None,
+            complete: false,
+        },
+    ];
+    let (collapsed, auto_set) = initial_collapsed(&sections, Some(&prior), true);
+    assert_eq!(
+        collapsed,
+        HashSet::from([SectionKey::Block(1), SectionKey::Deleted])
+    );
+    assert_eq!(auto_set, HashSet::from([SectionKey::Deleted]));
+
+    let manual_rest = PriorCollapse {
+        rest_collapsed: true,
+        rest_completed: false,
+        ..PriorCollapse::default()
+    };
+    let (rest_kept, _) = initial_collapsed(
+        &[SectionCollapseInput {
+            key: SectionKey::Rest,
+            depth: None,
+            title: None,
+            complete: false,
+        }],
+        Some(&manual_rest),
+        true,
+    );
+    assert_eq!(rest_kept, HashSet::from([SectionKey::Rest]));
 }

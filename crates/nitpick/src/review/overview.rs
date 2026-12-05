@@ -128,6 +128,16 @@ pub(super) enum BlocksAvailable {
     NoOverview,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct PriorCollapse {
+    pub collapsed_titles: HashSet<String>,
+    pub known_titles: HashSet<String>,
+    pub completed_titles: HashSet<String>,
+    pub deleted_collapsed: bool,
+    pub rest_collapsed: bool,
+    pub rest_completed: bool,
+}
+
 #[derive(Default)]
 pub(super) struct ReviewOverview {
     pub loaded: bool,
@@ -141,9 +151,13 @@ pub(super) struct ReviewOverview {
     pub styles: ImpactStyles,
     pub generation: u64,
     pub fresh: bool,
+    pub fold_viewed_pending: bool,
+    pub fold_folders_pending: bool,
+    pub prior_collapse: Option<PriorCollapse>,
     pub sections: Vec<Section>,
     pub entries: Vec<(usize, usize)>,
     pub collapsed: HashSet<SectionKey>,
+    pub auto_collapsed: HashSet<SectionKey>,
     pub folded: HashMap<SectionKey, HashSet<String>>,
     pub current: Option<SectionKey>,
     pub pending: Option<usize>,
@@ -263,6 +277,91 @@ pub(super) fn block_title(number: usize, title: Option<&str>) -> String {
     }
 }
 
+pub(super) fn normalized_title(title: Option<&str>) -> Option<String> {
+    let trimmed = title?.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_lowercase())
+}
+
+pub(super) struct SectionCollapseInput {
+    pub key: SectionKey,
+    pub depth: Option<Depth>,
+    pub title: Option<String>,
+    pub complete: bool,
+}
+
+pub(super) fn initial_collapsed(
+    sections: &[SectionCollapseInput],
+    prior: Option<&PriorCollapse>,
+    auto_fold: bool,
+) -> (HashSet<SectionKey>, HashSet<SectionKey>) {
+    let mut collapsed = HashSet::new();
+    let mut auto = HashSet::new();
+    for section in sections {
+        let (should_collapse, by_complete) = match section.key {
+            SectionKey::Block(_) => {
+                let norm = normalized_title(section.title.as_deref());
+                let known = prior.is_some_and(|prior| {
+                    norm.as_deref()
+                        .is_some_and(|title| prior.known_titles.contains(title))
+                });
+                if let (Some(prior), Some(title)) = (prior.filter(|_| known), norm.as_deref()) {
+                    let woke_up = prior.completed_titles.contains(title) && !section.complete;
+                    if woke_up {
+                        (false, false)
+                    } else if auto_fold && section.complete {
+                        (true, true)
+                    } else {
+                        (prior.collapsed_titles.contains(title), false)
+                    }
+                } else if auto_fold && section.complete {
+                    (true, true)
+                } else {
+                    (section.depth == Some(Depth::Glance), false)
+                }
+            }
+            SectionKey::Deleted => {
+                if auto_fold && section.complete {
+                    (true, true)
+                } else {
+                    (prior.is_none_or(|prior| prior.deleted_collapsed), false)
+                }
+            }
+            SectionKey::Rest => {
+                if prior.is_some_and(|prior| prior.rest_completed) && !section.complete {
+                    (false, false)
+                } else if auto_fold && section.complete {
+                    (true, true)
+                } else {
+                    (prior.is_some_and(|prior| prior.rest_collapsed), false)
+                }
+            }
+        };
+        if should_collapse {
+            collapsed.insert(section.key);
+            if by_complete {
+                auto.insert(section.key);
+            }
+        }
+    }
+    (collapsed, auto)
+}
+
+pub(in crate::review) fn file_inputs(files: &[ReviewFile], hidden: &[bool]) -> Vec<FileInput> {
+    files
+        .iter()
+        .enumerate()
+        .map(|(ix, file)| FileInput {
+            path: file.path.to_string(),
+            old_path: (file.old_path != file.path).then(|| file.old_path.to_string()),
+            runs: file.changes.clone(),
+            added: file.additions,
+            removed: file.deletions,
+            hidden: hidden.get(ix).copied().unwrap_or(false),
+            deleted: file.status == FileStatus::Deleted,
+        })
+        .collect()
+}
+
 pub(super) fn remap_layout(layout: &Layout, old: &[ReviewFile], new: &[ReviewFile]) -> Layout {
     let index: HashMap<&str, usize> = new
         .iter()
@@ -340,6 +439,52 @@ impl ReviewView {
         }));
     }
 
+    fn snapshot_collapse(&self) -> Option<PriorCollapse> {
+        let parsed = self.overview.parsed.as_ref()?;
+        let layout = self.overview.layout.as_ref()?;
+        let mut prior = PriorCollapse {
+            deleted_collapsed: self.overview.collapsed.contains(&SectionKey::Deleted),
+            rest_collapsed: self.overview.collapsed.contains(&SectionKey::Rest),
+            rest_completed: self.overview.auto_collapsed.contains(&SectionKey::Rest)
+                || self.placements_complete(&layout.rest),
+            ..PriorCollapse::default()
+        };
+        for placed in &layout.blocks {
+            let Some(block) = parsed.blocks.get(placed.block) else {
+                continue;
+            };
+            let Some(title) = normalized_title(block.title.as_deref()) else {
+                continue;
+            };
+            prior.known_titles.insert(title.clone());
+            let key = SectionKey::Block(placed.block);
+            if self.overview.collapsed.contains(&key) {
+                prior.collapsed_titles.insert(title.clone());
+            }
+            if self.overview.auto_collapsed.contains(&key)
+                || self.placements_complete(&placed.files)
+            {
+                prior.completed_titles.insert(title);
+            }
+        }
+        Some(prior)
+    }
+
+    fn placements_complete(&self, placements: &[Placement]) -> bool {
+        let mut any = false;
+        for placement in placements {
+            if !self.is_tracked(placement.file) {
+                continue;
+            }
+            any = true;
+            let runs = (!placement.runs.is_empty()).then_some(placement.runs.as_slice());
+            if self.scope_state(placement.file, runs) != ViewedState::Viewed {
+                return false;
+            }
+        }
+        any
+    }
+
     fn set_stored(&mut self, head: String, text: String, blocks: bool, cx: &mut Context<Self>) {
         let changed = self
             .overview
@@ -349,12 +494,18 @@ impl ReviewView {
         self.overview.stored = Some(Rc::new(StoredContext { head, text }));
         self.overview.blocks = blocks;
         if changed {
+            if let Some(prior) = self.snapshot_collapse() {
+                self.overview.prior_collapse = Some(prior);
+            }
             self.overview.parsed = None;
             self.overview.layout = None;
             self.overview.collapsed.clear();
+            self.overview.auto_collapsed.clear();
             self.overview.folded.clear();
             self.overview.current = None;
             self.overview.fresh = true;
+            self.overview.fold_viewed_pending = false;
+            self.overview.fold_folders_pending = false;
             self.rebuild_sections(cx);
             self.sync_scope(cx);
             self.rebuild_rows();
@@ -420,20 +571,7 @@ impl ReviewView {
             return;
         }
         let used = format.clone();
-        let files: Vec<FileInput> = review
-            .files
-            .iter()
-            .enumerate()
-            .map(|(ix, file)| FileInput {
-                path: file.path.to_string(),
-                old_path: (file.old_path != file.path).then(|| file.old_path.to_string()),
-                runs: file.changes.clone(),
-                added: file.additions,
-                removed: file.deletions,
-                hidden: !self.is_tracked(ix),
-                deleted: file.status == FileStatus::Deleted,
-            })
-            .collect();
+        let files = file_inputs(&review.files, &self.hidden_mask);
         let install = self.install_generation;
         let text = stored.text.clone();
         self.overview.resolving = true;
@@ -476,17 +614,65 @@ impl ReviewView {
             return;
         }
         self.overview.resolving = false;
-        if std::mem::take(&mut self.overview.fresh)
-            && let Some(parsed) = &parsed
-        {
-            self.overview.collapsed = parsed
+        let was_fresh = std::mem::take(&mut self.overview.fresh);
+        let prior = was_fresh
+            .then(|| self.overview.prior_collapse.take())
+            .flatten();
+        let auto_fold = settings(cx).collapse_viewed_folders;
+        let viewed_loaded = self.viewed_store.read(cx).is_loaded();
+        if was_fresh && let (Some(parsed), Some(layout)) = (&parsed, &layout) {
+            let mut inputs: Vec<SectionCollapseInput> = layout
                 .blocks
                 .iter()
-                .enumerate()
-                .filter(|(_, block)| block.depth == Depth::Glance)
-                .map(|(ix, _)| SectionKey::Block(ix))
-                .chain([SectionKey::Deleted])
+                .filter_map(|placed| {
+                    let block = parsed.blocks.get(placed.block)?;
+                    Some(SectionCollapseInput {
+                        key: SectionKey::Block(placed.block),
+                        depth: Some(block.depth),
+                        title: block.title.clone(),
+                        complete: self.placements_complete(&placed.files),
+                    })
+                })
                 .collect();
+            inputs.push(SectionCollapseInput {
+                key: SectionKey::Deleted,
+                depth: None,
+                title: None,
+                complete: self.placements_complete(&layout.deleted),
+            });
+            inputs.push(SectionCollapseInput {
+                key: SectionKey::Rest,
+                depth: None,
+                title: None,
+                complete: self.placements_complete(&layout.rest),
+            });
+            let (collapsed, auto) = initial_collapsed(&inputs, prior.as_ref(), auto_fold);
+            self.overview.collapsed = collapsed;
+            self.overview.auto_collapsed = auto;
+            self.overview.fold_viewed_pending = auto_fold && !viewed_loaded;
+        } else if !was_fresh
+            && let Some(layout) = &layout
+            && !self.overview.auto_collapsed.is_empty()
+        {
+            let stale: Vec<SectionKey> = self
+                .overview
+                .auto_collapsed
+                .iter()
+                .copied()
+                .filter(|&key| match key {
+                    SectionKey::Block(ix) => layout
+                        .blocks
+                        .iter()
+                        .find(|placed| placed.block == ix)
+                        .is_some_and(|placed| !self.placements_complete(&placed.files)),
+                    SectionKey::Rest => !self.placements_complete(&layout.rest),
+                    SectionKey::Deleted => false,
+                })
+                .collect();
+            for key in stale {
+                self.overview.auto_collapsed.remove(&key);
+                self.overview.collapsed.remove(&key);
+            }
         }
         self.overview.format = format;
         self.overview.styles = styles;
@@ -494,6 +680,13 @@ impl ReviewView {
         self.overview.layout = layout.map(Rc::new);
         self.overview.hidden_checks = checks;
         self.rebuild_sections(cx);
+        if was_fresh && auto_fold && viewed_loaded && self.overview.layout.is_some() {
+            if self.overview.sections.is_empty() {
+                self.overview.fold_folders_pending = true;
+            } else {
+                self.fold_all_finished_sections();
+            }
+        }
         self.sync_scope(cx);
         self.rebuild_rows();
         if let Some(row) = self.selected_row {
@@ -652,6 +845,15 @@ impl ReviewView {
             .filter(|&(_, file)| self.is_tracked(file))
             .collect();
         self.overview.sections = sections;
+        if self.overview.fold_folders_pending
+            && !self.overview.sections.is_empty()
+            && self.viewed_store.read(cx).is_loaded()
+        {
+            self.overview.fold_folders_pending = false;
+            if settings(cx).collapse_viewed_folders {
+                self.fold_all_finished_sections();
+            }
+        }
         self.tree_list.remeasure();
         if let Some(file) = self.current_file {
             let holds = |key: SectionKey| {
@@ -855,6 +1057,7 @@ impl ReviewView {
             return;
         };
         if !self.expand_section(key) {
+            self.overview.auto_collapsed.remove(&key);
             self.overview.collapsed.insert(key);
         }
         self.rebuild_rows();
@@ -866,6 +1069,7 @@ impl ReviewView {
     }
 
     fn expand_section(&mut self, key: SectionKey) -> bool {
+        self.overview.auto_collapsed.remove(&key);
         if !self.overview.collapsed.remove(&key) {
             return false;
         }
@@ -918,6 +1122,67 @@ impl ReviewView {
         changed
     }
 
+    pub(super) fn fold_completed_overview(&mut self) -> bool {
+        let mut folded = false;
+        if let Some(layout) = self.overview.layout.clone() {
+            for placed in &layout.blocks {
+                if self.placements_complete(&placed.files) {
+                    let key = SectionKey::Block(placed.block);
+                    if self.overview.collapsed.insert(key) {
+                        self.overview.auto_collapsed.insert(key);
+                        folded = true;
+                    }
+                }
+            }
+            if self.placements_complete(&layout.deleted)
+                && self.overview.collapsed.insert(SectionKey::Deleted)
+            {
+                self.overview.auto_collapsed.insert(SectionKey::Deleted);
+                folded = true;
+            }
+            if self.placements_complete(&layout.rest)
+                && self.overview.collapsed.insert(SectionKey::Rest)
+            {
+                self.overview.auto_collapsed.insert(SectionKey::Rest);
+                folded = true;
+            }
+        }
+        if !self.overview.sections.is_empty() {
+            folded |= self.fold_all_finished_sections();
+        } else if self.overview.layout.is_some() {
+            self.overview.fold_folders_pending = true;
+        }
+        folded
+    }
+
+    pub(super) fn fold_all_finished_sections(&mut self) -> bool {
+        let mask = &self.hidden_mask;
+        let tracked = |f: usize| !mask.get(f).copied().unwrap_or(false);
+        let mut folds: Vec<(SectionKey, Vec<String>, bool)> = Vec::new();
+        for (ix, section) in self.overview.sections.iter().enumerate() {
+            let viewed = self.section_viewed(ix);
+            let progress = section.tree.progress_tracked(&viewed, tracked);
+            let files: Vec<usize> = section.tree.file_order().to_vec();
+            let folders = section.tree.completed_folders(&files, &progress);
+            let complete = self.section_progress(ix, &progress).is_complete();
+            if !folders.is_empty() || complete {
+                folds.push((section.key, folders, complete));
+            }
+        }
+        let mut folded = false;
+        for (key, folders, complete) in folds {
+            let entry = self.overview.folded.entry(key).or_default();
+            for folder in folders {
+                folded |= entry.insert(folder);
+            }
+            if complete && self.overview.collapsed.insert(key) {
+                self.overview.auto_collapsed.insert(key);
+                folded = true;
+            }
+        }
+        folded
+    }
+
     pub(super) fn fold_finished_sections(&mut self, files: &[usize]) -> bool {
         let mask = &self.hidden_mask;
         let tracked = |f: usize| !mask.get(f).copied().unwrap_or(false);
@@ -938,18 +1203,21 @@ impl ReviewView {
             self.overview.folded.entry(key).or_default().extend(folders);
             if complete {
                 self.overview.collapsed.insert(key);
+                self.overview.auto_collapsed.insert(key);
             }
         }
         folded
     }
 
     pub(super) fn collapse_sections(&mut self, collapse: bool) {
+        self.overview.auto_collapsed.clear();
         if collapse {
             self.overview
                 .collapsed
                 .extend(self.overview.sections.iter().map(|section| section.key));
         } else {
             self.overview.collapsed.clear();
+            self.overview.auto_collapsed.clear();
             self.overview.folded.clear();
         }
     }

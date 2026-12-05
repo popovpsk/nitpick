@@ -240,6 +240,12 @@ impl AgentPanel {
                 .is_some_and(|(kind, _)| *kind == Kind::Overview)
     }
 
+    pub(in crate::review) fn overview_checking(&self) -> bool {
+        self.turn
+            .as_ref()
+            .is_some_and(|turn| matches!(turn.request, super::logic::Request::Review { .. }))
+    }
+
     pub(super) fn forget_card_state(&mut self) {
         self.card_why.clear();
         self.card_full.clear();
@@ -271,6 +277,7 @@ impl AgentPanel {
         let gist = match &card.gist {
             Some(gist) if self.card_gist => gist.full.clone().unwrap_or_else(|| gist.short.clone()),
             Some(gist) => gist.short.clone(),
+            None if self.overview_checking() => s.overview_checking.clone(),
             None if self.overview_running() => s.overview_writing.clone(),
             None => s.overview_marker_plain.clone(),
         };

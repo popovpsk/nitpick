@@ -1,8 +1,8 @@
 use crate::brief;
 use crate::prompt::{
     COMMENT_BLOCK, COMMENT_THREAD, COMMENTS_HEADING, INSTRUCTIONS_END, LEGACY_LOCAL_UPDATE,
-    LEGACY_OVERVIEW, OVERVIEW_MARKER, OVERVIEW_NO_BLOCKS_MARKER, SELECTED, UPDATE_MARKER,
-    UPDATED_INSTRUCTIONS, USER_HEADING,
+    LEGACY_OVERVIEW, OVERVIEW_MARKER, OVERVIEW_NO_BLOCKS_MARKER, REVIEW_MARKER, SELECTED,
+    UPDATE_MARKER, UPDATED_INSTRUCTIONS, USER_HEADING,
 };
 
 const BRIEF_START: &str = "# Review context\n\n";
@@ -30,6 +30,7 @@ const UPDATE_GENERIC: &str = "The review changed since the last overview. Look a
 pub enum ShownKind {
     Overview,
     Update,
+    Review,
     Chat,
 }
 
@@ -53,12 +54,14 @@ pub fn shown(prompt: &str) -> Shown {
         ShownKind::Overview
     } else if is_update_task(rest) {
         ShownKind::Update
+    } else if is_review_task(rest) {
+        ShownKind::Review
     } else {
         ShownKind::Chat
     };
     let text = match kind {
         ShownKind::Chat => without_attachments(rest),
-        ShownKind::Overview | ShownKind::Update => String::new(),
+        ShownKind::Overview | ShownKind::Update | ShownKind::Review => String::new(),
     };
     Shown { kind, text, head }
 }
@@ -229,6 +232,10 @@ fn is_update_task(text: &str) -> bool {
     }
     text.strip_prefix(MOVED_PREFIX)
         .is_some_and(|tail| tail.ends_with(UPDATE_TAIL) && !tail.contains('\n'))
+}
+
+fn is_review_task(text: &str) -> bool {
+    first_line(text) == REVIEW_MARKER
 }
 
 fn without_attachments(text: &str) -> String {

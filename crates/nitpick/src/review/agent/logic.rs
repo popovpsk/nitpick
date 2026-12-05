@@ -56,11 +56,24 @@ pub(super) fn load_action(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct OverviewCandidate {
+    pub head: String,
+    pub text: String,
+    pub no_blocks: bool,
+    pub assistant: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Request {
     Overview,
     Update {
         old_head: String,
         previous: Option<String>,
+        delta: Vec<brief::File>,
+    },
+    Review {
+        prompt: String,
+        candidate: OverviewCandidate,
     },
     Chat {
         prompt: String,
@@ -70,7 +83,7 @@ pub(super) enum Request {
 impl Request {
     pub(super) fn kind(&self) -> Kind {
         match self {
-            Request::Overview | Request::Update { .. } => Kind::Overview,
+            Request::Overview | Request::Update { .. } | Request::Review { .. } => Kind::Overview,
             Request::Chat { .. } => Kind::Chat,
         }
     }
@@ -80,6 +93,7 @@ impl Request {
             OverviewState::Outdated { stored } => Request::Update {
                 old_head: stored.clone(),
                 previous: previous.map(str::to_owned),
+                delta: Vec::new(),
             },
             _ => Request::Overview,
         }
@@ -97,15 +111,20 @@ pub(super) fn compose(
 ) -> String {
     match request {
         Request::Overview => prompt::with_brief(brief, &prompt::overview_task(no_blocks(brief))),
-        Request::Update { old_head, previous } => {
+        Request::Update {
+            old_head,
+            previous,
+            delta,
+        } => {
             let previous = previous.as_deref();
             let task = if local {
                 prompt::local_update_task(previous, no_blocks(brief))
             } else {
-                prompt::update_task(old_head, head, previous, no_blocks(brief))
+                prompt::update_task(old_head, head, previous, delta, no_blocks(brief))
             };
             prompt::with_brief(brief, &task)
         }
+        Request::Review { prompt, .. } => prompt.clone(),
         Request::Chat { prompt: text } => compose_chat(
             brief,
             text,
@@ -153,6 +172,35 @@ pub(super) fn written_blocks(
 ) -> Option<(bool, usize)> {
     let parsed = overview::parse(text, format, true)?;
     Some((!no_blocks && parsed.has_blocks(), parsed.blocks.len()))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ReviewResolution {
+    KeepFirst,
+    UseRevised {
+        text: String,
+        blocks: bool,
+        count: usize,
+    },
+}
+
+pub(super) fn resolve_review(
+    reply: &str,
+    completed: bool,
+    no_blocks: bool,
+    format: &overview::Format,
+) -> ReviewResolution {
+    if !completed || overview::is_ok(reply) {
+        return ReviewResolution::KeepFirst;
+    }
+    match written_blocks(reply, no_blocks, format) {
+        Some((blocks, count)) => ReviewResolution::UseRevised {
+            text: reply.to_owned(),
+            blocks,
+            count,
+        },
+        None => ReviewResolution::KeepFirst,
+    }
 }
 
 pub(super) fn unseen_threads(brief: &Brief, seen: &HashMap<String, u64>) -> Vec<Thread> {
@@ -412,10 +460,17 @@ pub(super) struct Restored {
     pub blocks: Option<usize>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExpectedAnswer {
+    Chat,
+    Overview,
+    Review,
+}
+
 pub(super) fn restored(entries: &[Entry], fallback_head: &str) -> Vec<Restored> {
-    let mut out = Vec::new();
+    let mut out: Vec<Restored> = Vec::new();
     let mut head = fallback_head.to_owned();
-    let mut answer_kind = Kind::Chat;
+    let mut expected = ExpectedAnswer::Chat;
     for entry in entries {
         match entry.role {
             EntryRole::User => {
@@ -423,9 +478,10 @@ pub(super) fn restored(entries: &[Entry], fallback_head: &str) -> Vec<Restored> 
                 if let Some(brief_head) = decoded.head {
                     head = brief_head;
                 }
-                answer_kind = match decoded.kind {
-                    ShownKind::Overview | ShownKind::Update => Kind::Overview,
-                    ShownKind::Chat => Kind::Chat,
+                expected = match decoded.kind {
+                    ShownKind::Overview | ShownKind::Update => ExpectedAnswer::Overview,
+                    ShownKind::Review => ExpectedAnswer::Review,
+                    ShownKind::Chat => ExpectedAnswer::Chat,
                 };
                 if decoded.kind == ShownKind::Chat && !decoded.text.trim().is_empty() {
                     out.push(Restored {
@@ -441,17 +497,52 @@ pub(super) fn restored(entries: &[Entry], fallback_head: &str) -> Vec<Restored> 
                 if entry.text.trim().is_empty() {
                     continue;
                 }
-                let blocks = (answer_kind == Kind::Overview)
-                    .then(|| written_blocks(&entry.text, false, &overview::Format::default()))
-                    .flatten()
-                    .map(|(_, count)| count);
-                out.push(Restored {
-                    role: Role::Assistant,
-                    kind: answer_kind,
-                    head: head.clone(),
-                    text: entry.text.clone(),
-                    blocks,
-                });
+                match expected {
+                    ExpectedAnswer::Review => {
+                        if overview::is_ok(&entry.text) {
+                            continue;
+                        }
+                        if let Some((_, count)) =
+                            written_blocks(&entry.text, false, &overview::Format::default())
+                        {
+                            if let Some(last) = out.last_mut().filter(|row| {
+                                row.role == Role::Assistant && row.kind == Kind::Overview
+                            }) {
+                                last.text = entry.text.clone();
+                                last.blocks = Some(count);
+                            } else {
+                                out.push(Restored {
+                                    role: Role::Assistant,
+                                    kind: Kind::Overview,
+                                    head: head.clone(),
+                                    text: entry.text.clone(),
+                                    blocks: Some(count),
+                                });
+                            }
+                        }
+                    }
+                    ExpectedAnswer::Overview => {
+                        let blocks =
+                            written_blocks(&entry.text, false, &overview::Format::default())
+                                .map(|(_, count)| count);
+                        out.push(Restored {
+                            role: Role::Assistant,
+                            kind: Kind::Overview,
+                            head: head.clone(),
+                            text: entry.text.clone(),
+                            blocks,
+                        });
+                    }
+                    ExpectedAnswer::Chat => {
+                        out.push(Restored {
+                            role: Role::Assistant,
+                            kind: Kind::Chat,
+                            head: head.clone(),
+                            text: entry.text.clone(),
+                            blocks: None,
+                        });
+                    }
+                }
             }
         }
     }

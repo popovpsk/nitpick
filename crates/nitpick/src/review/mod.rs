@@ -1048,7 +1048,15 @@ impl ReviewView {
         if review.files.len() != self.viewed.len() {
             return;
         }
-        if self.refresh_viewed(cx) {
+        let changed = self.refresh_viewed(cx);
+        let pending = self.overview.fold_viewed_pending && self.viewed_store.read(cx).is_loaded();
+        let folded = if pending {
+            self.overview.fold_viewed_pending = false;
+            settings(cx).collapse_viewed_folders && self.fold_completed_overview()
+        } else {
+            false
+        };
+        if changed || folded {
             self.rebuild_rows();
             self.sync_agent(cx);
             cx.emit(ReviewEvent::Changed);

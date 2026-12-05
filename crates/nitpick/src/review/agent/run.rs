@@ -11,7 +11,7 @@ use review_core::overview;
 use super::claims::{self, Claim};
 use super::context::{self, ReviewContext, Workdir};
 use super::links;
-use super::logic::{self, OverviewState, Request, Resume};
+use super::logic::{self, OverviewCandidate, OverviewState, Request, Resume, ReviewResolution};
 use super::messages::{Kind, Message, Role};
 use super::{Activity, AgentEvent, AgentPanel, Bound, Live, Lookup, Phase, Turn};
 use crate::localization::{self, tr};
@@ -188,8 +188,12 @@ impl AgentPanel {
         }
         self._dispatch = Task::ready(());
         if let Some(turn) = self.turn.take() {
-            self.finish_overview(&turn, false, cx);
-            self.finish_assistant(turn.assistant, cx);
+            if matches!(turn.request, Request::Review { .. }) {
+                self.finish_review(&turn, false, false, cx);
+            } else {
+                self.finish_overview(&turn, false, cx);
+                self.finish_assistant(turn.assistant, cx);
+            }
         }
         self.retire_live();
         if self.phase != Phase::Idle {
@@ -517,11 +521,41 @@ impl AgentPanel {
         self.set_phase(Phase::Starting, cx);
         self._dispatch = cx.spawn(async move |this, cx| {
             let plan = context.workdir.clone();
-            let workdir = cx
-                .background_spawn(
-                    async move { context::resolve_workdir(&plan, fixed_cwd.as_deref()) },
-                )
+            let mut request = request;
+            let captured_head = context.head.clone();
+            let delta_inputs = match &request {
+                Some(Request::Update {
+                    old_head, previous, ..
+                }) if !context.local => Some((
+                    old_head.clone(),
+                    captured_head.clone(),
+                    context.brief.clone(),
+                    previous.clone(),
+                    format.clone(),
+                )),
+                _ => None,
+            };
+            let (workdir, delta) = cx
+                .background_spawn(async move {
+                    let workdir = context::resolve_workdir(&plan, fixed_cwd.as_deref());
+                    let delta = delta_inputs
+                        .map(|(old, new, brief, previous, format)| {
+                            context::update_delta(
+                                &plan.repo,
+                                &old,
+                                &new,
+                                &brief,
+                                previous.as_deref(),
+                                &format,
+                            )
+                        })
+                        .unwrap_or_default();
+                    (workdir, delta)
+                })
                 .await;
+            if let Some(Request::Update { delta: target, .. }) = &mut request {
+                *target = delta;
+            }
             let started = if need_start {
                 let resume = match own {
                     Some(own) => Some(own),
@@ -606,15 +640,25 @@ impl AgentPanel {
                 None
             };
             let _ = this.update(cx, |this, cx| {
-                this.dispatched(operation, request, retried, workdir, started, cx)
+                this.dispatched(
+                    operation,
+                    request,
+                    captured_head,
+                    retried,
+                    workdir,
+                    started,
+                    cx,
+                )
             });
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn dispatched(
         &mut self,
         operation: u64,
-        request: Option<Request>,
+        mut request: Option<Request>,
+        captured_head: String,
         retried: bool,
         workdir: Workdir,
         started: Option<Result<Started, Error>>,
@@ -624,6 +668,14 @@ impl AgentPanel {
             return;
         }
         self.starting = None;
+        if let Some(Request::Update { delta, .. }) = &mut request
+            && self
+                .context
+                .as_ref()
+                .is_some_and(|context| context.head != captured_head)
+        {
+            delta.clear();
+        }
         if logic::must_start(self.live.is_some(), started.is_some()) {
             self.launch(request, retried, cx);
             return;
@@ -714,8 +766,10 @@ impl AgentPanel {
             self.apply_pending_settings(cx);
             return;
         };
+        let is_review = matches!(request, Request::Review { .. });
         let included = !live.brief_delivered;
-        let needs_brief = included || !matches!(request, Request::Chat { .. });
+        let needs_brief = !is_review
+            && (included || matches!(request, Request::Overview | Request::Update { .. }));
         let due = live.instructions_due.clone();
         let moved_from = live.moved_from.clone();
         let text = match disk_matches {
@@ -746,22 +800,28 @@ impl AgentPanel {
         if let Some(live) = self.live.as_ref() {
             live.session.prompt(text);
         }
-        let no_blocks =
-            !matches!(request, Request::Chat { .. }) && logic::no_blocks(&context.brief);
-        if request.kind() == Kind::Overview {
+        let no_blocks = matches!(request, Request::Overview | Request::Update { .. })
+            && logic::no_blocks(&context.brief);
+        if matches!(request, Request::Overview | Request::Update { .. }) {
             self.draft = None;
             self.forget_card_state();
             self.rebuild_card();
         }
+        let sent = if is_review {
+            self.seen.clone()
+        } else {
+            brief::fingerprints(&context.brief.threads)
+        };
         self.turn = Some(Turn {
             request,
             no_blocks,
             retried,
             carried_brief: needs_brief,
             carried_instructions: due.is_some(),
-            sent: brief::fingerprints(&context.brief.threads),
+            sent,
             head: context.head.clone(),
             assistant: None,
+            review_text: String::new(),
             tools: Vec::new(),
             activity: Activity::Working,
         });
@@ -1003,6 +1063,17 @@ impl AgentPanel {
     }
 
     fn on_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if let Some(turn) = self.turn.as_mut()
+            && matches!(turn.request, Request::Review { .. })
+        {
+            turn.review_text.push_str(&text);
+            let parsed = overview::parse(&turn.review_text, &self.format, false);
+            if parsed.is_some() && parsed.as_ref() != self.draft.as_deref() {
+                self.draft = parsed.map(Rc::new);
+                self.rebuild_card();
+            }
+            return;
+        }
         let Some(turn) = self.turn.as_ref() else {
             return;
         };
@@ -1034,8 +1105,110 @@ impl AgentPanel {
             .update(cx, |scroll, cx| scroll.remeasure_items(ix..ix + 1, cx));
     }
 
+    fn try_start_review(&mut self, turn: &Turn, cx: &mut Context<Self>) -> bool {
+        if turn.no_blocks || self.live.is_none() {
+            return false;
+        }
+        let is_update = match turn.request {
+            Request::Overview => false,
+            Request::Update { .. } => true,
+            _ => return false,
+        };
+        let Some(context) = self.context.clone() else {
+            return false;
+        };
+        if context.head != turn.head {
+            return false;
+        }
+        let Some(assistant_id) = turn.assistant else {
+            return false;
+        };
+        let Some(ix) = self.index_of(assistant_id) else {
+            return false;
+        };
+        let text = self.messages[ix].text.clone();
+        let Some(parsed) = overview::parse(&text, &self.format, true) else {
+            return false;
+        };
+        let audit = overview::audit(&parsed, &context.overview_files);
+        let review_prompt =
+            prompt::review_task(&parsed, &audit, &context.overview_files, is_update);
+        self.messages[ix].marker = Some(tr().overview_checking.clone());
+        self.draft = Some(Rc::new(parsed));
+        self.scroll
+            .update(cx, |scroll, cx| scroll.remeasure_items(ix..ix + 1, cx));
+        let candidate = OverviewCandidate {
+            head: turn.head.clone(),
+            text,
+            no_blocks: turn.no_blocks,
+            assistant: assistant_id,
+        };
+        self.send_now(
+            Request::Review {
+                prompt: review_prompt,
+                candidate,
+            },
+            false,
+            None,
+            cx,
+        );
+        self.rebuild_card();
+        true
+    }
+
+    fn finish_review(
+        &mut self,
+        turn: &Turn,
+        completed: bool,
+        commit: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Request::Review { candidate, .. } = &turn.request else {
+            return;
+        };
+        let (final_text, blocks, count) = match logic::resolve_review(
+            &turn.review_text,
+            completed,
+            candidate.no_blocks,
+            &self.format,
+        ) {
+            ReviewResolution::UseRevised {
+                text,
+                blocks,
+                count,
+            } => (text, blocks, count),
+            ReviewResolution::KeepFirst => {
+                let Some((blocks, count)) =
+                    logic::written_blocks(&candidate.text, candidate.no_blocks, &self.format)
+                else {
+                    return;
+                };
+                (candidate.text.clone(), blocks, count)
+            }
+        };
+        if let Some(ix) = self.index_of(candidate.assistant) {
+            self.messages[ix].text = final_text.clone();
+            self.messages[ix].marker = Some(tr().overview_marker(count).into());
+            self.scroll
+                .update(cx, |scroll, cx| scroll.remeasure_items(ix..ix + 1, cx));
+        }
+        self.draft = overview::parse(&final_text, &self.format, true).map(Rc::new);
+        if commit {
+            self.written = Some(Rc::new(StoredContext {
+                head: candidate.head.clone(),
+                text: final_text.clone(),
+            }));
+            cx.emit(AgentEvent::OverviewWritten {
+                head: candidate.head.clone(),
+                text: final_text,
+                blocks,
+            });
+        }
+        self.rebuild_card();
+    }
+
     fn finish_overview(&mut self, turn: &Turn, completed: bool, cx: &mut Context<Self>) {
-        if turn.request.kind() != Kind::Overview {
+        if !matches!(turn.request, Request::Overview | Request::Update { .. }) {
             return;
         }
         let Some(ix) = turn.assistant.and_then(|id| self.index_of(id)) else {
@@ -1085,8 +1258,6 @@ impl AgentPanel {
         }
         let turn = self.turn.take();
         if let Some(turn) = &turn {
-            self.finish_overview(turn, matches!(outcome, Outcome::Completed), cx);
-            self.finish_assistant(turn.assistant, cx);
             if logic::answered(&outcome) {
                 self.seen = turn.sent.clone();
             }
@@ -1103,6 +1274,14 @@ impl AgentPanel {
                 &outcome,
                 cx,
             );
+            if matches!(turn.request, Request::Review { .. }) {
+                self.finish_review(turn, matches!(outcome, Outcome::Completed), true, cx);
+            } else if matches!(outcome, Outcome::Completed) && self.try_start_review(turn, cx) {
+                return true;
+            } else {
+                self.finish_overview(turn, matches!(outcome, Outcome::Completed), cx);
+                self.finish_assistant(turn.assistant, cx);
+            }
         }
         match outcome {
             Outcome::Completed => {
@@ -1110,7 +1289,12 @@ impl AgentPanel {
                 self.after_turn(cx);
             }
             Outcome::Interrupted => {
-                self.add_notice(tr().assistant_notice_stopped.to_string(), cx);
+                if !matches!(
+                    turn.as_ref().map(|turn| &turn.request),
+                    Some(Request::Review { .. })
+                ) {
+                    self.add_notice(tr().assistant_notice_stopped.to_string(), cx);
+                }
                 self.set_phase(Phase::Ready, cx);
                 self.after_turn(cx);
             }
@@ -1184,6 +1368,14 @@ impl AgentPanel {
     ) -> bool {
         self.clear_session_id(cx);
         self.retire_live();
+        if matches!(
+            turn.as_ref().map(|turn| &turn.request),
+            Some(Request::Review { .. })
+        ) {
+            self.set_phase(Phase::Ready, cx);
+            self.after_turn(cx);
+            return false;
+        }
         if turn.is_some() {
             self.add_notice(tr().assistant_notice_lost.to_string(), cx);
         }
@@ -1211,8 +1403,12 @@ impl AgentPanel {
         }
         let turn = self.turn.take();
         if let Some(turn) = turn {
-            self.finish_overview(&turn, false, cx);
-            self.finish_assistant(turn.assistant, cx);
+            if matches!(turn.request, Request::Review { .. }) {
+                self.finish_review(&turn, false, true, cx);
+            } else {
+                self.finish_overview(&turn, false, cx);
+                self.finish_assistant(turn.assistant, cx);
+            }
             log::warn!("the assistant stopped during a turn: {reason:?}");
             let text = logic::exit_text(reason.as_deref(), tr());
             self.set_phase(Phase::Failed(text.into()), cx);

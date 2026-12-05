@@ -52,6 +52,10 @@ impl SharedViewed {
         &self.store
     }
 
+    pub fn is_loaded(&self) -> bool {
+        self.loading.is_none()
+    }
+
     fn install(&mut self, marks: Vec<app_db::ViewedMark>, cx: &mut Context<Self>) {
         let mut store = ViewedStore::from_marks(marks.iter().map(|mark| {
             (

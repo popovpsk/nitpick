@@ -513,6 +513,7 @@ pub struct Strings {
     pub overview_hidden_done: SharedString,
     pub overview_hidden_refused: SharedString,
     pub overview_writing: SharedString,
+    pub overview_checking: SharedString,
     pub overview_marker_t: SharedString,
     pub overview_marker_plain: SharedString,
     pub overview_why: SharedString,

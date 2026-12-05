@@ -1,9 +1,11 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use ::agent::brief::{self, Brief};
 use forge::ForgeKind;
-use git_repo::Repo;
+use git_repo::{ChangeStatus, DiffOptions, Repo};
+use review_core::overview::{self, Format};
 use review_core::{FileStatus, Side};
 use ui_resources::i18n::Lang;
 
@@ -18,6 +20,7 @@ pub(in crate::review) struct ReviewContext {
     pub head: String,
     pub local: bool,
     pub brief: Brief,
+    pub overview_files: Rc<Vec<overview::FileInput>>,
     pub workdir: WorkdirPlan,
     pub stored: Option<Rc<StoredContext>>,
     pub card: Option<Rc<OverviewCard>>,
@@ -43,7 +46,6 @@ pub(super) struct FileInput {
     pub additions: u32,
     pub deletions: u32,
     pub binary: bool,
-    pub viewed: bool,
     pub hidden: bool,
 }
 
@@ -150,11 +152,7 @@ pub(super) fn request_kind(request: &forge::Request) -> brief::Kind {
     })
 }
 
-pub(super) fn file_inputs(
-    review: &LoadedReview,
-    viewed: &[bool],
-    hidden: &[bool],
-) -> Vec<FileInput> {
+pub(super) fn file_inputs(review: &LoadedReview, hidden: &[bool]) -> Vec<FileInput> {
     review
         .files
         .iter()
@@ -166,7 +164,6 @@ pub(super) fn file_inputs(
             additions: file.additions,
             deletions: file.deletions,
             binary: file.binary,
-            viewed: viewed.get(ix).copied().unwrap_or(false),
             hidden: hidden.get(ix).copied().unwrap_or(false),
         })
         .collect()
@@ -207,13 +204,10 @@ pub(super) fn discussion_input(
 
 pub(super) fn assemble(inputs: BriefInputs) -> Brief {
     let mut hidden = Vec::new();
-    let mut viewed = Vec::new();
     let mut files = Vec::with_capacity(inputs.files.len());
     for file in inputs.files {
         if file.hidden {
             hidden.push(file.path.clone());
-        } else if file.viewed {
-            viewed.push(file.path.clone());
         }
         let status = match file.status {
             FileStatus::Added => brief::Status::Added,
@@ -254,9 +248,74 @@ pub(super) fn assemble(inputs: BriefInputs) -> Brief {
         commits: inputs.commits,
         files,
         hidden,
-        viewed,
         threads,
     }
+}
+
+pub(super) fn update_delta(
+    repo: &Repo,
+    old_head: &str,
+    new_head: &str,
+    brief: &Brief,
+    previous: Option<&str>,
+    format: &Format,
+) -> Vec<brief::File> {
+    if old_head.is_empty()
+        || new_head.is_empty()
+        || !repo.has_commit(old_head)
+        || !repo.has_commit(new_head)
+    {
+        return Vec::new();
+    }
+    let changed = match repo.changed_files(old_head, new_head, &DiffOptions::default()) {
+        Ok(files) => files,
+        Err(err) => {
+            log::debug!("computing overview update delta {old_head}..{new_head}: {err}");
+            return Vec::new();
+        }
+    };
+    let hidden: HashSet<&str> = brief.hidden.iter().map(String::as_str).collect();
+    let mut relevant: HashSet<String> = HashSet::new();
+    for file in &brief.files {
+        relevant.insert(file.path.clone());
+        if let Some(old) = &file.old_path {
+            relevant.insert(old.clone());
+        }
+    }
+    if let Some(parsed) = previous.and_then(|text| overview::parse(text, format, true)) {
+        for block in parsed.blocks {
+            for link in block.links {
+                if !link.folder {
+                    relevant.insert(link.path);
+                }
+            }
+        }
+    }
+    changed
+        .into_iter()
+        .filter(|file| {
+            !hidden.contains(file.path.as_str())
+                && (relevant.contains(&file.path)
+                    || file
+                        .old_path
+                        .as_deref()
+                        .is_some_and(|old| relevant.contains(old)))
+        })
+        .map(|file| brief::File {
+            old_path: file.old_path.filter(|old| *old != file.path),
+            path: file.path,
+            status: match file.status {
+                ChangeStatus::Added => brief::Status::Added,
+                ChangeStatus::Deleted => brief::Status::Deleted,
+                ChangeStatus::Modified => brief::Status::Modified,
+                ChangeStatus::Renamed => brief::Status::Renamed,
+                ChangeStatus::Copied => brief::Status::Copied,
+                ChangeStatus::TypeChanged => brief::Status::TypeChanged,
+            },
+            added: file.additions,
+            removed: file.deletions,
+        })
+        .collect()
 }
 
 pub(super) fn language_name(lang: Lang) -> &'static str {
@@ -358,7 +417,11 @@ pub(in crate::review) fn from_view(view: &ReviewView) -> Option<ReviewContext> {
         ),
     };
     let head = review_head(view).unwrap_or_default();
-    let files = file_inputs(review, &view.viewed, &view.hidden_mask);
+    let files = file_inputs(review, &view.hidden_mask);
+    let overview_files = Rc::new(crate::review::overview::file_inputs(
+        &review.files,
+        &view.hidden_mask,
+    ));
     let discussions = view
         .discussions
         .iter()
@@ -391,6 +454,7 @@ pub(in crate::review) fn from_view(view: &ReviewView) -> Option<ReviewContext> {
         head,
         local,
         brief,
+        overview_files,
         workdir: WorkdirPlan {
             repo: view.working_tree_repo(),
             branch,

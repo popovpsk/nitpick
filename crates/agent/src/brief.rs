@@ -27,7 +27,6 @@ pub struct Brief {
     pub commits: Vec<Commit>,
     pub files: Vec<File>,
     pub hidden: Vec<String>,
-    pub viewed: Vec<String>,
     pub threads: Vec<Thread>,
 }
 
@@ -161,12 +160,6 @@ pub fn render(brief: &Brief) -> String {
         "Hidden by the reviewer's patterns",
         "hidden files",
         &brief.hidden,
-        &mut out,
-    );
-    render_paths(
-        "Already viewed by the reviewer",
-        "viewed files",
-        &brief.viewed,
         &mut out,
     );
     out.push_str("## Review comments\n\n");
@@ -445,18 +438,13 @@ fn render_commits(commits: &[Commit], out: &mut String) {
     out.push('\n');
 }
 
-fn render_files(files: &[File], out: &mut String) {
+pub(crate) fn file_totals(files: &[File]) -> (u64, u64) {
     let added: u64 = files.iter().filter_map(|f| f.added).map(u64::from).sum();
     let removed: u64 = files.iter().filter_map(|f| f.removed).map(u64::from).sum();
-    let _ = writeln!(
-        out,
-        "## Files changed ({}, +{added} -{removed})\n",
-        files.len()
-    );
-    if files.is_empty() {
-        out.push_str("No files.\n\n");
-        return;
-    }
+    (added, removed)
+}
+
+pub(crate) fn render_file_block(label: &str, files: &[File], out: &mut String) {
     let mut body = String::new();
     for file in files.iter().take(MAX_FILES) {
         let letter = match file.status {
@@ -480,10 +468,24 @@ fn render_files(files: &[File], out: &mut String) {
         }
         body.push('\n');
     }
-    out.push_str(&block("files", &body));
+    out.push_str(&block(label, &body));
     if files.len() > MAX_FILES {
         let _ = writeln!(out, "and {} more files", files.len() - MAX_FILES);
     }
+}
+
+fn render_files(files: &[File], out: &mut String) {
+    let (added, removed) = file_totals(files);
+    let _ = writeln!(
+        out,
+        "## Files changed ({}, +{added} -{removed})\n",
+        files.len()
+    );
+    if files.is_empty() {
+        out.push_str("No files.\n\n");
+        return;
+    }
+    render_file_block("files", files, out);
     out.push('\n');
 }
 
