@@ -269,6 +269,11 @@ impl Workspace {
         if let (Some(start), ReviewSource::Branches { target, source }) = (&self.start, &source) {
             start.update(cx, |start, cx| start.select_branches(target, source, cx));
         }
+        if let (Some(start), ReviewSource::WorkingTree { worktree }) = (&self.start, &source) {
+            start.update(cx, |start, cx| {
+                start.select_worktree(worktree.as_deref(), cx)
+            });
+        }
         let review = cx.new(|cx| ReviewView::new(repo, source, window, cx));
         let subscription = cx.subscribe_in(
             &review,

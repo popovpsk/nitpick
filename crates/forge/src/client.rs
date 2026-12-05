@@ -2,7 +2,7 @@ use crate::convert;
 use crate::error::Error;
 use crate::models::{
     Approval, Discussion, Draft, DraftTarget, ForgeKind, NewPosition, PendingReview, Request,
-    RequestState, ReviewHandle, User, Verdict,
+    RequestSort, RequestState, ReviewHandle, User, Verdict,
 };
 
 #[derive(Debug, Clone)]
@@ -40,20 +40,40 @@ impl Client {
         })
     }
 
-    pub async fn open_requests(&self, project: &str) -> Result<Vec<Request>, Error> {
+    pub async fn open_requests(
+        &self,
+        project: &str,
+        sort: RequestSort,
+    ) -> Result<Vec<Request>, Error> {
         Ok(match self {
-            Client::GitLab(client) => client
-                .merge_requests(&gitlab_project(project), &gitlab::MrQuery::default())
-                .await?
-                .iter()
-                .map(convert::gitlab_request)
-                .collect(),
-            Client::GitHub(client) => client
-                .pull_requests(&github::RepoRef::parse(project)?)
-                .await?
-                .iter()
-                .map(convert::github_request)
-                .collect(),
+            Client::GitLab(client) => {
+                let query = gitlab::MrQuery {
+                    order_by: match sort {
+                        RequestSort::Created => gitlab::MrOrderBy::CreatedAt,
+                        RequestSort::Updated => gitlab::MrOrderBy::UpdatedAt,
+                    },
+                    per_page: 100,
+                    ..gitlab::MrQuery::default()
+                };
+                client
+                    .merge_requests(&gitlab_project(project), &query)
+                    .await?
+                    .iter()
+                    .map(convert::gitlab_request)
+                    .collect()
+            }
+            Client::GitHub(client) => {
+                let pull_sort = match sort {
+                    RequestSort::Created => github::PullSort::Created,
+                    RequestSort::Updated => github::PullSort::Updated,
+                };
+                client
+                    .pull_requests(&github::RepoRef::parse(project)?, pull_sort)
+                    .await?
+                    .iter()
+                    .map(convert::github_request)
+                    .collect()
+            }
         })
     }
 

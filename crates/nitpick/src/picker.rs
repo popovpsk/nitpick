@@ -1,8 +1,10 @@
+use std::cmp::Reverse;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use git_repo::Branch;
+use git_repo::{Branch, Repo};
 use gpui::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable as _, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -42,6 +44,114 @@ pub fn branch_entries(branches: &[Branch]) -> Vec<PickerEntry> {
             }
         })
         .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeInfo {
+    pub path: PathBuf,
+    pub branch: Option<String>,
+    pub dirty: Option<usize>,
+    pub is_current: bool,
+}
+
+impl WorktreeInfo {
+    pub fn label(&self) -> SharedString {
+        if let Some(branch) = &self.branch {
+            return branch.clone().into();
+        }
+        let folder = self
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty());
+        match folder {
+            Some(name) => format!("{name} ({})", tr().worktree_detached).into(),
+            None => tr().worktree_detached.clone(),
+        }
+    }
+
+    pub fn short_label(&self) -> SharedString {
+        if let Some(branch) = &self.branch {
+            return branch.clone().into();
+        }
+        self.path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .map(SharedString::from)
+            .unwrap_or_else(|| tr().worktree_detached.clone())
+    }
+}
+
+pub fn list_worktrees(repo: &Repo) -> Result<Vec<WorktreeInfo>, git_repo::GitError> {
+    let raw = repo.worktrees()?;
+    let current_canonical = std::fs::canonicalize(repo.root()).ok();
+    let mut items: Vec<WorktreeInfo> = raw
+        .into_iter()
+        .filter(|wt| wt.is_usable() && wt.path.is_dir())
+        .map(|wt| {
+            let is_current = wt.path == repo.root()
+                || current_canonical
+                    .as_ref()
+                    .zip(std::fs::canonicalize(&wt.path).ok())
+                    .is_some_and(|(a, b)| a == &b);
+            let path = if is_current {
+                repo.root().to_path_buf()
+            } else {
+                wt.path
+            };
+            WorktreeInfo {
+                path,
+                branch: wt.branch,
+                dirty: None,
+                is_current,
+            }
+        })
+        .collect();
+    if items.len() > 1 {
+        for item in &mut items {
+            let wt_repo = repo.for_worktree(item.path.clone());
+            item.dirty = wt_repo.working_tree_dirty_count().ok();
+        }
+        sort_worktrees(&mut items);
+    }
+    Ok(items)
+}
+
+pub fn sort_worktrees(items: &mut [WorktreeInfo]) {
+    items.sort_by_key(|item| {
+        let dirty = item.dirty.unwrap_or(0);
+        (dirty == 0, Reverse(dirty), !item.is_current)
+    });
+}
+
+pub fn worktree_entries(items: &[WorktreeInfo]) -> Vec<PickerEntry> {
+    let s = tr();
+    let home = dirs::home_dir();
+    items
+        .iter()
+        .map(|item| {
+            let path = short_path(&item.path, home.as_deref());
+            let detail = match item.dirty {
+                Some(0) => format!("{} · {path}", s.worktree_clean).into(),
+                Some(count) => format!("{} · {path}", s.worktree_changed(count)).into(),
+                None => path,
+            };
+            PickerEntry {
+                label: item.label(),
+                detail,
+                search_detail: true,
+            }
+        })
+        .collect()
+}
+
+fn short_path(path: &Path, home: Option<&Path>) -> SharedString {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()).into(),
+        None => path.display().to_string().into(),
+    }
 }
 
 pub enum PickerEvent {

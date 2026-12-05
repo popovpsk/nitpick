@@ -15,15 +15,15 @@ tokens (the app, `secret_store`).
 - `lib.rs` — module list and the public re-exports.
 - `models.rs` — `ForgeKind` (reference `!5` / `#5`, refspecs, `comment_context`,
   `web_url`, `new_token_url`: GitLab's `/-/user_settings/personal_access_tokens?name=&scopes=api`,
-  GitHub's `/settings/tokens/new?description=&scopes=repo`), `User` (with `avatar_url`), `Request` (`description`: GitLab's description or GitHub's body, `None` when blank; reviewers, assignees, `comments` — GitLab's
-  `user_notes_count`, `None` on GitHub, whose list has no count — and `updated_at`), `Approval`,
+  GitHub's `/settings/tokens/new?description=&scopes=repo`), `User` (with `avatar_url`), `RequestSort` (`Created` default, `Updated`), `Request` (`description`: GitLab's description or GitHub's body, `None` when blank; reviewers, assignees, `comments` — GitLab's
+  `user_notes_count`, `None` on GitHub, whose list has no count — `created_at` and `updated_at`), `Approval`,
   `RequestState`, `DiffRefs`, `Discussion`, `Note`, `Position`, `NewPosition`,
   `GITHUB_DEFAULT_URL`; the pending review: `PendingReview` (`handle`: GitHub's review id and
   node id, `None` on GitLab, whose drafts belong to no review object), `Draft` (`id`: GitLab's
   draft note id or GitHub's comment node id; a reply has `reply_to` and no position),
   `DraftTarget`, `Verdict`, and per host `general_drafts`, `resolves_on_submit`, `verdicts`.
 - `client.rs` — `Client`: `new(kind, base_url, token)`, `kind`, `base_url`, and the
-  operations `current_user`, `open_requests`, `request`, `discussions`, `comment`, `reply`,
+  operations `current_user`, `open_requests(project, sort)` (GitLab `per_page=100`), `request`, `discussions`, `comment`, `reply`,
   `set_resolved`, `edit_note`, `delete_note`, `approval`, `approve`, `unapprove`; the review:
   `pending_review`, `add_draft`, `edit_draft`, `delete_draft`, `submit_review`,
   `discard_review`.

@@ -7,7 +7,7 @@ use crate::client::MAX_PAGES;
 use crate::models_tests::{
     DIFF_DISCUSSION, GENERAL_DISCUSSION, MERGE_REQUEST, SYSTEM_DISCUSSION, json_list,
 };
-use crate::{Client, DraftTarget, Error, MrQuery, MrState, NewPosition, ProjectRef};
+use crate::{Client, DraftTarget, Error, MrOrderBy, MrQuery, MrState, NewPosition, ProjectRef};
 
 const TOKEN: &str = "glpat-test-token";
 
@@ -217,7 +217,7 @@ async fn merge_requests_send_the_query() {
             "/api/v4/projects/group%2Fsub%2Fproject/merge_requests",
         ))
         .and(query_param("state", "merged"))
-        .and(query_param("order_by", "updated_at"))
+        .and(query_param("order_by", "created_at"))
         .and(query_param("per_page", "20"))
         .and(query_param("search", "fix login"))
         .and(query_param("source_branch", "feature/a"))
@@ -228,6 +228,7 @@ async fn merge_requests_send_the_query() {
         .await;
     let query = MrQuery {
         state: MrState::Merged,
+        order_by: MrOrderBy::CreatedAt,
         search: Some("fix login".into()),
         source_branch: Some("feature/a".into()),
         target_branch: None,

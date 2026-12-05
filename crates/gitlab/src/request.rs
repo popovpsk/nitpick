@@ -75,9 +75,26 @@ impl MrState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum MrOrderBy {
+    #[default]
+    UpdatedAt,
+    CreatedAt,
+}
+
+impl MrOrderBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MrOrderBy::UpdatedAt => "updated_at",
+            MrOrderBy::CreatedAt => "created_at",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MrQuery {
     pub state: MrState,
+    pub order_by: MrOrderBy,
     pub search: Option<String>,
     pub source_branch: Option<String>,
     pub target_branch: Option<String>,
@@ -88,6 +105,7 @@ impl Default for MrQuery {
     fn default() -> Self {
         MrQuery {
             state: MrState::Opened,
+            order_by: MrOrderBy::default(),
             search: None,
             source_branch: None,
             target_branch: None,

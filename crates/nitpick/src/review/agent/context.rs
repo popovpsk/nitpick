@@ -78,7 +78,10 @@ pub(in crate::review) fn review_key(source: &ReviewSource) -> String {
             format!("mr:{forge}:{project}:{number}")
         }
         ReviewSource::Branches { target, source } => format!("branches:{target}..{source}"),
-        ReviewSource::WorkingTree => "worktree".to_owned(),
+        ReviewSource::WorkingTree { worktree: None } => "worktree".to_owned(),
+        ReviewSource::WorkingTree {
+            worktree: Some(path),
+        } => format!("worktree:{}", path.to_string_lossy()),
     }
 }
 
@@ -305,7 +308,7 @@ pub(in crate::review) fn review_head(view: &ReviewView) -> Option<String> {
         (ReviewSource::MergeRequest { .. }, Some(mr)) => mr.refs.head_sha.clone(),
         (ReviewSource::MergeRequest { .. }, None) => return None,
         (ReviewSource::Branches { .. }, _) => review.head_sha.clone(),
-        (ReviewSource::WorkingTree, _) => local_head(
+        (ReviewSource::WorkingTree { .. }, _) => local_head(
             review
                 .files
                 .iter()
@@ -344,7 +347,7 @@ pub(in crate::review) fn from_view(view: &ReviewView) -> Option<ReviewContext> {
             Some(review.source.clone()),
             false,
         ),
-        (ReviewSource::WorkingTree, _) => (
+        (ReviewSource::WorkingTree { .. }, _) => (
             brief::Kind::Local {
                 branch: Some(review.target.clone()).filter(|branch| !branch.is_empty()),
             },
@@ -389,7 +392,7 @@ pub(in crate::review) fn from_view(view: &ReviewView) -> Option<ReviewContext> {
         local,
         brief,
         workdir: WorkdirPlan {
-            repo: view.repo.clone(),
+            repo: view.working_tree_repo(),
             branch,
             head_sha,
         },

@@ -7,6 +7,14 @@ use crate::repo::Repo;
 pub struct Worktree {
     pub path: PathBuf,
     pub branch: Option<String>,
+    pub bare: bool,
+    pub prunable: bool,
+}
+
+impl Worktree {
+    pub fn is_usable(&self) -> bool {
+        !self.bare && !self.prunable
+    }
 }
 
 impl Repo {
@@ -23,6 +31,8 @@ pub fn parse_worktrees(listing: &str) -> Vec<Worktree> {
             worktrees.push(Worktree {
                 path: PathBuf::from(path),
                 branch: None,
+                bare: false,
+                prunable: false,
             });
         } else if let Some(branch) = line.strip_prefix("branch ")
             && let Some(last) = worktrees.last_mut()
@@ -33,6 +43,14 @@ pub fn parse_worktrees(listing: &str) -> Vec<Worktree> {
                     .unwrap_or(branch)
                     .to_string(),
             );
+        } else if line == "bare"
+            && let Some(last) = worktrees.last_mut()
+        {
+            last.bare = true;
+        } else if (line == "prunable" || line.starts_with("prunable "))
+            && let Some(last) = worktrees.last_mut()
+        {
+            last.prunable = true;
         }
     }
     worktrees

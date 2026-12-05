@@ -593,7 +593,7 @@ impl ReviewView {
                 });
                 self.web._task = task;
             }
-            (ReviewSource::WorkingTree | ReviewSource::MergeRequest { .. }, None) => {
+            (ReviewSource::WorkingTree { .. } | ReviewSource::MergeRequest { .. }, None) => {
                 self.web = WebLink::default();
             }
         }
@@ -621,7 +621,7 @@ impl ReviewView {
         let project = self.web.project.as_ref()?;
         let review = self.review.as_ref()?;
         let shown = review.files.get(file)?;
-        if self.source == ReviewSource::WorkingTree || review.head_sha.is_empty() {
+        if self.source.is_working_tree() || review.head_sha.is_empty() {
             return None;
         }
         Some(if shown.status == FileStatus::Deleted {
@@ -661,16 +661,16 @@ impl ReviewView {
             return;
         };
         let relative = shown.new_path.to_string();
-        let branch =
-            (!matches!(self.source, ReviewSource::WorkingTree)).then(|| review.source.clone());
+        let branch = (!self.source.is_working_tree()).then(|| review.source.clone());
         let line = self.file_line(file, cx);
         let template = settings(cx).editor_command.clone();
         let repo = self.repo.clone();
+        let working_tree_dir = self.working_tree_root().to_path_buf();
         let executor = cx.background_executor().clone();
         let launch = cx.background_spawn(async move {
             let dir = branch
                 .and_then(|branch| checkout_of(&repo, &branch))
-                .unwrap_or_else(|| repo.root().to_path_buf());
+                .unwrap_or(working_tree_dir);
             let path: PathBuf = dir.join(&relative);
             let Ok(metadata) = std::fs::metadata(&path) else {
                 return (None, Launch::Failed(tr().file_not_on_disk(&relative)));
@@ -773,7 +773,7 @@ impl ReviewView {
 
     fn web_label(&self) -> Option<SharedString> {
         let project = self.web.project.as_ref()?;
-        if self.source == ReviewSource::WorkingTree {
+        if self.source.is_working_tree() {
             return None;
         }
         Some(match project.forge {

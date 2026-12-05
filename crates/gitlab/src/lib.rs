@@ -18,4 +18,4 @@ pub use models::{
     Note, Position, Project, User,
 };
 pub use mr_url::{MrUrl, parse_mr_reference, parse_mr_url, parse_mr_url_with_base};
-pub use request::{DraftTarget, MrQuery, MrState, NewPosition, ProjectRef};
+pub use request::{DraftTarget, MrOrderBy, MrQuery, MrState, NewPosition, ProjectRef};

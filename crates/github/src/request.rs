@@ -51,6 +51,22 @@ impl fmt::Display for RepoRef {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PullSort {
+    #[default]
+    Updated,
+    Created,
+}
+
+impl PullSort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PullSort::Updated => "updated",
+            PullSort::Created => "created",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Side {

@@ -219,7 +219,10 @@ fn sources(file: &ReviewFile, repo: &Repo, source: &ReviewSource) -> (Source, So
     };
     let new = match (file.status, source) {
         (FileStatus::Deleted, _) => Source::Empty,
-        (_, ReviewSource::WorkingTree) => Source::Disk(repo.root().join(file.new_path.as_ref())),
+        (_, ReviewSource::WorkingTree { worktree }) => {
+            let root = worktree.as_deref().unwrap_or_else(|| repo.root());
+            Source::Disk(root.join(file.new_path.as_ref()))
+        }
         _ => Source::Blob(file.new_blob.clone()),
     };
     (old, new)

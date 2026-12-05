@@ -24,11 +24,17 @@ window options and opening windows (`main.rs`), the settings window (`settings_w
   only, the new-tab button shows `NewWindow`'s), dragging a tab onto another to reorder
   (`DraggedWindowTab`), and next/previous tab.
 - `start.rs` — `StartView`: target/source branch pickers (fuzzy `Picker`s) for a
-  comparison, the uncommitted-changes review, and the open merge requests (GitLab) or pull
-  requests (GitHub) of the repository's remote on a configured host (list, filter, URL,
-  `!123` or `#123`); the list reloads when a forge URL or token changes (`forge_key`, a hash,
-  so other settings changes don't refetch), and by hand: Refresh beside the filter, Retry
-  beside a load error.
+  comparison, the uncommitted-changes review (with a popover fuzzy worktree `Picker` shown
+  only when the repository has more than one usable worktree, dirty checkouts first with
+  changed-file counts; picking one opens it directly), and the open merge requests (GitLab) or
+  pull requests (GitHub) of the repository's remote on a configured host: one compact
+  search/filter/open input (multi-token and fuzzy matching across number, title, branches,
+  author and reviewers/assignees, plus GitLab/GitHub URL and `!123`/`#123`/`123` direct open),
+  a persisted `RequestSort` dropdown (`Created` default, `Updated`) and Refresh. All start
+  screen action buttons share the neutral `outline` style. The list reloads when a forge URL
+  or token changes (`forge_key`, a hash, so other settings changes don't refetch), on manual
+  Refresh, or silently after a sort change when the list hit the server list cap (100 on
+  GitLab, 300 on GitHub); Retry sits beside a load error.
 
 ## Spec
 
@@ -89,7 +95,8 @@ window options and opening windows (`main.rs`), the settings window (`settings_w
 - The start screen preselects the remote default branch as the target and the checked-out
   branch as the source, and keeps the previous picks across a refresh. Opening a branch
   review from anywhere (including the review header's branch pickers) moves the start
-  screen's picks to it. The merge-base explanation is the Compare button's tooltip.
+  screen's picks to it; opening a work-tree review syncs the selected worktree the same way.
+  The merge-base explanation is the Compare button's tooltip.
 - The request list picks the host from the remotes (`review::model::forge_remote` over
   `Settings::forge_hosts`: the GitLab URL when set, the GitHub URL or github.com): a remote
   on a connected host (URL and token) wins, else any matching remote, so a github.com
@@ -99,13 +106,16 @@ window options and opening windows (`main.rs`), the settings window (`settings_w
   points to a configured server when any host is connected, else that GitLab is not
   connected; a match on a
   host without a token says that host is not connected. The card title and the empty-list
-  text follow the host ("merge requests" / "pull requests"). The input takes a GitLab or
-  GitHub request URL (`forge::parse_request_url`, the host from the URL) or `!123` / `#123` /
-  `123` for the listed host. Branch and request loads each keep one task, so a refresh
-  cancels the previous load instead of racing it. Rows (author avatar, title, subtitle with
-  the host's reference, author, branches and how long ago it was updated; the reviewers' and
-  assignees' avatars, up to four, names in the tooltip; the comment count on GitLab;
-  a lowercase filter key that includes those people) are built once per load, not per frame.
+  text follow the host ("merge requests" / "pull requests"). The unified search field takes a
+  filter query, a GitLab or GitHub request URL (`forge::parse_request_url`, the host from the
+  URL) or `!123` / `#123` / `123` for the listed host: if a parsed URL or reference matches a
+  loaded row it narrows to that row, otherwise it shows a clickable "Open …" action row at the
+  top; Enter opens the parsed target or the top filtered match. Branch, worktree and request
+  loads each keep one task, so a refresh cancels the previous load instead of racing it. Rows
+  (author avatar, title, subtitle with the host's reference, author, branches and how long ago
+  it was created or updated according to `settings.request_sort`; the reviewers' and assignees'
+  avatars, up to four, names in the tooltip; the comment count on GitLab) and the filtered
+  index list (`visible_rows`) are precomputed on load, sort or query change, never in `render`.
   Commit authors are not shown: they would cost a request per row.
 - Closing a window tab: the current window closes through the click's own `window`, since
   `WindowHandle::update` on the window being dispatched fails.

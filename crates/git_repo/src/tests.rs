@@ -1612,24 +1612,52 @@ fn worktrees_list_each_checkout_with_its_branch() {
 
 #[test]
 fn a_detached_worktree_has_no_branch() {
-    let listing = "worktree /r\nHEAD 1\nbranch refs/heads/main\n\nworktree /r-detached\nHEAD 2\ndetached\n\nworktree /r-bare\nbare\n";
+    let listing = "worktree /r\nHEAD 1\nbranch refs/heads/main\n\nworktree /r-detached\nHEAD 2\ndetached\n\nworktree /r-bare\nbare\n\nworktree /r-gone\nHEAD 3\nbranch refs/heads/old\nprunable gitdir file points to non-existent location\n";
+    let parsed = parse_worktrees(listing);
     assert_eq!(
-        parse_worktrees(listing),
+        parsed,
         vec![
             Worktree {
                 path: "/r".into(),
-                branch: Some("main".into())
+                branch: Some("main".into()),
+                bare: false,
+                prunable: false,
             },
             Worktree {
                 path: "/r-detached".into(),
-                branch: None
+                branch: None,
+                bare: false,
+                prunable: false,
             },
             Worktree {
                 path: "/r-bare".into(),
-                branch: None
+                branch: None,
+                bare: true,
+                prunable: false,
+            },
+            Worktree {
+                path: "/r-gone".into(),
+                branch: Some("old".into()),
+                bare: false,
+                prunable: true,
             },
         ]
     );
+    assert!(parsed[0].is_usable());
+    assert!(parsed[1].is_usable());
+    assert!(!parsed[2].is_usable());
+    assert!(!parsed[3].is_usable());
+}
+
+#[test]
+fn working_tree_dirty_count_tracks_modified_and_untracked_files() {
+    let fixture = Fixture::new();
+    let (repo, work, _) = fixture.with_origin();
+    assert_eq!(repo.working_tree_dirty_count().unwrap(), 0);
+    std::fs::write(work.join("extra.txt"), "hello\n").unwrap();
+    assert_eq!(repo.working_tree_dirty_count().unwrap(), 1);
+    fixture.git(&work, &["add", "extra.txt"]);
+    assert_eq!(repo.working_tree_dirty_count().unwrap(), 1);
 }
 
 #[rstest]
@@ -1643,14 +1671,20 @@ fn the_worktree_for_a_branch(#[case] branch: &str, #[case] expected: Option<&str
         Worktree {
             path: "/main".into(),
             branch: Some("main".into()),
+            bare: false,
+            prunable: false,
         },
         Worktree {
             path: "/wt-x".into(),
             branch: Some("feature/x".into()),
+            bare: false,
+            prunable: false,
         },
         Worktree {
             path: "/x".into(),
             branch: Some("x".into()),
+            bare: false,
+            prunable: false,
         },
     ];
     let remotes = vec!["origin".to_string(), "upstream".to_string()];

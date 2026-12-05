@@ -40,6 +40,17 @@ impl Repo {
         ])?))
     }
 
+    pub fn working_tree_dirty_count(&self) -> Result<usize, GitError> {
+        let out = self.git(&[
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "-uall",
+        ])?;
+        Ok(count_porcelain_z(&out))
+    }
+
     pub fn untracked_files(&self) -> Result<Vec<String>, GitError> {
         let out = self.git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
         Ok(out
@@ -375,9 +386,31 @@ fn append_new_file(patch: &mut String, entry: &Untracked, null: &str, hash: &str
     }
 }
 
+fn count_porcelain_z(out: &[u8]) -> usize {
+    let mut parts = out.split(|byte| *byte == 0);
+    let mut count = 0;
+    while let Some(entry) = parts.next() {
+        if entry.len() < 3 {
+            continue;
+        }
+        count += 1;
+        if matches!(entry[0], b'R' | b'C') || matches!(entry[1], b'R' | b'C') {
+            let _ = parts.next();
+        }
+    }
+    count
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{HASH_BATCH, HASH_BATCH_BYTES, hash_batches};
+    use super::{HASH_BATCH, HASH_BATCH_BYTES, count_porcelain_z, hash_batches};
+
+    #[test]
+    fn porcelain_z_counts_renames_once() {
+        let raw = b" M a.rs\0R  new.rs\0old.rs\0?? dir/untracked.txt\0";
+        assert_eq!(count_porcelain_z(raw), 3);
+        assert_eq!(count_porcelain_z(b""), 0);
+    }
 
     #[test]
     fn hash_batches_respect_the_count_and_the_command_line_length() {

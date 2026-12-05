@@ -41,8 +41,17 @@ pub struct Strings {
     pub swap: SharedString,
     pub compare: SharedString,
     pub merge_requests: SharedString,
-    pub mr_input_placeholder: SharedString,
-    pub filter_mrs: SharedString,
+    pub search_requests: SharedString,
+    pub open_request_t: SharedString,
+    pub no_matching_requests: SharedString,
+    pub request_sort: SharedString,
+    pub sort_created: SharedString,
+    pub sort_updated: SharedString,
+    pub search_worktrees: SharedString,
+    pub switch_worktree: SharedString,
+    pub worktree_clean: SharedString,
+    pub worktree_detached: SharedString,
+    pub worktree_changed_t: SharedString,
     pub no_mrs: SharedString,
     pub pull_requests: SharedString,
     pub no_prs: SharedString,
@@ -554,6 +563,14 @@ fn fill(template: &str, args: &[&str]) -> String {
 }
 
 impl Strings {
+    pub fn open_request(&self, target: &str) -> String {
+        fill(&self.open_request_t, &[target])
+    }
+
+    pub fn worktree_changed(&self, count: usize) -> String {
+        plural(&self.worktree_changed_t, count as u64)
+    }
+
     pub fn downloading_update(&self, version: &str) -> String {
         fill(&self.downloading_update_t, &[version])
     }
@@ -976,6 +993,7 @@ mod tests {
                 &s.assistant_link_missing_t,
                 &s.overview_block_t,
                 &s.overview_hidden_t,
+                &s.open_request_t,
             ] {
                 assert_eq!(template.matches("{}").count(), 1, "{lang:?}: {template}");
             }
@@ -989,6 +1007,7 @@ mod tests {
                 &s.overview_files_t,
                 &s.overview_hide_t,
                 &s.overview_marker_t,
+                &s.worktree_changed_t,
             ] {
                 let forms: Vec<&str> = template.split('|').collect();
                 assert!(matches!(forms.len(), 2 | 3), "{lang:?}: {template}");

@@ -25,11 +25,11 @@ finding the repository from git remotes (the app), storing the token (`secret_st
   `updatePullRequestReviewComment`, `deletePullRequestReviewComment`), since REST cannot add
   to an existing pending review; submitted with `reviews/{id}/events` (or a new review when
   none is pending) and discarded with `DELETE reviews/{id}`.
-- `request.rs` — what the client sends: `RepoRef` (`owner/name`), `Side`,
+- `request.rs` — what the client sends: `RepoRef` (`owner/name`), `PullSort`, `Side`,
   `NewReviewComment`, `ReviewVerdict` (an empty summary is left out of the body), the JSON
   bodies.
 - `models.rs` — what GitHub returns: `User` (with `avatar_url`), `PullRequest` (with
-  requested reviewers and assignees), `BranchRef`, `ReviewComment` (`hunk_end`: the side and number of a `diff_hunk`'s last line), `IssueComment`, `Review`,
+  `created_at`, `updated_at`, requested reviewers and assignees), `BranchRef`, `ReviewComment` (`hunk_end`: the side and number of a `diff_hunk`'s last line), `IssueComment`, `Review`,
   `ThreadState`, `ReviewThread`, `group_threads`; the GraphQL shapes.
 - `error.rs` — `Error` and the HTTP-status mapping.
 - `pr_url.rs` — `parse_pr_url`, `parse_pr_url_with_base`, `parse_pr_reference`.
@@ -53,7 +53,7 @@ finding the repository from git remotes (the app), storing the token (`secret_st
   (`http_client::same_host_redirects`), since reqwest keeps headers across redirects.
 - Lists read `per_page=100` and follow `Link: rel="next"` only on the API's own
   scheme/host/port, stopping on an empty page, a missing link, or the cap: 3 pages of open
-  pull requests (newest update first), 50 pages of review or conversation comments, 50
+  pull requests (ordered by `PullSort`, descending), 50 pages of review or conversation comments, 50
   GraphQL pages of review threads; a cap logs a warning.
 - Threads: a review comment without `in_reply_to_id` starts a thread, a reply joins its
   root's (GitHub always points replies at the root; a reply whose root is gone becomes its

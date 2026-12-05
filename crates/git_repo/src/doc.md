@@ -16,7 +16,7 @@ Not here: patch parsing into hunks and the file tree (`review_core`), GitLab / G
   `ChangedFile`, `Commit`, `BlameCommit`, `BlameLine`, `Remote`, `PullOutcome`).
 - `command.rs` — building and running every `git` process, blocking and async, with the
   fixed config/env; NUL-record splitting; `NETWORK_TIMEOUT`.
-- `repo.rs` — `Repo`: open, branches, current branch, default target, resolve, `compare`,
+- `repo.rs` — `Repo`: open, `for_worktree`, branches, current branch, default target, resolve, `compare`,
   commits, `first_parent_or_empty_tree` (a commit's first parent, the empty tree for a root
   commit), remotes, upstream remote; `blob` / `blob_size` (`cat-file blob` / `-s`: an
   object's raw bytes and size by id, for the image preview and find in file); `has_blobs`
@@ -24,10 +24,10 @@ Not here: patch parsing into hunks and the file tree (`review_core`), GitLab / G
   missing without reaching git, so none can be read as an option).
 - `diff.rs` — `changed_files` (one `--raw --numstat -z` run) and `diff` (the patch text).
 - `worktree.rs` — the same two against the files on disk (`working_tree_changes`,
-  `working_tree_diff`), untracked files included, `head_or_empty_tree` and the empty tree id
+  `working_tree_diff`), untracked files included, `working_tree_dirty_count` (`status --porcelain=v1 -z -uall`), `head_or_empty_tree` and the empty tree id
   (`hash-object -t tree` of nothing, so SHA-256 repositories get theirs).
-- `worktree_list.rs` — `worktrees` (`worktree list --porcelain`: each checkout's path and
-  branch, `None` when detached or bare), `parse_worktrees`, `worktree_for` (the checkout of a
+- `worktree_list.rs` — `worktrees` (`worktree list --porcelain`: each checkout's path,
+  branch — `None` when detached or bare — plus `bare`/`prunable` and `is_usable`), `parse_worktrees`, `worktree_for` (the checkout of a
   branch; `<remote>/<name>` also matches a checkout of `<name>`, for a known remote only).
 - `blame.rs` — `blame(rev, path)`: one `blame --porcelain` run parsed into a `BlameLine` per
   line of the file at a commit or in the work tree.

@@ -177,7 +177,9 @@ impl ReviewView {
     fn new_text_source(&self, blob: &str, path: &str) -> TextSource {
         match (&self.source, text_side(blob)) {
             (_, TextSource::None) => TextSource::None,
-            (ReviewSource::WorkingTree, _) => TextSource::Disk(self.repo.root().join(path)),
+            (ReviewSource::WorkingTree { .. }, _) => {
+                TextSource::Disk(self.working_tree_root().join(path))
+            }
             (_, side) => side,
         }
     }

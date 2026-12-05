@@ -68,6 +68,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   item, which read the diff's selected lines, or locate its selected text in the patch).
 - `branch_picker.rs` — `BranchPickers`: one fuzzy `Picker` per side of a branch review, the
   branch list loaded when one opens, and the pick → `ReviewEvent::Open`.
+- `worktree_picker.rs` — `WorktreePicker`: the review header's fuzzy worktree switcher for
+  uncommitted-changes reviews (shown only when the repository has more than one usable
+  worktree; loads on init and refreshes on open), and the pick → `ReviewEvent::Open`.
 - `commit_picker.rs` — `CommitPicker`: the header's commits button state (the chosen
   commit's label and tooltip) and its fuzzy `Picker`, entries built when it opens, and the
   pick → a reload of the same review at that commit; `show_all_changes` is the same reload
@@ -334,10 +337,14 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   accepts a line comment only inside its own diff hunks, so for it a line farther than
   `ForgeKind::comment_context` from a change (`LineMap::near_change`) opens no composer and
   says the line cannot be commented on. The UI names a request by `Request::reference` (`!5` / `#5`).
-- The work-tree review (`ReviewSource::WorkingTree`) diffs `HEAD` (the empty tree in an
-  unborn repository) against the files on disk: staged, unstaged and untracked
-  (`git_repo::Repo::working_tree_*`). It has no commits, no pull and no comments. It reloads
-  when its window becomes active, so edits made in an editor show up on return.
+- The work-tree review (`ReviewSource::WorkingTree { worktree }`) diffs `HEAD` (the empty tree
+  in an unborn repository) against the files on disk of the chosen checkout (the window's own
+  `repo` when `None`, or the linked worktree path when `Some`): staged, unstaged and untracked
+  (`git_repo::Repo::working_tree_*`). Blame, in-file find, image/markdown disk reads,
+  open-in-editor and the assistant's working directory all target that checkout. It has no
+  commits, no pull and no comments. It reloads when its window becomes active, so edits made
+  in an editor show up on return. When the repository has multiple usable worktrees, the
+  header shows a worktree switcher chip (`worktree_picker.rs`).
 - The patch is requested with full-file context so the diff can expand folded lines; over
   48 MB it is recomputed with 3 lines and the header says so.
 - Exactly one file is in the `DiffState` at a time; selecting a file replaces it. This bounds

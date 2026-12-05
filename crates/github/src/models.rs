@@ -67,6 +67,8 @@ pub struct PullRequest {
     #[serde(default)]
     pub merged_at: Option<String>,
     #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
     pub updated_at: Option<String>,
     #[serde(default, deserialize_with = "null_default")]
     pub requested_reviewers: Vec<User>,

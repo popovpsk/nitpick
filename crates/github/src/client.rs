@@ -14,8 +14,8 @@ use crate::models::{
     ReviewComment, ReviewThread, ThreadState, ThreadsData, User, group_threads,
 };
 use crate::request::{
-    BodyOnly, GraphQlRequest, NewReviewComment, RepoRef, ReviewEvent, ReviewSubmit, ReviewVerdict,
-    Side,
+    BodyOnly, GraphQlRequest, NewReviewComment, PullSort, RepoRef, ReviewEvent, ReviewSubmit,
+    ReviewVerdict, Side,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -169,11 +169,15 @@ impl Client {
         self.call(Method::GET, "/user", &[], None::<&()>).await
     }
 
-    pub async fn pull_requests(&self, repo: &RepoRef) -> Result<Vec<PullRequest>, Error> {
+    pub async fn pull_requests(
+        &self,
+        repo: &RepoRef,
+        sort: PullSort,
+    ) -> Result<Vec<PullRequest>, Error> {
         let path = format!("{}/pulls", repo.api_path());
         let query = [
             ("state", "open"),
-            ("sort", "updated"),
+            ("sort", sort.as_str()),
             ("direction", "desc"),
         ];
         self.get_all(&path, &query, MAX_PULL_PAGES).await

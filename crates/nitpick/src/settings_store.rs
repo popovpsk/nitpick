@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use forge::ForgeKind;
+use forge::{ForgeKind, RequestSort};
 use gpui::{App, Global, px};
 use gpui_component::{
     Theme, ThemeRegistry, WindowExt as _, highlighter::HighlightTheme, notification::Notification,
@@ -163,6 +163,8 @@ pub struct Settings {
     pub wrap_lines: WrapLines,
     #[serde(default)]
     pub comment_sort: CommentSort,
+    #[serde(default)]
+    pub request_sort: RequestSort,
     #[serde(default)]
     pub editor_command: String,
     #[serde(default)]
@@ -338,6 +340,7 @@ impl Default for Settings {
             show_whole_file: false,
             wrap_lines: WrapLines::default(),
             comment_sort: CommentSort::default(),
+            request_sort: RequestSort::default(),
             editor_command: String::new(),
             agent: AgentSettings::default(),
         }

@@ -1,8 +1,8 @@
 use serde_json::json;
-use wiremock::matchers::{body_json, method, path};
+use wiremock::matchers::{body_json, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::{Client, ForgeKind, NewPosition};
+use crate::{Client, ForgeKind, NewPosition, RequestSort};
 
 const TOKEN: &str = "test-token";
 
@@ -27,9 +27,13 @@ async fn gitlab_lists_open_merge_requests_as_requests() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/api/v4/projects/g%2Fp/merge_requests"))
+        .and(query_param("order_by", "created_at"))
+        .and(query_param("per_page", "100"))
         .respond_with(json_response(
             200,
             json!([{"id": 1, "iid": 5, "project_id": 3, "title": "T",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "updated_at": "2026-01-02T00:00:00Z",
                     "author": {"id": 1, "username": "ada", "name": "Ada"}}]),
         ))
         .expect(1)
@@ -37,11 +41,16 @@ async fn gitlab_lists_open_merge_requests_as_requests() {
         .await;
     let client = Client::new(ForgeKind::GitLab, &server.uri(), TOKEN).unwrap();
 
-    let list = client.open_requests("g/p").await.unwrap();
+    let list = client
+        .open_requests("g/p", RequestSort::Created)
+        .await
+        .unwrap();
 
     assert_eq!(client.kind(), ForgeKind::GitLab);
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].reference(), "!5");
+    assert_eq!(list[0].created_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+    assert_eq!(list[0].updated_at.as_deref(), Some("2026-01-02T00:00:00Z"));
 }
 
 #[tokio::test]

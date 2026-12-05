@@ -23,6 +23,7 @@ mod remote_images;
 mod scope;
 mod tree_panel;
 mod viewed;
+mod worktree_picker;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -432,6 +433,7 @@ pub struct ReviewView {
     branch_pickers: branch_picker::BranchPickers,
     commit: Option<String>,
     commit_picker: commit_picker::CommitPicker,
+    worktree_picker: worktree_picker::WorktreePicker,
     blame: blame::BlameState,
     image_preview: image_preview::ImagePreview,
     markdown: md_view::MarkdownView,
@@ -484,11 +486,12 @@ impl ReviewView {
                 this.check_for_push(cx);
             }
             if window.is_window_active()
-                && this.source == ReviewSource::WorkingTree
+                && this.source.is_working_tree()
                 && this.busy.is_none()
                 && this.review.is_some()
             {
                 this.reload(cx);
+                this.load_worktree_choices(window, cx);
             }
         });
         let agent = cx.new(|cx| agent::AgentPanel::new(window, cx));
@@ -506,6 +509,7 @@ impl ReviewView {
         let agent_sync = cx.observe(&agent, |_, _, cx| cx.notify());
         let branch_pickers = branch_picker::BranchPickers::new(window, cx);
         let commit_picker = commit_picker::CommitPicker::new(window, cx);
+        let worktree_picker = worktree_picker::WorktreePicker::new(window, cx);
         let mut this = Self {
             repo,
             source,
@@ -604,6 +608,7 @@ impl ReviewView {
             branch_pickers,
             commit: None,
             commit_picker,
+            worktree_picker,
             blame: blame::BlameState::new(cx),
             image_preview: image_preview::ImagePreview::new(cx),
             markdown: md_view::MarkdownView::new(settings(cx).markdown_rendered),
@@ -624,6 +629,7 @@ impl ReviewView {
         };
         this.load_overview(cx);
         this.load(cx);
+        this.load_worktree_choices(window, cx);
         this.start_push_watch(window, cx);
         this
     }
@@ -632,9 +638,45 @@ impl ReviewView {
         &self.source
     }
 
+    pub(super) fn working_tree_root(&self) -> &std::path::Path {
+        self.source
+            .worktree_path()
+            .unwrap_or_else(|| self.repo.root())
+    }
+
+    pub(super) fn working_tree_repo(&self) -> Repo {
+        match self.source.worktree_path() {
+            Some(path) => self.repo.for_worktree(path.to_path_buf()),
+            None => self.repo.clone(),
+        }
+    }
+
+    pub(super) fn worktree_display_name(&self) -> Option<SharedString> {
+        let branch = self
+            .review
+            .as_ref()
+            .map(|review| review.target.as_str())
+            .filter(|target| !target.is_empty() && *target != "HEAD");
+        if let Some(branch) = branch {
+            return Some(branch.to_string().into());
+        }
+        self.working_tree_root()
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .map(SharedString::from)
+    }
+
     pub fn title(&self) -> SharedString {
         match (&self.source, &self.mr) {
             (_, Some(mr)) => format!("{} {}", mr.request.reference(), mr.request.title).into(),
+            (ReviewSource::WorkingTree { worktree: Some(_) }, None) => {
+                if let Some(name) = self.worktree_display_name() {
+                    format!("{} · {name}", tr().uncommitted_changes).into()
+                } else {
+                    self.source.label()
+                }
+            }
             (source, None) => source.label(),
         }
     }
@@ -2893,11 +2935,26 @@ async fn load_review(
                 .await?;
             Ok((review, None))
         }
-        ReviewSource::WorkingTree => {
+        ReviewSource::WorkingTree { worktree } => {
             let review = cx
-                .background_spawn(
-                    async move { model::build_working_tree(&repo, ignore_whitespace) },
-                )
+                .background_spawn(async move {
+                    let wt_repo = match worktree {
+                        Some(path) => {
+                            let opened = Repo::open(&path)?;
+                            let same = opened.root() == path
+                                || std::fs::canonicalize(opened.root())
+                                    .ok()
+                                    .zip(std::fs::canonicalize(&path).ok())
+                                    .is_some_and(|(a, b)| a == b);
+                            if !same {
+                                return Err(git_repo::GitError::NotARepository(path).into());
+                            }
+                            opened
+                        }
+                        None => repo,
+                    };
+                    model::build_working_tree(&wt_repo, ignore_whitespace)
+                })
                 .await?;
             Ok((review, None))
         }

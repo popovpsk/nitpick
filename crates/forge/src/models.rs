@@ -124,6 +124,14 @@ impl DiffRefs {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestSort {
+    #[default]
+    Created,
+    Updated,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub kind: ForgeKind,
@@ -140,6 +148,7 @@ pub struct Request {
     pub reviewers: Vec<User>,
     pub assignees: Vec<User>,
     pub comments: Option<u32>,
+    pub created_at: Option<String>,
     pub updated_at: Option<String>,
 }
 

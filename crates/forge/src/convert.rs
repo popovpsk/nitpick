@@ -59,6 +59,7 @@ pub(crate) fn gitlab_request(mr: &gitlab::MergeRequest) -> Request {
         reviewers: mr.reviewers.iter().map(gitlab_user).collect(),
         assignees: mr.assignees.iter().map(gitlab_user).collect(),
         comments: Some(mr.user_notes_count),
+        created_at: mr.created_at.clone(),
         updated_at: mr.updated_at.clone(),
     }
 }
@@ -157,6 +158,7 @@ pub(crate) fn github_request(pr: &github::PullRequest) -> Request {
         reviewers: pr.requested_reviewers.iter().map(github_user).collect(),
         assignees: pr.assignees.iter().map(github_user).collect(),
         comments: None,
+        created_at: pr.created_at.clone(),
         updated_at: pr.updated_at.clone(),
     }
 }

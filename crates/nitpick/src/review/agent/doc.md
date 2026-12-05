@@ -111,7 +111,8 @@ means and keeps the attachments (selections and comment threads) of the next que
 
 - `ReviewView::sync_agent` calls `set_review` with a `ReviewContext` after an install, a
   discussions load, a viewed-marks change and a hidden-files change. A review is identified by
-  `(repo root, key)`: `mr:<forge>:<project>:<number>`, `branches:<target>..<source>`, `worktree`.
+  `(repo root, key)`: `mr:<forge>:<project>:<number>`, `branches:<target>..<source>`, `worktree`
+  (or `worktree:<path>` for a linked worktree).
   A new identity ends the process (a running turn keeps its partial text), clears the list and
   the window's session binding, reads the stored session pointer for the active profile and only
   then decides about the overview. The same identity

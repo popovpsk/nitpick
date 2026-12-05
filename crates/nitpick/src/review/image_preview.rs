@@ -241,7 +241,10 @@ fn preview_sides(
     if file.status != FileStatus::Deleted {
         let format = image_format(&file.new_path)?;
         let source = match source {
-            ReviewSource::WorkingTree => Source::Disk(repo.root().join(file.new_path.as_ref())),
+            ReviewSource::WorkingTree { worktree } => {
+                let root = worktree.as_deref().unwrap_or_else(|| repo.root());
+                Source::Disk(root.join(file.new_path.as_ref()))
+            }
             _ => Source::Blob(file.new_blob.clone()),
         };
         sides.push((Which::After, format, source));

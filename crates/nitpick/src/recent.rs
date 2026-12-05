@@ -21,7 +21,10 @@ pub enum StoredReview {
         project: String,
         iid: u64,
     },
-    WorkingTree,
+    WorkingTree {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree: Option<PathBuf>,
+    },
 }
 
 impl StoredReview {
@@ -40,7 +43,9 @@ impl StoredReview {
                 project: project.clone(),
                 iid: *number,
             },
-            ReviewSource::WorkingTree => StoredReview::WorkingTree,
+            ReviewSource::WorkingTree { worktree } => StoredReview::WorkingTree {
+                worktree: worktree.clone(),
+            },
         }
     }
 
@@ -59,7 +64,9 @@ impl StoredReview {
                 project: project.clone(),
                 number: *iid,
             },
-            StoredReview::WorkingTree => ReviewSource::WorkingTree,
+            StoredReview::WorkingTree { worktree } => ReviewSource::WorkingTree {
+                worktree: worktree.clone(),
+            },
         }
     }
 }

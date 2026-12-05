@@ -138,3 +138,25 @@ fn a_stored_github_pull_request_round_trips() {
     let back: StoredReview = serde_json::from_value(json).unwrap();
     assert_eq!(back.to_source(), source);
 }
+
+#[test]
+fn a_stored_working_tree_loads_legacy_and_linked_worktree() {
+    let legacy: StoredReview = serde_json::from_str(r#"{"kind":"working_tree"}"#).unwrap();
+    assert_eq!(legacy, StoredReview::WorkingTree { worktree: None });
+    assert_eq!(
+        serde_json::to_value(&legacy).unwrap(),
+        serde_json::json!({"kind": "working_tree"})
+    );
+
+    let linked = ReviewSource::WorkingTree {
+        worktree: Some(PathBuf::from("/r/wt-feat")),
+    };
+    let stored = StoredReview::from_source(&linked);
+    let json = serde_json::to_value(&stored).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({"kind": "working_tree", "worktree": "/r/wt-feat"})
+    );
+    let back: StoredReview = serde_json::from_value(json).unwrap();
+    assert_eq!(back.to_source(), linked);
+}

@@ -19,6 +19,6 @@ pub use error::Error;
 pub use images::{image_host_allowed, image_token_allowed, image_url, public_host};
 pub use models::{
     Approval, DiffRefs, Discussion, Draft, DraftTarget, ForgeKind, GITHUB_DEFAULT_URL, NewPosition,
-    Note, PendingReview, Position, Request, RequestState, ReviewHandle, User, Verdict,
+    Note, PendingReview, Position, Request, RequestSort, RequestState, ReviewHandle, User, Verdict,
 };
 pub use request_url::{RequestUrl, parse_reference, parse_request_url};

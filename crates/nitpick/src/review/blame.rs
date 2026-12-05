@@ -191,7 +191,7 @@ impl ReviewView {
         });
         let new = (file.status != FileStatus::Deleted).then(|| SideKey {
             rev: match &self.source {
-                ReviewSource::WorkingTree => None,
+                ReviewSource::WorkingTree { .. } => None,
                 _ => Some(review.head_sha.clone()),
             },
             path: file.new_path.clone(),
@@ -235,7 +235,7 @@ impl ReviewView {
             (state.context_lines(), state.min_collapsed_lines())
         };
         let line_map = file.shown_map().clone();
-        let repo = self.repo.clone();
+        let repo = self.working_tree_repo();
         self.blame._task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(BLAME_DELAY).await;
             let fetch_key = key.clone();

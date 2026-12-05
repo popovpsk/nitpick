@@ -151,7 +151,11 @@ fn unread_follows_the_phase(
     ReviewSource::Branches { target: "main".into(), source: "feature/x".into() },
     "branches:main..feature/x"
 )]
-#[case::worktree(ReviewSource::WorkingTree, "worktree")]
+#[case::worktree(ReviewSource::WorkingTree { worktree: None }, "worktree")]
+#[case::linked_worktree(
+    ReviewSource::WorkingTree { worktree: Some(std::path::PathBuf::from("/r/wt-a")) },
+    "worktree:/r/wt-a"
+)]
 fn review_key_names_the_review(#[case] source: ReviewSource, #[case] expected: &str) {
     assert_eq!(review_key(&source), expected);
 }

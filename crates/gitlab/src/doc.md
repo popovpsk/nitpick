@@ -17,11 +17,11 @@ the GitLab instance from git remotes (`git_repo`), storing the token (`secret_st
   total timeout and the same-host redirect policy), one method per endpoint (merge requests,
   discussions, notes: create, reply, edit, delete; resolve; approvals, approve, unapprove;
   draft notes: list, create, update, delete, `bulk_publish`), discussion and draft pagination.
-- `request.rs` — what the client sends: `ProjectRef`, `MrQuery`/`MrState`, `NewPosition`,
+- `request.rs` — what the client sends: `ProjectRef`, `MrQuery`/`MrState`/`MrOrderBy`, `NewPosition`,
   `DraftTarget` (general, line, or reply with `resolve_discussion`) and the JSON bodies (a
   draft edit sends a position only when given one), path-segment encoding.
 - `models.rs` — what GitLab returns: `User`, `Project`, `MergeRequest` (with
-  `user_notes_count`, reviewers and assignees), `DiffRefs`, `Discussion`, `Note`, `Position`,
+  `created_at`, `updated_at`, `user_notes_count`, reviewers and assignees), `DiffRefs`, `Discussion`, `Note`, `Position`,
   `LineRange`, `Approvals` / `Approver` (`user_can_approve` absent on old servers reads as
   allowed), `DraftNote` (a general draft carries a position with every field null, or an
   empty one; `on_line`: a path and a line).

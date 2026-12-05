@@ -92,7 +92,7 @@ impl Client {
         let per_page = query.per_page.clamp(1, 100).to_string();
         let mut params = vec![
             ("state", query.state.as_str()),
-            ("order_by", "updated_at"),
+            ("order_by", query.order_by.as_str()),
             ("sort", "desc"),
             ("per_page", per_page.as_str()),
         ];

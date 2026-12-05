@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, anyhow};
@@ -25,15 +26,39 @@ pub enum ReviewSource {
         project: String,
         number: u64,
     },
-    WorkingTree,
+    WorkingTree {
+        worktree: Option<PathBuf>,
+    },
 }
 
 impl ReviewSource {
+    pub fn is_working_tree(&self) -> bool {
+        matches!(self, ReviewSource::WorkingTree { .. })
+    }
+
+    pub fn worktree_path(&self) -> Option<&Path> {
+        match self {
+            ReviewSource::WorkingTree { worktree } => worktree.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn label(&self) -> SharedString {
         match self {
             ReviewSource::Branches { target, source } => format!("{target} ← {source}").into(),
             ReviewSource::MergeRequest { forge, number, .. } => forge.reference(*number).into(),
-            ReviewSource::WorkingTree => crate::localization::tr().uncommitted_changes.clone(),
+            ReviewSource::WorkingTree { worktree: None } => {
+                crate::localization::tr().uncommitted_changes.clone()
+            }
+            ReviewSource::WorkingTree {
+                worktree: Some(path),
+            } => {
+                let base = crate::localization::tr().uncommitted_changes.clone();
+                match path.file_name().map(|n| n.to_string_lossy()) {
+                    Some(name) if !name.is_empty() => format!("{base} · {name}").into(),
+                    _ => base,
+                }
+            }
         }
     }
 }

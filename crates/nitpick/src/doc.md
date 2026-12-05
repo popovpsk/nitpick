@@ -39,7 +39,7 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   `tree_blocks` and `show_tree_blocks` (default true; the tree's block mode and Files/Blocks tab
   bar, beside `tree_mode`, gated through `blocks_tab_visible()` and `blocks_enabled()` while
   `agent.enabled` is on); diff display (`show_whole_file`,
-  `WrapLines`, `markdown_rendered`); the comments sheet's order (`CommentSort`, newest first by default); the diff's `split_ratio` and
+  `WrapLines`, `markdown_rendered`); the comments sheet's order (`CommentSort`, newest first by default); the start screen's request list order (`request_sort: forge::RequestSort`, created first by default); the diff's `split_ratio` and
   `fit_split_ratio` (each column at least `SPLIT_MIN_COLUMN`, 50/50 when the area is
   narrower); `AgentSettings` (the assistant: `enabled`, `auto_overview`, `active`, per-profile
   `commands` and `models`, `custom` agents, `instructions` (the user's own text for every
@@ -168,7 +168,7 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
 - `picker.rs` — `Picker`: the fuzzy picker every repository, branch and commit chooser uses, a
   `Popover` around gpui-component's searchable `List` with a `PickerDelegate` (`inline` renders
   the same list without the popover);
-  `PickerEntry`, `branch_entries`, `PickerEvent` (`Open`, `Confirm { entry, secondary }`);
+  `PickerEntry`, `branch_entries`, `WorktreeInfo` / `list_worktrees` / `sort_worktrees` / `worktree_entries` (usable checkouts sorted dirty-first with changed-file counts and `~`-shortened paths), `PickerEvent` (`Open`, `Confirm { entry, secondary }`);
   `with_row_action` puts an icon button on the hovered and the selected row that confirms it
   as secondary, and drops the checkmark of the current entry.
 - `window_registry.rs` — which repository each open window shows, persisted into
@@ -279,7 +279,9 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   one (`repos`, `open_windows`, same fields), so older files load unchanged. A stored
   merge request is `{"kind":"merge_request","project":..,"iid":..}` plus `"forge":"github"`
   for GitHub; a missing `forge` means GitLab and GitLab's is never written, so GitLab entries
-  keep the old shape.
+  keep the old shape. A stored work-tree review is `{"kind":"working_tree"}` for the window's
+  own checkout (optional `worktree` omitted when `None`) or includes `"worktree":"<path>"` for
+  a linked worktree.
 - `AddRepositories` and `OpenRepository` with no window open just open a welcome window.
 - Picker: the owner keeps one `Picker` entity per chooser and renders
   `picker.popover(id, trigger, cx)`; the open state lives in the `Picker` (the popover is

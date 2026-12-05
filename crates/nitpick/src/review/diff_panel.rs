@@ -67,8 +67,40 @@ impl ReviewView {
                     cx,
                 ),
             )),
-            ReviewSource::MergeRequest { .. } | ReviewSource::WorkingTree => None,
+            ReviewSource::MergeRequest { .. } | ReviewSource::WorkingTree { .. } => None,
         };
+        let worktree_chip = self
+            .source
+            .is_working_tree()
+            .then(|| {
+                let show = self.worktree_picker.has_multiple()
+                    || (self.source.worktree_path().is_some() && !self.worktree_picker.is_empty());
+                show.then(|| {
+                    let label = self
+                        .worktree_display_name()
+                        .unwrap_or_else(|| s.worktree_detached.clone());
+                    let trigger = Button::new("pick-worktree")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(Icons::GitBranch))
+                        .label(label)
+                        .tooltip(s.switch_worktree.clone());
+                    let popover = self.worktree_picker.picker().read(cx).popover(
+                        "worktree-picker",
+                        trigger,
+                        cx,
+                    );
+                    let theme = cx.theme();
+                    h_flex()
+                        .flex_none()
+                        .items_center()
+                        .rounded(theme.radius)
+                        .bg(theme.secondary)
+                        .child(popover)
+                        .into_any_element()
+                })
+            })
+            .flatten();
         self.refresh_header_text();
         let commits = self.render_commits_button(cx);
         let theme = cx.theme();
@@ -141,11 +173,22 @@ impl ReviewView {
                 }
                 left = left.children(commits);
             }
-            (ReviewSource::WorkingTree, None) => {
+            (ReviewSource::WorkingTree { .. }, None) => {
                 left = left
                     .child(Icon::new(Icons::FilePen).small().text_color(theme.primary))
                     .child(div().font_semibold().child(s.uncommitted_changes.clone()));
-                if let Some(review) = &self.review {
+                if let Some(chip) = worktree_chip {
+                    left = left.child(chip);
+                    if let Some(review) = &self.review {
+                        left = left.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(short_sha(&review.base_sha).to_string()),
+                        );
+                    }
+                } else if let Some(review) = &self.review {
                     left = left.child(
                         div()
                             .flex_none()
@@ -752,7 +795,7 @@ impl ReviewView {
             let text = match self.source {
                 ReviewSource::Branches { .. } => tr().no_changes.clone(),
                 ReviewSource::MergeRequest { .. } => tr().no_changes_request.clone(),
-                ReviewSource::WorkingTree => tr().no_changes_worktree.clone(),
+                ReviewSource::WorkingTree { .. } => tr().no_changes_worktree.clone(),
             };
             return focus_holder(&diff_focus, empty_state(text, cx));
         }

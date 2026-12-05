@@ -7,7 +7,7 @@ use crate::client::{MAX_COMMENT_PAGES, PER_PAGE};
 use crate::models_tests::{
     ISSUE_COMMENT, OUTDATED_COMMENT, PULL_REQUEST, REPLY_COMMENT, ROOT_COMMENT, json_list,
 };
-use crate::{Client, Error, NewReviewComment, RepoRef, Side};
+use crate::{Client, Error, NewReviewComment, PullSort, RepoRef, Side};
 
 const TOKEN: &str = "ghp_test-token";
 const REPO_PATH: &str = "/api/v3/repos/octocat/Hello-World";
@@ -161,7 +161,10 @@ async fn lists_open_pull_requests_newest_first() {
         .mount(&server)
         .await;
 
-    let list = client(&server).pull_requests(&repo()).await.unwrap();
+    let list = client(&server)
+        .pull_requests(&repo(), PullSort::Updated)
+        .await
+        .unwrap();
 
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].number, 1347);
@@ -192,7 +195,10 @@ async fn pull_request_lists_follow_the_link_header() {
         .mount(&server)
         .await;
 
-    let list = client(&server).pull_requests(&repo()).await.unwrap();
+    let list = client(&server)
+        .pull_requests(&repo(), PullSort::Updated)
+        .await
+        .unwrap();
 
     assert_eq!(list.len(), 2);
 }

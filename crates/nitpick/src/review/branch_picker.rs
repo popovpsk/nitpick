@@ -62,6 +62,7 @@ impl ReviewView {
             picker.update(cx, |picker, cx| picker.close(cx));
         }
         self.close_commit_picker(cx);
+        self.close_worktree_picker(cx);
     }
 
     fn on_branch_picker(

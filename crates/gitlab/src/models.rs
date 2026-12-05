@@ -55,6 +55,7 @@ pub struct MergeRequest {
     pub sha: Option<String>,
     pub diff_refs: Option<DiffRefs>,
     pub draft: bool,
+    pub created_at: Option<String>,
     pub updated_at: Option<String>,
     pub user_notes_count: u32,
     pub reviewers: Vec<User>,
@@ -93,6 +94,8 @@ struct RawMergeRequest {
     #[serde(default)]
     work_in_progress: Option<bool>,
     #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
     updated_at: Option<String>,
     #[serde(default, deserialize_with = "null_default")]
     user_notes_count: u32,
@@ -120,6 +123,7 @@ impl From<RawMergeRequest> for MergeRequest {
             sha: raw.sha,
             diff_refs: raw.diff_refs,
             draft: raw.draft.or(raw.work_in_progress).unwrap_or(false),
+            created_at: raw.created_at,
             updated_at: raw.updated_at,
             user_notes_count: raw.user_notes_count,
             reviewers: raw.reviewers,

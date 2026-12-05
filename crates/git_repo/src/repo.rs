@@ -39,6 +39,13 @@ impl Repo {
         self
     }
 
+    pub fn for_worktree(&self, root: PathBuf) -> Repo {
+        Repo {
+            root,
+            network_timeout: self.network_timeout,
+        }
+    }
+
     pub fn network_timeout(&self) -> Duration {
         self.network_timeout
     }
