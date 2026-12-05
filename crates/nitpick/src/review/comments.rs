@@ -623,7 +623,10 @@ pub fn remote_markdown(
     let text = if !review_core::md_diff::is_shallow(&text) {
         tr().markdown_too_deep.clone()
     } else {
-        text
+        match review_core::md_diff::fill_empty_list_items(&text) {
+            std::borrow::Cow::Borrowed(_) => text,
+            std::borrow::Cow::Owned(filled) => filled.into(),
+        }
     };
     TextView::markdown(id, text)
         .image_source(move |uri| remote_images::source(&images, uri))

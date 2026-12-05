@@ -45,7 +45,8 @@ fn view_options_panel(
     let compact = current.compact_folders;
     let comments = current.tree_comments;
     let strike = current.strike_viewed;
-    let blocks_on = current.tree_blocks;
+    let blocks_on = current.blocks_enabled();
+    let agent_enabled = current.agent.enabled;
     let available = view.read(cx).blocks_available();
     let blocks_hint = match available {
         BlocksAvailable::Yes => None,
@@ -98,28 +99,30 @@ fn view_options_panel(
                 })
                 .into_any_element(),
         ))
-        .child(
-            v_flex()
-                .gap_1()
-                .child(option(
-                    s.tree_blocks.clone(),
-                    Switch::new("tree-blocks")
-                        .small()
-                        .checked(blocks_on && available == BlocksAvailable::Yes)
-                        .disabled(available != BlocksAvailable::Yes)
-                        .on_click(|checked, _, cx| {
-                            let checked = *checked;
-                            update_settings(cx, move |s| s.tree_blocks = checked)
-                        })
-                        .into_any_element(),
-                ))
-                .children(blocks_hint.map(|hint| {
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(hint)
-                })),
-        )
+        .when(agent_enabled, |el| {
+            el.child(
+                v_flex()
+                    .gap_1()
+                    .child(option(
+                        s.tree_blocks.clone(),
+                        Switch::new("tree-blocks")
+                            .small()
+                            .checked(blocks_on && available == BlocksAvailable::Yes)
+                            .disabled(available != BlocksAvailable::Yes)
+                            .on_click(|checked, _, cx| {
+                                let checked = *checked;
+                                update_settings(cx, move |s| s.tree_blocks = checked)
+                            })
+                            .into_any_element(),
+                    ))
+                    .children(blocks_hint.map(|hint| {
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(hint)
+                    })),
+            )
+        })
         .child(div().h(px(1.)).w_full().bg(theme.border))
         .child(option(
             s.compact_folders.clone(),

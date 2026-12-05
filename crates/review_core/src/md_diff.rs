@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -505,6 +506,76 @@ pub fn shallow_or_code(text: &str) -> String {
         text.to_owned()
     } else {
         code_block(text, "")
+    }
+}
+
+pub fn fill_empty_list_items(text: &str) -> Cow<'_, str> {
+    if !has_empty_list_candidate(text) || !is_shallow(text) {
+        return Cow::Borrowed(text);
+    }
+    let options = markdown::ParseOptions::gfm();
+    let parsed = catch_unwind(AssertUnwindSafe(|| markdown::to_mdast(text, &options)))
+        .ok()
+        .and_then(Result::ok);
+    let Some(root) = parsed else {
+        return Cow::Borrowed(text);
+    };
+    let mut holes = Vec::new();
+    collect_empty_list_items(&root, text, &mut holes);
+    if holes.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    holes.sort_by_key(|range| range.start);
+    let mut out = String::with_capacity(text.len() + holes.len() * 3);
+    let mut cursor = 0;
+    for hole in holes {
+        if hole.start < cursor || hole.end > text.len() {
+            continue;
+        }
+        out.push_str(&text[cursor..hole.start]);
+        out.push_str(" \u{00a0}");
+        cursor = hole.end;
+    }
+    out.push_str(&text[cursor..]);
+    Cow::Owned(out)
+}
+
+fn has_empty_list_candidate(text: &str) -> bool {
+    let mut fence: Option<(u8, usize)> = None;
+    for line in text.split(['\n', '\r']) {
+        if let Some((mark, length)) = fence {
+            if closes_fence(line, mark, length) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = opens_fence(line) {
+            fence = Some(opened);
+            continue;
+        }
+        let prefix = container_prefix(line);
+        if prefix.item && line[prefix.end..].trim().is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_empty_list_items(node: &Node, text: &str, holes: &mut Vec<Range<usize>>) {
+    if let Node::ListItem(item) = node
+        && item.children.is_empty()
+        && let Some((range, _)) = span(node)
+        && let Some(slice) = text.get(range.clone())
+    {
+        let first_len = slice.find(['\n', '\r']).unwrap_or(slice.len());
+        let trimmed = slice[..first_len].trim_end_matches([' ', '\t']);
+        if !trimmed.is_empty() {
+            holes.push(range.start + trimmed.len()..range.start + first_len);
+        }
+        return;
+    }
+    for child in node.children().map(Vec::as_slice).unwrap_or_default() {
+        collect_empty_list_items(child, text, holes);
     }
 }
 

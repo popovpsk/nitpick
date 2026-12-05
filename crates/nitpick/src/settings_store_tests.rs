@@ -138,6 +138,15 @@ fn settings_without_the_overview_fields_turn_everything_on_and_blocks_off() {
     )
     .unwrap();
     assert!(back.tree_blocks);
+    assert!(back.blocks_enabled());
+    let disabled = Settings {
+        agent: super::AgentSettings {
+            enabled: false,
+            ..back.agent
+        },
+        ..back
+    };
+    assert!(!disabled.blocks_enabled());
 }
 
 #[test]

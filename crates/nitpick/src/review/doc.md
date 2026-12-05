@@ -86,7 +86,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   every text again on a 512 KiB thread, where deep nesting overflows the stack and ends the app;
   the check scans without allocating, and a static notice keeps render free of allocations;
   the overview card's and tooltips' model-written text goes through `shallow_or_code` when it
-  is built); a link
+  is built) and shallow text passes through `review_core::md_diff::fill_empty_list_items` so
+  empty list items (such as a single `+` reply) still draw their bullet; a link
   opens only for http, https or mailto (`opens_in_browser`; a `file:` or custom-scheme link
   in someone's comment could launch a program), and images go through `remote_images`
   (see below), so a `data:` image is never decoded (gpui-component would decode it inline
@@ -455,8 +456,10 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   results are computed with the layout off the UI thread (`hidden_checks`), since each compiles
   a matcher and walks every file, and a hidden-files change lays it out again; nothing of it is
   stored.
-- Block mode: `settings.tree_blocks` (the Blocks switch in the Files header's view options,
-  global like `tree_mode` and orthogonal to tree/list) shows the tree as sections when the
+- Block mode: `settings.blocks_enabled()` (`agent.enabled && tree_blocks`; the Blocks switch in
+  the Files header's view options, shown only while `agent.enabled` — turning `agent.enabled` off
+  in Settings also clears `tree_blocks`, and open windows leave block mode immediately — global
+  like `tree_mode` and orthogonal to tree/list) shows the tree as sections when the
   stored overview has blocks (`blocks` stored with it), its layout has a block, and no single
   commit is shown; otherwise the switch is disabled with its reason (blocks are for the whole
   review, the change fits in one block, no overview yet). Sections are the laid-out blocks in

@@ -1516,7 +1516,14 @@ fn agent_page(
                 s.assistant_show.clone(),
                 SettingField::switch(
                     |cx| settings(cx).agent.enabled,
-                    |value, cx| update_settings(cx, |s| s.agent.enabled = value),
+                    |value, cx| {
+                        update_settings(cx, |s| {
+                            s.agent.enabled = value;
+                            if !value {
+                                s.tree_blocks = false;
+                            }
+                        })
+                    },
                 ),
             )
             .description(s.assistant_show_desc.clone()),

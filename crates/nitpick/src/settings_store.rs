@@ -364,6 +364,10 @@ pub fn add_hide_pattern(cx: &mut App, scope: HideScope, pattern: String) {
 }
 
 impl Settings {
+    pub fn blocks_enabled(&self) -> bool {
+        self.agent.enabled && self.tree_blocks
+    }
+
     pub fn repo_hidden(&self, root: &Path) -> &[String] {
         self.repo_hidden_files
             .get(&repo_key(root))

@@ -207,8 +207,12 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   100) and `[` nesting at most `MAX_NESTING`. The lines of a fence opened at column 0 are
   skipped (such a fence is top level, so only its closing fence or the end ends it; an indented
   fence may close with its list item and is scanned), which keeps code in comments from
-  counting and lets a refused document shown as code pass. `is_shallow`, `shallow_or_code` and
-  `code_block` are public for the other places that render untrusted Markdown. Labels over 999 characters (CommonMark's limit) are not
+  counting and lets a refused document shown as code pass. `is_shallow`, `shallow_or_code`,
+  `code_block` and `fill_empty_list_items` are public for the other places that render untrusted
+  Markdown (`fill_empty_list_items` inserts a space and `\u{00a0}` after the marker of any empty
+  GFM `ListItem`, replacing trailing spaces/tabs so five spaces never open an indented code block,
+  because gpui-base skips rendering a `ListItem` whose child list is empty; lines without a bare
+  list marker outside a top-level fence return `Cow::Borrowed` without parsing). Labels over 999 characters (CommonMark's limit) are not
   looked up, and a document without definitions skips the lookup. Front matter and HTML comments are shown as fenced code, with a
   fence longer than any backtick run inside; an unchanged comment is left out of the rows.
   Blocks are compared by their source with trailing whitespace dropped and an ordered list

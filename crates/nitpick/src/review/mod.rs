@@ -720,7 +720,7 @@ impl ReviewView {
                 compact: current.compact_folders,
             },
             show_hidden: current.show_hidden_files,
-            blocks: current.tree_blocks,
+            blocks: current.blocks_enabled(),
         }
     }
 
@@ -2085,7 +2085,10 @@ impl ReviewView {
     }
 
     pub(super) fn resume_pending_link(&mut self, cx: &mut Context<Self>) {
-        if self.overview.resolving && self.overview.layout.is_none() && settings(cx).tree_blocks {
+        if self.overview.resolving
+            && self.overview.layout.is_none()
+            && settings(cx).blocks_enabled()
+        {
             return;
         }
         let Some(link) = self.pending_link.take() else {

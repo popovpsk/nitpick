@@ -552,7 +552,7 @@ impl ReviewView {
         self.overview.sections.clear();
         self.overview.entries.clear();
         self.nav_generation += 1;
-        if !settings(cx).tree_blocks || self.blocks_available() != BlocksAvailable::Yes {
+        if !settings(cx).blocks_enabled() || self.blocks_available() != BlocksAvailable::Yes {
             return;
         }
         let (Some(review), Some(parsed), Some(layout)) = (

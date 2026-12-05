@@ -293,3 +293,50 @@ fn a_refused_document_shown_as_code_is_shallow() {
     let doc = Document::parse(&hostile);
     assert!(crate::md_diff::is_shallow(&doc.render_text(0, &[], "", "")));
 }
+
+#[rstest]
+#[case::plus("+", "+ \u{00a0}")]
+#[case::dash("-", "- \u{00a0}")]
+#[case::star("*", "* \u{00a0}")]
+#[case::ordered_dot("1.", "1. \u{00a0}")]
+#[case::ordered_paren("1)", "1) \u{00a0}")]
+#[case::trailing_spaces("+     ", "+ \u{00a0}")]
+#[case::trailing_tabs_and_crlf("+\t\t\r\n", "+ \u{00a0}\r\n")]
+#[case::blockquote("> +", "> + \u{00a0}")]
+#[case::middle_item("- a\n-\n- b", "- a\n- \u{00a0}\n- b")]
+#[case::nested_empty("- -", "- - \u{00a0}")]
+fn empty_list_items_get_a_non_breaking_space(#[case] input: &str, #[case] expected: &str) {
+    let filled = crate::md_diff::fill_empty_list_items(input);
+    assert_eq!(filled.as_ref(), expected);
+    let root = markdown::to_mdast(filled.as_ref(), &markdown::ParseOptions::gfm()).unwrap();
+    let mut stack = vec![&root];
+    let mut saw_list_item = false;
+    while let Some(node) = stack.pop() {
+        if let markdown::mdast::Node::ListItem(item) = node {
+            saw_list_item = true;
+            assert!(!item.children.is_empty());
+            assert!(
+                !matches!(item.children.first(), Some(markdown::mdast::Node::Code(_))),
+                "empty item turned into code block: {item:?}"
+            );
+        }
+        if let Some(children) = node.children() {
+            stack.extend(children);
+        }
+    }
+    assert!(saw_list_item);
+}
+
+#[rstest]
+#[case::plain_text("hello")]
+#[case::non_empty_list("- one\n- two\n")]
+#[case::fenced_diff("```diff\n-\n+line\n```\n")]
+#[case::indented_code("    +\n")]
+#[case::thematic_break("- - -\n")]
+#[case::plus_inside_paragraph("first\n+\nsecond")]
+#[case::hostile_nesting(&format!("{}+", "> ".repeat(200)))]
+fn non_empty_or_non_list_markdown_stays_borrowed(#[case] input: &str) {
+    let filled = crate::md_diff::fill_empty_list_items(input);
+    assert!(matches!(filled, std::borrow::Cow::Borrowed(_)));
+    assert_eq!(filled.as_ref(), input);
+}
