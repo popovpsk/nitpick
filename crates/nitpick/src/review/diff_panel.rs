@@ -34,8 +34,8 @@ use super::{
     AddComment, AskAgent, Busy, COMMENT_LANE, COMMENT_MARKER, CrossHint, FindFile, FindInFile,
     FocusDiff, FocusTree, LoadState, LoadedReview, NextChange, NextFile, OpenDiffLink,
     PreviousChange, PreviousFile, PullSide, Refresh, ReviewSource, ReviewView, TREE_SLIDE,
-    ToggleAgent, ToggleBlame, ToggleRenderedMarkdown, ToggleTree, ToggleViewed, agent,
-    comment_list, comments, file_actions,
+    ToggleAgent, ToggleBlame, ToggleBlocks, ToggleRenderedMarkdown, ToggleTree, ToggleViewed,
+    agent, comment_list, comments, file_actions,
 };
 use crate::localization::tr;
 use crate::picker::Picker;
@@ -1363,6 +1363,13 @@ impl Render for ReviewView {
                     cx.propagate();
                 } else {
                     this.toggle_blame(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBlocks, window, cx| {
+                if window.has_focused_input(cx) {
+                    cx.propagate();
+                } else {
+                    this.toggle_blocks(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleRenderedMarkdown, window, cx| {

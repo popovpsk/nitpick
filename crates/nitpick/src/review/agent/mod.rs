@@ -346,6 +346,20 @@ impl AgentPanel {
         self.can_send()
     }
 
+    pub(super) fn is_missing(&self) -> bool {
+        self.lookup == Lookup::Missing
+    }
+
+    pub(super) fn missing_hint(&self) -> SharedString {
+        self.missing_hint.clone()
+    }
+
+    pub(super) fn ensure_lookup(&mut self, cx: &mut Context<Self>) {
+        if self.lookup_generation == 0 {
+            self.start_lookup(cx);
+        }
+    }
+
     pub(super) fn set_phase(&mut self, phase: Phase, cx: &mut Context<Self>) {
         self.unread = unread_after(self.unread, self.open, &phase);
         self.phase = phase;

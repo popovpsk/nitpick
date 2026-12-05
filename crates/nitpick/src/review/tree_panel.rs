@@ -12,7 +12,9 @@ use gpui_component::{
     h_flex,
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     popover::{Popover, PopoverState},
+    spinner::Spinner,
     switch::Switch,
+    tab::{Tab, TabBar},
     v_flex,
 };
 use review_core::{FileStatus, hidden};
@@ -45,15 +47,8 @@ fn view_options_panel(
     let compact = current.compact_folders;
     let comments = current.tree_comments;
     let strike = current.strike_viewed;
-    let blocks_on = current.blocks_enabled();
     let agent_enabled = current.agent.enabled;
-    let available = view.read(cx).blocks_available();
-    let blocks_hint = match available {
-        BlocksAvailable::Yes => None,
-        BlocksAvailable::CommitView => Some(s.tree_blocks_commit.clone()),
-        BlocksAvailable::OneBlock => Some(s.tree_blocks_one.clone()),
-        BlocksAvailable::NoOverview => Some(s.tree_blocks_none.clone()),
-    };
+    let show_blocks = current.show_tree_blocks;
     let theme = cx.theme();
     let popover = cx.entity();
     let rows = hidden.len();
@@ -99,30 +94,6 @@ fn view_options_panel(
                 })
                 .into_any_element(),
         ))
-        .when(agent_enabled, |el| {
-            el.child(
-                v_flex()
-                    .gap_1()
-                    .child(option(
-                        s.tree_blocks.clone(),
-                        Switch::new("tree-blocks")
-                            .small()
-                            .checked(blocks_on && available == BlocksAvailable::Yes)
-                            .disabled(available != BlocksAvailable::Yes)
-                            .on_click(|checked, _, cx| {
-                                let checked = *checked;
-                                update_settings(cx, move |s| s.tree_blocks = checked)
-                            })
-                            .into_any_element(),
-                    ))
-                    .children(blocks_hint.map(|hint| {
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(hint)
-                    })),
-            )
-        })
         .child(div().h(px(1.)).w_full().bg(theme.border))
         .child(option(
             s.compact_folders.clone(),
@@ -169,6 +140,24 @@ fn view_options_panel(
                 })
                 .into_any_element(),
         ))
+        .when(agent_enabled, |el| {
+            el.child(option(
+                s.show_tree_blocks.clone(),
+                Switch::new("tree-show-blocks")
+                    .small()
+                    .checked(show_blocks)
+                    .on_click(|checked, _, cx| {
+                        let checked = *checked;
+                        update_settings(cx, move |s| {
+                            s.show_tree_blocks = checked;
+                            if !checked {
+                                s.tree_blocks = false;
+                            }
+                        })
+                    })
+                    .into_any_element(),
+            ))
+        })
         .when(rows > 0 && !show_hidden, |el| {
             el.child(div().h(px(1.)).w_full().bg(theme.border)).child(
                 v_flex()
@@ -345,11 +334,26 @@ impl ReviewView {
         let flat = self.tree_view.shape.flat;
         let hidden_count = self.hidden.len();
         let show_hidden = self.tree_view.show_hidden;
+        let current_settings = settings(cx);
+        let blocks_tab_visible = current_settings.blocks_tab_visible();
+        let blocks_tab = current_settings.blocks_enabled();
+        let available = self.blocks_available();
+        let (overview_running, can_request, agent_missing, missing_hint, agent_failure) = {
+            let panel = self.agent.read(cx);
+            (
+                panel.overview_running(),
+                panel.can_request_overview(),
+                panel.is_missing(),
+                panel.missing_hint(),
+                panel.failure(),
+            )
+        };
+        let overview_busy = overview_running || self.overview.resolving;
         let view_options = {
             let view = cx.entity();
             let hidden = self.hidden.clone();
             Popover::new("tree-view-options")
-                .anchor(match settings(cx).tree_side {
+                .anchor(match current_settings.tree_side {
                     TreeSide::Left => Anchor::TopLeft,
                     TreeSide::Right => Anchor::TopRight,
                 })
@@ -369,74 +373,254 @@ impl ReviewView {
         };
         let search_field = self.render_search_field(cx);
         let results = self.render_search_results(cx);
+        let blocks_empty =
+            results.is_none() && blocks_tab && available == BlocksAvailable::NoOverview;
         let (viewed, total) = self.progress();
         let label_chars = digits(viewed) + digits(total) + 1;
         let fit = ProgressFit::for_width(px(self.tree_width), window.rem_size(), label_chars);
         let progress = self.render_viewed_progress(fit, cx);
         let theme = cx.theme();
-        let header = v_flex()
+        let header = h_flex()
             .flex_none()
+            .h(window.rem_size() * TOOLBAR_HEIGHT_REMS)
             .px_2()
-            .when(search_field.is_some(), |el| el.pb_1p5())
+            .gap_1()
+            .items_center()
             .border_b_1()
             .border_color(theme.border)
             .child(
                 h_flex()
-                    .flex_none()
-                    .h(window.rem_size() * TOOLBAR_HEIGHT_REMS - px(1.))
-                    .gap_1()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .children(progress),
+            )
+            .child(
+                Button::new("tree-find-file")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Search)
+                    .selected(self.file_search.is_some())
+                    .tooltip_with_action(s.find_file.clone(), &FindFile, Some("Review"))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_file_search(window, cx)),
+                    ),
+            )
+            .when((!flat || self.block_mode()) && !blocks_empty, |el| {
+                el.child(
+                    Button::new("tree-expand-all")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(Icons::ChevronsUpDown))
+                        .tooltip(s.expand_all.clone())
+                        .on_click(cx.listener(|this, _, _, cx| this.expand_all(cx))),
+                )
+                .child(
+                    Button::new("tree-collapse-all")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(Icons::ChevronsDownUp))
+                        .tooltip(s.collapse_all.clone())
+                        .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))),
+                )
+            })
+            .child(view_options);
+        let blocks_tabs = blocks_tab_visible.then(|| {
+            let blocks_item = Tab::new().flex_1().aria_label(s.tree_blocks.clone()).child(
+                h_flex()
+                    .gap_1p5()
                     .items_center()
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .children(progress),
-                    )
-                    .when(self.overview_outdated(), |el| {
-                        el.child(
+                    .child(s.tree_blocks.clone())
+                    .when(overview_busy, |el| el.child(Spinner::new().xsmall())),
+            );
+            TabBar::new("tree-blocks-tabs")
+                .w_full()
+                .px_2()
+                .underline()
+                .small()
+                .selected_index(usize::from(blocks_tab))
+                .child(Tab::new().flex_1().label(s.tree_files.clone()))
+                .child(blocks_item)
+                .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                    this.set_blocks(*ix == 1, cx);
+                }))
+        });
+        let search_row = search_field.map(|field| {
+            div()
+                .flex_none()
+                .px_2()
+                .pb_1p5()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(field)
+        });
+
+        let blocks_banner = (results.is_none() && blocks_tab)
+            .then(|| match available {
+                BlocksAvailable::Yes if self.overview_outdated() => Some(
+                    h_flex()
+                        .flex_none()
+                        .px_2()
+                        .py_1()
+                        .gap_1p5()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .bg(theme.warning.opacity(0.08))
+                        .child(
                             div()
-                                .flex_none()
+                                .flex_1()
+                                .min_w_0()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
                                 .child(s.tree_blocks_outdated.clone()),
                         )
-                    })
-                    .child(
-                        Button::new("tree-find-file")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Search)
-                            .selected(self.file_search.is_some())
-                            .tooltip_with_action(s.find_file.clone(), &FindFile, Some("Review"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_file_search(window, cx)
-                            })),
-                    )
-                    .when(!flat || self.block_mode(), |el| {
-                        el.child(
-                            Button::new("tree-expand-all")
+                        .child(
+                            Button::new("tree-update-overview")
                                 .ghost()
                                 .xsmall()
-                                .icon(Icon::new(Icons::ChevronsUpDown))
-                                .tooltip(s.expand_all.clone())
-                                .on_click(cx.listener(|this, _, _, cx| this.expand_all(cx))),
+                                .icon(IconName::RefreshCw)
+                                .loading(overview_busy)
+                                .disabled(!can_request && !overview_busy)
+                                .tooltip(s.assistant_update_overview.clone())
+                                .on_click(cx.listener(|this, _, _, cx| this.request_overview(cx))),
+                        )
+                        .into_any_element(),
+                ),
+                BlocksAvailable::OneBlock => Some(
+                    h_flex()
+                        .flex_none()
+                        .px_2()
+                        .py_1()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(s.tree_blocks_one.clone()),
+                        )
+                        .into_any_element(),
+                ),
+                BlocksAvailable::CommitView => Some(
+                    h_flex()
+                        .flex_none()
+                        .px_2()
+                        .py_1()
+                        .gap_1p5()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(s.tree_blocks_commit.clone()),
                         )
                         .child(
-                            Button::new("tree-collapse-all")
+                            Button::new("tree-blocks-all-changes")
                                 .ghost()
                                 .xsmall()
-                                .icon(Icon::new(Icons::ChevronsDownUp))
-                                .tooltip(s.collapse_all.clone())
-                                .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))),
+                                .label(s.all_changes.clone())
+                                .on_click(cx.listener(|this, _, _, cx| this.show_all_changes(cx))),
                         )
-                    })
-                    .child(view_options),
-            )
-            .children(search_field);
+                        .into_any_element(),
+                ),
+                _ => None,
+            })
+            .flatten();
 
         let list = match results {
             Some(results) => results,
+            None if blocks_empty => {
+                let waiting = !self.overview.loaded || overview_busy;
+                let mut empty = v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .px_4()
+                    .gap_2();
+                if waiting {
+                    empty = empty
+                        .child(Spinner::new())
+                        .when(overview_busy, |el| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_center()
+                                    .text_color(theme.muted_foreground)
+                                    .child(s.overview_writing.clone()),
+                            )
+                        })
+                        .when(overview_running, |el| {
+                            el.child(
+                                Button::new("tree-stop-overview")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(s.assistant_stop.clone())
+                                    .on_click(cx.listener(|this, _, _, cx| this.stop_overview(cx))),
+                            )
+                        });
+                } else {
+                    empty = empty
+                        .child(Icon::new(Icons::Sparkles).text_color(theme.muted_foreground))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_center()
+                                .text_color(theme.muted_foreground)
+                                .child(s.tree_blocks_none.clone()),
+                        );
+                    if agent_missing {
+                        empty = empty
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_center()
+                                    .text_color(theme.muted_foreground)
+                                    .child(missing_hint),
+                            )
+                            .child(
+                                Button::new("tree-open-assistant-settings")
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Settings)
+                                    .label(s.assistant_open_settings.clone())
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(ReviewEvent::OpenAssistantSettings)
+                                    })),
+                            );
+                    } else {
+                        empty = empty
+                            .when_some(agent_failure, |el, message| {
+                                el.child(
+                                    div()
+                                        .text_xs()
+                                        .text_center()
+                                        .text_color(theme.danger)
+                                        .child(message),
+                                )
+                            })
+                            .child(
+                                Button::new("tree-request-overview")
+                                    .primary()
+                                    .small()
+                                    .icon(Icon::new(Icons::Sparkles))
+                                    .label(s.assistant_request_overview.clone())
+                                    .disabled(!can_request)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.request_overview(cx)),
+                                    ),
+                            );
+                    }
+                }
+                empty.into_any_element()
+            }
             None => {
                 let rows = self.rows.clone();
                 let selected = self.selected_row;
@@ -508,6 +692,9 @@ impl ReviewView {
             .min_w_0()
             .bg(theme.sidebar)
             .child(header)
+            .children(blocks_tabs)
+            .children(search_row)
+            .children(blocks_banner)
             .child(body)
             .into_any_element()
     }

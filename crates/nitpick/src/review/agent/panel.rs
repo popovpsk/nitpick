@@ -248,7 +248,7 @@ impl AgentPanel {
         )
     }
 
-    fn failure(&self) -> Option<gpui::SharedString> {
+    pub(in crate::review) fn failure(&self) -> Option<gpui::SharedString> {
         match &self.phase {
             Phase::Failed(message) => Some(message.clone()),
             _ => None,

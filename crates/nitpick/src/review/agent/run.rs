@@ -346,7 +346,7 @@ impl AgentPanel {
         }
     }
 
-    pub(super) fn request_overview(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::review) fn request_overview(&mut self, cx: &mut Context<Self>) {
         if !self.can_request_overview() {
             return;
         }
@@ -384,7 +384,7 @@ impl AgentPanel {
         self.dispatch(Request::Chat { prompt }, false, cx);
     }
 
-    pub(super) fn interrupt(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::review) fn interrupt(&mut self, cx: &mut Context<Self>) {
         match self.phase {
             Phase::Starting => {
                 self.operation += 1;

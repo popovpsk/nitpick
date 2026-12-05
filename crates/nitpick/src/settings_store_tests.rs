@@ -138,7 +138,15 @@ fn settings_without_the_overview_fields_turn_everything_on_and_blocks_off() {
     )
     .unwrap();
     assert!(back.tree_blocks);
+    assert!(back.show_tree_blocks);
+    assert!(back.blocks_tab_visible());
     assert!(back.blocks_enabled());
+    let hidden = Settings {
+        show_tree_blocks: false,
+        ..back.clone()
+    };
+    assert!(!hidden.blocks_tab_visible());
+    assert!(!hidden.blocks_enabled());
     let disabled = Settings {
         agent: super::AgentSettings {
             enabled: false,
@@ -146,6 +154,7 @@ fn settings_without_the_overview_fields_turn_everything_on_and_blocks_off() {
         },
         ..back
     };
+    assert!(!disabled.blocks_tab_visible());
     assert!(!disabled.blocks_enabled());
 }
 

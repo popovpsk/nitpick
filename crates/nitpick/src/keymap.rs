@@ -12,7 +12,7 @@ use crate::review::comment_editor;
 use crate::review::{
     AddComment, AskAgent, CollapseSelected, CopyPath, ExpandSelected, FindFile, FindInFile,
     FocusDiff, FocusTree, NextChange, NextFile, OpenInEditor, OpenSelected, PreviousChange,
-    PreviousFile, Refresh, SelectNext, SelectPrevious, ToggleAgent, ToggleBlame,
+    PreviousFile, Refresh, SelectNext, SelectPrevious, ToggleAgent, ToggleBlame, ToggleBlocks,
     ToggleRenderedMarkdown, ToggleTree, ToggleViewed,
 };
 use crate::settings_store::{SettingsStore, settings, update_settings};
@@ -91,6 +91,14 @@ pub static COMMANDS: &[Command] = &[
         defaults: &["secondary-b"],
         action: || Box::new(ToggleTree),
         title: |s| s.toggle_tree.clone(),
+    },
+    Command {
+        id: "review.toggle_blocks",
+        group: Group::Review,
+        context: REVIEW,
+        defaults: &[],
+        action: || Box::new(ToggleBlocks),
+        title: |s| s.cmd_toggle_blocks.clone(),
     },
     Command {
         id: "review.toggle_agent",

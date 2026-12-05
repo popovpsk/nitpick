@@ -90,6 +90,7 @@ actions!(
         FocusDiff,
         Refresh,
         ToggleTree,
+        ToggleBlocks,
         FindFile,
         FindInFile,
         AddComment,
@@ -959,9 +960,43 @@ impl ReviewView {
     fn sync_agent(&mut self, cx: &mut Context<Self>) {
         if let Some(context) = agent::from_view(self) {
             let context = Rc::new(context);
-            self.agent
-                .update(cx, |panel, cx| panel.set_review(context, cx));
+            let blocks = settings(cx).blocks_enabled();
+            self.agent.update(cx, |panel, cx| {
+                panel.set_review(context, cx);
+                if blocks {
+                    panel.ensure_lookup(cx);
+                }
+            });
         }
+    }
+
+    pub(super) fn set_blocks(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if !settings(cx).blocks_tab_visible() {
+            return;
+        }
+        if enabled {
+            self.agent.update(cx, |panel, cx| panel.ensure_lookup(cx));
+        }
+        if settings(cx).tree_blocks != enabled {
+            update_settings(cx, |s| s.tree_blocks = enabled);
+        }
+    }
+
+    pub(super) fn toggle_blocks(&mut self, cx: &mut Context<Self>) {
+        let next = !settings(cx).tree_blocks;
+        self.set_blocks(next, cx);
+    }
+
+    pub(super) fn request_overview(&mut self, cx: &mut Context<Self>) {
+        if !settings(cx).agent.enabled {
+            return;
+        }
+        self.agent
+            .update(cx, |panel, cx| panel.request_overview(cx));
+    }
+
+    pub(super) fn stop_overview(&mut self, cx: &mut Context<Self>) {
+        self.agent.update(cx, |panel, cx| panel.interrupt(cx));
     }
 
     fn sync_viewed(&mut self, cx: &mut Context<Self>) {

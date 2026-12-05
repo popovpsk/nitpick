@@ -133,6 +133,8 @@ pub struct Settings {
     pub tree_mode: TreeMode,
     #[serde(default)]
     pub tree_blocks: bool,
+    #[serde(default = "default_true")]
+    pub show_tree_blocks: bool,
     #[serde(default)]
     pub show_hidden_files: bool,
     #[serde(default = "default_true")]
@@ -321,6 +323,7 @@ impl Default for Settings {
             keybindings: BTreeMap::new(),
             tree_mode: TreeMode::Tree,
             tree_blocks: false,
+            show_tree_blocks: true,
             show_hidden_files: false,
             compact_folders: true,
             ui_scale: default_ui_scale(),
@@ -364,8 +367,12 @@ pub fn add_hide_pattern(cx: &mut App, scope: HideScope, pattern: String) {
 }
 
 impl Settings {
+    pub fn blocks_tab_visible(&self) -> bool {
+        self.agent.enabled && self.show_tree_blocks
+    }
+
     pub fn blocks_enabled(&self) -> bool {
-        self.agent.enabled && self.tree_blocks
+        self.blocks_tab_visible() && self.tree_blocks
     }
 
     pub fn repo_hidden(&self, root: &Path) -> &[String] {

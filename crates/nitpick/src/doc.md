@@ -36,8 +36,9 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   observer that keeps it applied, hover previews, `syntax_palette_names`; hidden-file
   patterns (`hidden_files` for every repository, `repo_hidden_files` keyed by the work
   tree's path), `HideScope`, `add_hide_pattern`; `collapse_viewed_folders`, `tree_comments`, `strike_viewed`,
-  `tree_blocks` (the tree's block mode, beside `tree_mode`, effective only through
-  `blocks_enabled()` while `agent.enabled` is on); diff display (`show_whole_file`,
+  `tree_blocks` and `show_tree_blocks` (default true; the tree's block mode and Files/Blocks tab
+  bar, beside `tree_mode`, gated through `blocks_tab_visible()` and `blocks_enabled()` while
+  `agent.enabled` is on); diff display (`show_whole_file`,
   `WrapLines`, `markdown_rendered`); the comments sheet's order (`CommentSort`, newest first by default); the diff's `split_ratio` and
   `fit_split_ratio` (each column at least `SPLIT_MIN_COLUMN`, 50/50 when the area is
   narrower); `AgentSettings` (the assistant: `enabled`, `auto_overview`, `active`, per-profile

@@ -230,7 +230,7 @@ pub(super) fn from_draft(draft: &Overview, styles: &ImpactStyles) -> CardView {
 }
 
 impl AgentPanel {
-    pub(super) fn overview_running(&self) -> bool {
+    pub(in crate::review) fn overview_running(&self) -> bool {
         self.turn
             .as_ref()
             .is_some_and(|turn| turn.request.kind() == Kind::Overview)

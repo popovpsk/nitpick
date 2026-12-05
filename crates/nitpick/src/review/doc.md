@@ -42,8 +42,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - `viewed.rs` — `SharedViewed`: one `ViewedStore` entity per repository for the whole app,
   filled from `app_db` in the background; each mark is written to the database at once.
 - `tree_panel.rs` — the file tree panel (precomputed `TreeRow`s in a `uniform_list`, or in a
-  `list` in block mode), its block headers and their menu, the view options (the Blocks switch among them), and its keyboard
-  handling.
+  `list` in block mode), the Files/Blocks underline tab bar and its empty/status states, block
+  headers and their menu, the view options popover, and keyboard handling.
 - `overview.rs` — the review's overview (`ReviewOverview`, owned by `ReviewView`): the stored
   one read from `app_db` (`load_overview`), a new one saved on `AgentEvent::OverviewWritten`
   (`overview_written`), parse and layout on the background executor (`request_layout` →
@@ -456,13 +456,21 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   results are computed with the layout off the UI thread (`hidden_checks`), since each compiles
   a matcher and walks every file, and a hidden-files change lays it out again; nothing of it is
   stored.
-- Block mode: `settings.blocks_enabled()` (`agent.enabled && tree_blocks`; the Blocks switch in
-  the Files header's view options, shown only while `agent.enabled` — turning `agent.enabled` off
-  in Settings also clears `tree_blocks`, and open windows leave block mode immediately — global
-  like `tree_mode` and orthogonal to tree/list) shows the tree as sections when the
-  stored overview has blocks (`blocks` stored with it), its layout has a block, and no single
-  commit is shown; otherwise the switch is disabled with its reason (blocks are for the whole
-  review, the change fits in one block, no overview yet). Sections are the laid-out blocks in
+- Block mode: `settings.blocks_enabled()` (`agent.enabled && show_tree_blocks && tree_blocks`;
+  the Files/Blocks underline `TabBar` below the tree header's border — keeping that border flush
+  with the diff toolbar — and `ToggleBlocks` with no default key, shown only while
+  `blocks_tab_visible()`, controlled by the "Show Blocks tab" switch in the view options popover
+  while `agent.enabled`; turning either `agent.enabled` or `show_tree_blocks` off also clears
+  `tree_blocks`, and open windows leave block mode immediately; global like `tree_mode` and
+  orthogonal to tree/list) shows the tree as sections
+  when the stored overview has blocks (`blocks` stored with it), its layout has a block, and no
+  single commit is shown. The Blocks tab shows an inline spinner beside its label while an
+  overview is running or laying out; when selected without an overview it shows an in-place
+  "Request an overview" button (or progress with Stop, the agent's failure, or the
+  missing-command hint with Open settings, running `ensure_lookup` on selection), and when an
+  overview is outdated, fits in one block, or is hidden by a single-commit view it shows a slim
+  banner above the tree (with an inline update or "All changes" action). Sections are the
+  laid-out blocks in
   the overview's order, then "Deleted files" (the wholly deleted files no block claims), then
   "Everything else" (the rest; with "Show hidden files" also the hidden files, muted); each has its own `FileTree` built with the current shape, over the
   tracked files it got atoms of, so a file split by ranges appears in every block that got a run
