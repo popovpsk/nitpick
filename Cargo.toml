@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/nitpick",
+    "crates/ui_components",
     "crates/ui_resources",
     "crates/net_runtime",
     "crates/diagnostics",

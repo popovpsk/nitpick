@@ -20,9 +20,7 @@ use super::context::{
     BriefInputs, DiscussionInput, FileInput, WorkdirPlan, assemble, disk_matches, language_name,
     local_head, resolve_workdir, review_key, thread_position,
 };
-use super::links::{
-    self, AskInputs, AskPlan, LinkKind, Target, locate_selection, patch_sides, plan_ask,
-};
+use super::links::{self, AskInputs, AskPlan, LinkKind, Target, plan_ask};
 use super::logic::{
     self, Guard, Launching, LoadAction, OverviewState, Problem, Request, classify, coalesce,
     compose_chat, exit_text, limit_text, load_action, overview_state, problem_text,
@@ -1515,97 +1513,73 @@ fn a_dispatch_without_a_live_session_starts_one(
     assert_eq!(logic::must_start(live, started_now), expected);
 }
 
-const SECTION: &str = "\
-diff --git a/src/lib.rs b/src/lib.rs
-index 1111111..2222222 100644
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -1,5 +1,6 @@
- fn main() {
--    let old = 1;
-+    let added = 1;
-+    let wrapped = a_rather_long_call(first, second, third);
-     helper();
- }
- 
-@@ -10,3 +11,3 @@
- fn helper() {
--    -- not a header
-+    ++ not a header
- }
-\\ No newline at end of file
-";
-
-#[test]
-fn a_patch_section_gives_each_side_its_lines_and_numbers() {
-    let (old, new) = patch_sides(SECTION);
-    assert_eq!(old.numbers, [1, 2, 3, 4, 5, 10, 11, 12]);
-    assert_eq!(new.numbers, [1, 2, 3, 4, 5, 6, 11, 12, 13]);
-    assert!(old.text.contains("    let old = 1;\n    helper();"));
-    assert!(old.text.contains("    -- not a header"));
-    assert!(new.text.contains("    ++ not a header"));
-    assert!(!new.text.contains("diff --git"));
-}
-
-#[rstest]
-#[case::inside_one_added_line("a_rather_long", None, Some((Side::New, 3, 3)))]
-#[case::whole_added_line("    let added = 1;", None, Some((Side::New, 2, 2)))]
-#[case::two_lines_with_a_trailing_break("    let added = 1;\n    let wrapped = a_rather_long_call(first, second, third);\n", None, Some((Side::New, 2, 3)))]
-#[case::a_deleted_line("let old", None, Some((Side::Old, 2, 2)))]
-#[case::across_the_hunk_gap("}\n\nfn helper() {", None, Some((Side::New, 5, 11)))]
-#[case::missing("nowhere in the file", None, None)]
-#[case::empty("", None, None)]
-#[case::only_breaks("\n\n", None, None)]
-#[case::crlf("let added = 1;\r\n    let wrapped", None, Some((Side::New, 2, 3)))]
-#[case::a_context_line_prefers_the_new_side("fn main()", None, Some((Side::New, 1, 1)))]
-#[case::a_context_line_follows_the_hovered_side("fn main()", Some((Side::Old, 1)), Some((Side::Old, 1, 1)))]
-#[case::a_repeated_line_follows_the_hovered_line("}", Some((Side::New, 13)), Some((Side::New, 13, 13)))]
-#[case::a_repeated_line_without_a_hover_takes_the_first("}", None, Some((Side::New, 5, 5)))]
-fn a_text_selection_is_located_in_the_patch(
-    #[case] text: &str,
-    #[case] hovered: Option<(Side, u32)>,
-    #[case] expected: Option<(Side, u32, u32)>,
-) {
-    let (old, new) = patch_sides(SECTION);
-    assert_eq!(locate_selection(&old, &new, text, hovered), expected);
-}
-
 fn ask(
     gutter: Option<(usize, Side, u32, Side, u32)>,
+    source: Option<(usize, Side, u32, Side, u32)>,
     has_text: bool,
-    text_file: Option<usize>,
     commit_view: bool,
 ) -> AskPlan {
     plan_ask(&AskInputs {
         gutter,
+        source,
         has_text,
-        text_file,
         commit_view,
     })
 }
 
 #[rstest]
 #[case::gutter_range(
-    ask(Some((2, Side::New, 5, Side::New, 9)), true, Some(0), false),
-    AskPlan::Attach { file: 2, range: Some((Side::New, 5, 9)) }
+    ask(Some((2, Side::New, 5, Side::New, 9)), None, true, false),
+    AskPlan::Attach { file: 2, range: (Side::New, 5, 9) }
 )]
 #[case::gutter_range_on_the_old_side(
-    ask(Some((2, Side::Old, 5, Side::Old, 9)), true, Some(0), false),
-    AskPlan::Attach { file: 2, range: Some((Side::Old, 5, 9)) }
+    ask(Some((2, Side::Old, 5, Side::Old, 9)), None, true, false),
+    AskPlan::Attach { file: 2, range: (Side::Old, 5, 9) }
 )]
 #[case::gutter_range_ends_on_the_other_side(
-    ask(Some((2, Side::Old, 5, Side::New, 9)), true, Some(0), false),
-    AskPlan::Attach { file: 2, range: Some((Side::New, 9, 9)) }
+    ask(Some((2, Side::Old, 5, Side::New, 9)), None, true, false),
+    AskPlan::Attach { file: 2, range: (Side::New, 9, 9) }
+)]
+#[case::gutter_takes_precedence_over_source(
+    ask(
+        Some((2, Side::New, 5, Side::New, 9)),
+        Some((4, Side::New, 10, Side::New, 14)),
+        true,
+        false,
+    ),
+    AskPlan::Attach { file: 2, range: (Side::New, 5, 9) }
 )]
 #[case::gutter_in_a_commit_view_is_refused(
-    ask(Some((2, Side::New, 5, Side::New, 9)), true, Some(0), true),
+    ask(Some((2, Side::New, 5, Side::New, 9)), None, true, true),
     AskPlan::Refuse
 )]
-#[case::text_is_located(ask(None, true, Some(3), false), AskPlan::Locate { file: 3 })]
-#[case::text_in_a_commit_view_is_refused(ask(None, true, Some(3), true), AskPlan::Refuse)]
-#[case::no_text_only_opens(ask(None, false, Some(3), false), AskPlan::OpenOnly)]
-#[case::no_text_in_a_commit_view_only_opens(ask(None, false, Some(3), true), AskPlan::OpenOnly)]
-#[case::no_file_only_opens(ask(None, true, None, false), AskPlan::OpenOnly)]
+#[case::source_range_attaches_directly(
+    ask(None, Some((4, Side::New, 10, Side::New, 14)), true, false),
+    AskPlan::Attach { file: 4, range: (Side::New, 10, 14) }
+)]
+#[case::source_range_on_the_old_side(
+    ask(None, Some((4, Side::Old, 7, Side::Old, 7)), true, false),
+    AskPlan::Attach { file: 4, range: (Side::Old, 7, 7) }
+)]
+#[case::source_range_reversed_is_normalized(
+    ask(None, Some((4, Side::New, 14, Side::New, 10)), true, false),
+    AskPlan::Attach { file: 4, range: (Side::New, 10, 14) }
+)]
+#[case::source_range_in_a_commit_view_is_refused(
+    ask(None, Some((4, Side::New, 10, Side::New, 14)), true, true),
+    AskPlan::Refuse
+)]
+#[case::source_range_with_blank_text_only_opens(
+    ask(None, Some((4, Side::New, 10, Side::New, 14)), false, false),
+    AskPlan::OpenOnly
+)]
+#[case::text_without_source_only_opens(ask(None, None, true, false), AskPlan::OpenOnly)]
+#[case::text_without_source_in_a_commit_view_only_opens(
+    ask(None, None, true, true),
+    AskPlan::OpenOnly
+)]
+#[case::no_text_only_opens(ask(None, None, false, false), AskPlan::OpenOnly)]
+#[case::no_text_in_a_commit_view_only_opens(ask(None, None, false, true), AskPlan::OpenOnly)]
 fn the_ask_plan_follows_what_is_selected(#[case] plan: AskPlan, #[case] expected: AskPlan) {
     assert_eq!(plan, expected);
 }
@@ -1628,17 +1602,6 @@ fn a_selection_without_lines_puts_the_file_link_and_the_text_in_the_question() {
         review_core::diff_link::parse("diff:docs/a%20b.md").map(|link| link.range),
         Some(None)
     );
-}
-
-#[test]
-fn locating_a_long_file_counts_lines_once() {
-    let body: String = (0..200_000).map(|n| format!("+line {n} same\n")).collect();
-    let section = format!("@@ -0,0 +1,200000 @@\n{body}");
-    let (old, new) = patch_sides(&section);
-    let started = std::time::Instant::now();
-    let found = locate_selection(&old, &new, "same", Some((Side::New, 150_000)));
-    assert_eq!(found, Some((Side::New, 150_000, 150_000)));
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }
 
 fn resume_for(delivered: bool, head: &str) -> logic::Resume {

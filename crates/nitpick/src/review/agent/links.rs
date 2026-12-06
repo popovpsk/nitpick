@@ -72,129 +72,11 @@ pub(in crate::review) fn plan_link<'a>(
     LinkPlan::Open(Target { file, scroll })
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(in crate::review) struct SideText {
-    pub(in crate::review) text: String,
-    pub(in crate::review) numbers: Vec<u32>,
-}
-
-impl SideText {
-    fn push(&mut self, number: u32, line: &str) {
-        if !self.numbers.is_empty() {
-            self.text.push('\n');
-        }
-        self.text.push_str(line);
-        self.numbers.push(number);
-    }
-}
-
-fn hunk_start(line: &str) -> Option<(u32, u32, u32, u32)> {
-    let rest = line.strip_prefix("@@ -")?;
-    let (ranges, _) = rest.split_once(" @@")?;
-    let (old, new) = ranges.split_once(" +")?;
-    let parse = |range: &str| -> Option<(u32, u32)> {
-        match range.split_once(',') {
-            Some((start, count)) => Some((start.parse().ok()?, count.parse().ok()?)),
-            None => Some((range.parse().ok()?, 1)),
-        }
-    };
-    let (old_start, old_count) = parse(old)?;
-    let (new_start, new_count) = parse(new)?;
-    Some((old_start, old_count, new_start, new_count))
-}
-
-pub(in crate::review) fn patch_sides(section: &str) -> (SideText, SideText) {
-    let mut old = SideText::default();
-    let mut new = SideText::default();
-    let mut lines = section.split('\n').map(|line| line.trim_end_matches('\r'));
-    while let Some(line) = lines.next() {
-        let Some((old_start, old_count, new_start, new_count)) = hunk_start(line) else {
-            continue;
-        };
-        let (mut old_no, mut old_left) = (old_start, old_count);
-        let (mut new_no, mut new_left) = (new_start, new_count);
-        while old_left > 0 || new_left > 0 {
-            let Some(line) = lines.next() else {
-                break;
-            };
-            match line.as_bytes().first() {
-                Some(b'-') if old_left > 0 => {
-                    old.push(old_no, &line[1..]);
-                    old_no += 1;
-                    old_left -= 1;
-                }
-                Some(b'+') if new_left > 0 => {
-                    new.push(new_no, &line[1..]);
-                    new_no += 1;
-                    new_left -= 1;
-                }
-                Some(b'\\') => {}
-                Some(b' ') | None if old_left > 0 && new_left > 0 => {
-                    let text = line.get(1..).unwrap_or("");
-                    old.push(old_no, text);
-                    new.push(new_no, text);
-                    old_no += 1;
-                    new_no += 1;
-                    old_left -= 1;
-                    new_left -= 1;
-                }
-                _ => break,
-            }
-        }
-    }
-    (old, new)
-}
-
-const MAX_CANDIDATES: usize = 1_000_000;
-
-fn candidates(side: Side, shown: &SideText, text: &str) -> Vec<(Side, u32, u32)> {
-    let breaks = text.matches('\n').count();
-    let mut found = Vec::new();
-    let (mut counted_to, mut first) = (0, 0);
-    for (offset, _) in shown.text.match_indices(text).take(MAX_CANDIDATES) {
-        first += shown.text[counted_to..offset].matches('\n').count();
-        counted_to = offset;
-        let (Some(&first_no), Some(&last_no)) =
-            (shown.numbers.get(first), shown.numbers.get(first + breaks))
-        else {
-            continue;
-        };
-        found.push((side, first_no, last_no));
-    }
-    found
-}
-
-pub(in crate::review) fn locate_selection(
-    old: &SideText,
-    new: &SideText,
-    text: &str,
-    hovered: Option<(Side, u32)>,
-) -> Option<(Side, u32, u32)> {
-    let text = text.replace("\r\n", "\n");
-    let text = text.trim_matches('\n');
-    if text.is_empty() {
-        return None;
-    }
-    let mut found = candidates(Side::New, new, text);
-    found.extend(candidates(Side::Old, old, text));
-    match hovered {
-        Some((side, line)) => found.into_iter().min_by_key(|&(found_side, first, last)| {
-            let distance = if line < first {
-                first - line
-            } else {
-                line.saturating_sub(last)
-            };
-            (found_side != side, distance)
-        }),
-        None => found.into_iter().next(),
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::review) struct AskInputs {
     pub gutter: Option<(usize, Side, u32, Side, u32)>,
+    pub source: Option<(usize, Side, u32, Side, u32)>,
     pub has_text: bool,
-    pub text_file: Option<usize>,
     pub commit_view: bool,
 }
 
@@ -204,31 +86,24 @@ pub(in crate::review) enum AskPlan {
     Refuse,
     Attach {
         file: usize,
-        range: Option<(Side, u32, u32)>,
-    },
-    Locate {
-        file: usize,
+        range: (Side, u32, u32),
     },
 }
 
 pub(in crate::review) fn plan_ask(inputs: &AskInputs) -> AskPlan {
-    if let Some((file, side, start, end_side, end)) = inputs.gutter {
-        if inputs.commit_view {
-            return AskPlan::Refuse;
-        }
-        let range = selection_span(side, start, end_side, end);
-        return AskPlan::Attach {
-            file,
-            range: Some(range),
-        };
-    }
-    let Some(file) = inputs.text_file.filter(|_| inputs.has_text) else {
+    let target = inputs
+        .gutter
+        .or_else(|| inputs.source.filter(|_| inputs.has_text));
+    let Some((file, side, start, end_side, end)) = target else {
         return AskPlan::OpenOnly;
     };
     if inputs.commit_view {
         AskPlan::Refuse
     } else {
-        AskPlan::Locate { file }
+        AskPlan::Attach {
+            file,
+            range: selection_span(side, start, end_side, end),
+        }
     }
 }
 

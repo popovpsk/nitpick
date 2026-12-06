@@ -1,0 +1,560 @@
+use std::{collections::HashMap, ops::Range};
+
+use gpui::{HighlightStyle, SharedString};
+use gpui_base::input::HighlightStyleResolver;
+use similar::{ChangeTag, TextDiff};
+use tree_sitter::Parser;
+
+use super::{
+    DiffFile, DiffSide,
+    document::SourceLine,
+    highlight::{detected_language, highlight_with_parser, language_name},
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DiffInlineUnit {
+    #[default]
+    Word,
+    Character,
+}
+
+const MIN_INLINE_SIMILARITY: f32 = 0.25;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PresentationOptions {
+    pub inline_unit: Option<DiffInlineUnit>,
+    pub inline_max_line_length: usize,
+    pub syntax_max_line_length: usize,
+}
+
+#[derive(Default)]
+struct SyntaxLineSpans {
+    starts: Vec<u32>,
+    spans: Vec<(Range<u32>, u16)>,
+}
+
+impl SyntaxLineSpans {
+    fn from_lines(per_line: Vec<Vec<(Range<u32>, u16)>>) -> Self {
+        if per_line.iter().all(Vec::is_empty) {
+            return Self::default();
+        }
+        let total_spans: usize = per_line.iter().map(Vec::len).sum();
+        let mut starts = Vec::with_capacity(per_line.len() + 1);
+        let mut spans = Vec::with_capacity(total_spans);
+        starts.push(0);
+        for line in per_line {
+            spans.extend(line);
+            starts.push(spans.len() as u32);
+        }
+        Self { starts, spans }
+    }
+
+    fn line(&self, ix: usize) -> &[(Range<u32>, u16)] {
+        match (self.starts.get(ix), self.starts.get(ix + 1)) {
+            (Some(&start), Some(&end)) => &self.spans[start as usize..end as usize],
+            _ => &[],
+        }
+    }
+}
+
+#[derive(Default)]
+struct SparseInlineSpans {
+    lines: Vec<u32>,
+    starts: Vec<u32>,
+    spans: Vec<Range<u32>>,
+}
+
+impl SparseInlineSpans {
+    fn push_line(&mut self, ix: usize, runs: Vec<Range<u32>>) {
+        if runs.is_empty() {
+            return;
+        }
+        let Ok(line_ix) = u32::try_from(ix) else {
+            return;
+        };
+        if self.starts.is_empty() {
+            self.starts.push(0);
+        }
+        debug_assert!(self.lines.last().is_none_or(|&prev| prev < line_ix));
+        self.lines.push(line_ix);
+        self.spans.extend(runs);
+        self.starts.push(self.spans.len() as u32);
+    }
+
+    fn line(&self, ix: usize) -> &[Range<u32>] {
+        if self.lines.is_empty() {
+            return &[];
+        }
+        let Ok(line_ix) = u32::try_from(ix) else {
+            return &[];
+        };
+        let Ok(pos) = self.lines.binary_search(&line_ix) else {
+            return &[];
+        };
+        &self.spans[self.starts[pos] as usize..self.starts[pos + 1] as usize]
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FilePresentation {
+    names: Vec<SharedString>,
+    syntax: [SyntaxLineSpans; 2],
+    inline: [SparseInlineSpans; 2],
+}
+
+impl FilePresentation {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn prepare(file: &DiffFile, options: PresentationOptions) -> Self {
+        let mut parser = Parser::new();
+        Self::prepare_with_parser(file, options, &mut parser)
+    }
+
+    pub(crate) fn prepare_with_parser(
+        file: &DiffFile,
+        options: PresentationOptions,
+        parser: &mut Parser,
+    ) -> Self {
+        let mut presentation = Self::default();
+        let mut name_ixs = HashMap::<SharedString, u16>::new();
+        for side in [DiffSide::Original, DiffSide::Modified] {
+            presentation.syntax[side as usize] = syntax_spans(
+                file,
+                side,
+                options.syntax_max_line_length,
+                parser,
+                &mut presentation.names,
+                &mut name_ixs,
+            );
+        }
+        if let Some(unit) = options.inline_unit {
+            presentation.inline = inline_changes(file, unit, options.inline_max_line_length);
+        }
+        presentation
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capture_names(&self) -> &[SharedString] {
+        &self.names
+    }
+
+    pub(crate) fn resolve_styles(
+        &self,
+        theme: &dyn HighlightStyleResolver,
+    ) -> Vec<Option<HighlightStyle>> {
+        self.names
+            .iter()
+            .map(|name| theme.style(name.as_str()))
+            .collect()
+    }
+
+    pub(crate) fn syntax_highlights_resolved(
+        &self,
+        line: &SourceLine,
+        side: DiffSide,
+        ix: usize,
+        resolved: &[Option<HighlightStyle>],
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        self.syntax[side as usize]
+            .line(ix)
+            .iter()
+            .filter_map(|(range, name)| {
+                let style = resolved.get(*name as usize).copied().flatten()?;
+                Some((
+                    line.display_range(range.start as usize..range.end as usize),
+                    style,
+                ))
+            })
+            .collect()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn syntax_highlights(
+        &self,
+        line: &SourceLine,
+        side: DiffSide,
+        ix: usize,
+        theme: &dyn HighlightStyleResolver,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        self.syntax[side as usize]
+            .line(ix)
+            .iter()
+            .filter_map(|(range, name)| {
+                let style = theme.style(self.names[*name as usize].as_str())?;
+                Some((
+                    line.display_range(range.start as usize..range.end as usize),
+                    style,
+                ))
+            })
+            .collect()
+    }
+
+    pub(crate) fn inline_changes<'a>(
+        &'a self,
+        line: &'a SourceLine,
+        side: DiffSide,
+        ix: usize,
+    ) -> impl Iterator<Item = Range<usize>> + 'a {
+        self.inline[side as usize]
+            .line(ix)
+            .iter()
+            .map(|range| line.display_range(range.start as usize..range.end as usize))
+    }
+}
+
+fn syntax_spans(
+    file: &DiffFile,
+    side: DiffSide,
+    max_line_length: usize,
+    parser: &mut Parser,
+    names: &mut Vec<SharedString>,
+    name_ixs: &mut HashMap<SharedString, u16>,
+) -> SyntaxLineSpans {
+    let lines = file.lines(side);
+    if lines.is_empty() {
+        return SyntaxLineSpans::default();
+    }
+    let language = match (file.language_override(), file.side_path(side)) {
+        (Some(language), _) => language.clone(),
+        (None, Some(path)) => detected_language(path),
+        (None, None) => return SyntaxLineSpans::default(),
+    };
+    if language.as_str() == "text" || language_name(&language).as_str() == "text" {
+        return SyntaxLineSpans::default();
+    }
+    let mut per_line: Vec<Vec<(Range<u32>, u16)>> = (0..lines.len()).map(|_| Vec::new()).collect();
+    let source = file.source(side);
+    let mut highlight_range = |range: Range<usize>| {
+        if range.is_empty() {
+            return;
+        }
+        let base = lines[range.start].source().start;
+        let text = &source[base..lines[range.end - 1].source().end];
+        let hunk_lines = &lines[range.clone()];
+        highlight_with_parser(parser, &language, text, |capture, name| {
+            let capture = capture.start + base..capture.end + base;
+            let first = hunk_lines.partition_point(|line| line.source().end <= capture.start);
+            let mut interned = None;
+            for (offset, line) in hunk_lines[first..].iter().enumerate() {
+                let line_start = line.source().start;
+                if line_start >= capture.end {
+                    break;
+                }
+                if line.content_end() - line_start > max_line_length {
+                    continue;
+                }
+                let start = capture.start.max(line_start);
+                let end = capture.end.min(line.content_end());
+                if start < end
+                    && let Ok(rel_start) = u32::try_from(start - line_start)
+                    && let Ok(rel_end) = u32::try_from(end - line_start)
+                {
+                    let name_ix = match interned {
+                        Some(ix) => ix,
+                        None => {
+                            let ix = if let Some(&ix) = name_ixs.get(name) {
+                                ix
+                            } else {
+                                let Ok(ix) = u16::try_from(names.len()) else {
+                                    return;
+                                };
+                                names.push(name.clone());
+                                name_ixs.insert(name.clone(), ix);
+                                ix
+                            };
+                            interned = Some(ix);
+                            ix
+                        }
+                    };
+                    per_line[range.start + first + offset].push((rel_start..rel_end, name_ix));
+                }
+            }
+        });
+    };
+    if file.hunks().is_empty() {
+        highlight_range(0..lines.len());
+    } else {
+        for hunk in file.hunks() {
+            highlight_range(hunk.lines(side));
+        }
+    }
+    SyntaxLineSpans::from_lines(per_line)
+}
+
+fn inline_changes(
+    file: &DiffFile,
+    unit: DiffInlineUnit,
+    max_line_length: usize,
+) -> [SparseInlineSpans; 2] {
+    let mut sides = [SparseInlineSpans::default(), SparseInlineSpans::default()];
+    for pair in file.pairs() {
+        let (true, Some(old_ix), Some(new_ix)) =
+            (pair.is_changed(), pair.original(), pair.modified())
+        else {
+            continue;
+        };
+        let old = file.lines(DiffSide::Original)[old_ix].text();
+        let new = file.lines(DiffSide::Modified)[new_ix].text();
+        if old.len() > max_line_length || new.len() > max_line_length || old == new {
+            continue;
+        }
+        let (old_runs, new_runs) = changed_runs(old, new, unit);
+        sides[0].push_line(old_ix, old_runs);
+        sides[1].push_line(new_ix, new_runs);
+    }
+    sides
+}
+
+pub(crate) fn changed_runs(
+    old: &str,
+    new: &str,
+    unit: DiffInlineUnit,
+) -> (Vec<Range<u32>>, Vec<Range<u32>>) {
+    let diff = match unit {
+        DiffInlineUnit::Word => TextDiff::from_unicode_words(old, new),
+        DiffInlineUnit::Character => TextDiff::from_graphemes(old, new),
+    };
+    if diff.ratio() < MIN_INLINE_SIMILARITY {
+        return (Vec::new(), Vec::new());
+    }
+    let (mut old_runs, mut new_runs) = (Vec::new(), Vec::new());
+    let (mut old_offset, mut new_offset) = (0usize, 0usize);
+    for change in diff.iter_all_changes() {
+        let len = change.value().len();
+        match change.tag() {
+            ChangeTag::Equal => {
+                old_offset += len;
+                new_offset += len;
+            }
+            ChangeTag::Delete => {
+                push_run(&mut old_runs, old_offset..old_offset + len, old, unit);
+                old_offset += len;
+            }
+            ChangeTag::Insert => {
+                push_run(&mut new_runs, new_offset..new_offset + len, new, unit);
+                new_offset += len;
+            }
+        }
+    }
+    (old_runs, new_runs)
+}
+
+fn push_run(runs: &mut Vec<Range<u32>>, range: Range<usize>, text: &str, unit: DiffInlineUnit) {
+    if let Some(last) = runs.last_mut() {
+        let gap = &text[last.end as usize..range.start];
+        if gap.is_empty() || unit == DiffInlineUnit::Word && gap.trim().is_empty() {
+            last.end = range.end as u32;
+            return;
+        }
+    }
+    runs.push(range.start as u32..range.end as u32);
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_component::highlighter::{GrammarConfig, HighlightTheme, LanguageRegistry};
+
+    use super::*;
+
+    const OPTIONS: PresentationOptions = PresentationOptions {
+        inline_unit: Some(DiffInlineUnit::Word),
+        inline_max_line_length: 1000,
+        syntax_max_line_length: 1000,
+    };
+
+    #[test]
+    fn language_detection_uses_filename() {
+        for (name, language) in [
+            ("src/main.RS", "rust"),
+            ("src/components/App.jsx", "javascript"),
+            ("C:\\src\\lib.hpp", "cpp"),
+            ("build/CMakeLists.txt", "cmake"),
+            ("build/Makefile", "make"),
+            ("src/App.vue", "vue"),
+            ("directory.rs/README", "text"),
+            ("ts", "text"),
+            ("notes.unknown", "text"),
+        ] {
+            assert_eq!(detected_language(name).as_str(), language);
+        }
+        let file = DiffFile::parse("--- a/notes\n+++ b/notes\n@@ -1 +1 @@\n-a\n+b\n")
+            .unwrap()
+            .remove(0);
+        assert_eq!(file.language().as_str(), "text");
+        assert_eq!(file.with_language("rust").language().as_str(), "rust");
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn inline_changes_merge_words_across_whitespace_and_skip_unrelated_lines() {
+        let (old, new) = changed_runs(
+            "let total = price * count;",
+            "let total = cost * quantity;",
+            DiffInlineUnit::Word,
+        );
+        assert_eq!(old, [12..17, 20..25]);
+        assert_eq!(new, [12..16, 19..27]);
+        let (old, new) = changed_runs("old value here", "new value here", DiffInlineUnit::Word);
+        assert_eq!((old, new), (vec![0..3], vec![0..3]));
+        let (old, new) = changed_runs("a b c", "a x y c", DiffInlineUnit::Word);
+        assert_eq!(new, [2..5]);
+        assert!(old.is_empty() || old == [2..3]);
+        let (old, new) = changed_runs("colour", "color", DiffInlineUnit::Character);
+        assert_eq!((old, new), (vec![4..5], vec![]));
+        let (old, new) = changed_runs("alpha", "zzzzzzzzz", DiffInlineUnit::Word);
+        assert!(old.is_empty() && new.is_empty());
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn inline_changes_cover_paired_lines_only_and_stay_sparse() {
+        let file = DiffFile::parse(
+            "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,3 @@\n-let total = price * count;\n same\n+let total = cost * count;\n+added\n",
+        )
+        .unwrap()
+        .remove(0);
+        let presentation = FilePresentation::prepare(&file, OPTIONS);
+        let ranges = |side, ix| {
+            let line = &file.lines(side)[ix];
+            presentation
+                .inline_changes(line, side, ix)
+                .collect::<Vec<_>>()
+        };
+        assert!(ranges(DiffSide::Original, 0).is_empty());
+        assert!(presentation.inline[0].lines.is_empty());
+        assert!(presentation.inline[1].lines.is_empty());
+
+        let file = DiffFile::parse(
+            "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n-let total = price * count;\n+let total = cost * count;\n+added\n",
+        )
+        .unwrap()
+        .remove(0);
+        let presentation = FilePresentation::prepare(&file, OPTIONS);
+        let ranges = |side, ix| {
+            let line = &file.lines(side)[ix];
+            presentation
+                .inline_changes(line, side, ix)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ranges(DiffSide::Original, 0), [12..17]);
+        assert_eq!(ranges(DiffSide::Modified, 0), [12..16]);
+        assert!(ranges(DiffSide::Modified, 1).is_empty());
+        assert_eq!(presentation.inline[0].lines, [0]);
+        assert_eq!(presentation.inline[1].lines, [0]);
+
+        let off = PresentationOptions {
+            inline_unit: None,
+            ..OPTIONS
+        };
+        let presentation = FilePresentation::prepare(&file, off);
+        assert_eq!(
+            presentation
+                .inline_changes(&file.lines(DiffSide::Original)[0], DiffSide::Original, 0)
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn syntax_is_parsed_per_hunk_respects_limits_and_resolves_theme_styles() {
+        let file = DiffFile::parse(
+            "--- a/a.json\n+++ b/a.json\n@@ -1,2 +1,2 @@\n-{\"a\": 1}\n+{\"a\": 2}\n \"open\n@@ -10,2 +10,2 @@\n close\"\n-{\"old\": true}\n+{\"new\": false}\n",
+        )
+        .unwrap()
+        .remove(0);
+        let presentation = FilePresentation::prepare(&file, OPTIONS);
+        let names = |presentation: &FilePresentation, side: DiffSide, ix: usize| {
+            presentation.syntax[side as usize]
+                .line(ix)
+                .iter()
+                .map(|(_, name_ix)| presentation.names[*name_ix as usize].to_string())
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            names(&presentation, DiffSide::Modified, 0)
+                .iter()
+                .any(|n| n == "property")
+        );
+        assert!(
+            names(&presentation, DiffSide::Modified, 0)
+                .iter()
+                .any(|n| n == "number")
+        );
+        assert!(
+            names(&presentation, DiffSide::Modified, 3)
+                .iter()
+                .any(|n| n == "boolean")
+        );
+        assert!(
+            !names(&presentation, DiffSide::Modified, 1)
+                .iter()
+                .any(|n| n == "property")
+        );
+        assert!(std::mem::size_of::<(Range<u32>, u16)>() == 12);
+
+        let theme = HighlightTheme::default_dark();
+        let resolved = presentation.resolve_styles(theme.as_ref());
+        assert_eq!(resolved.len(), presentation.capture_names().len());
+        let line = &file.lines(DiffSide::Modified)[0];
+        assert_eq!(
+            presentation.syntax_highlights_resolved(line, DiffSide::Modified, 0, &resolved),
+            presentation.syntax_highlights(line, DiffSide::Modified, 0, theme.as_ref())
+        );
+
+        let short = PresentationOptions {
+            syntax_max_line_length: 4,
+            ..OPTIONS
+        };
+        let presentation = FilePresentation::prepare(&file, short);
+        assert!(names(&presentation, DiffSide::Modified, 0).is_empty());
+
+        let as_text = file.with_language("text");
+        let presentation = FilePresentation::prepare(&as_text, OPTIONS);
+        assert!(names(&presentation, DiffSide::Modified, 0).is_empty());
+        assert!(
+            presentation.syntax[DiffSide::Modified as usize]
+                .starts
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn file_presentation_captures_native_injections_per_hunk() {
+        let grammar = LanguageRegistry::singleton()
+            .language("json")
+            .unwrap()
+            .language
+            .unwrap();
+        let lang = "__test_pres_inj__";
+        LanguageRegistry::singleton().register(
+            lang,
+            &GrammarConfig::new(
+                lang,
+                grammar,
+                vec!["json".into()],
+                "(pair key: (string) @property)\n",
+                r#"((pair
+                      key: (string) @_k
+                      value: (string (string_content) @injection.content))
+                    (#eq? @_k "\"sub\"")
+                    (#set! injection.language "json"))"#,
+                "",
+            ),
+        );
+
+        let file = DiffFile::parse(
+            "--- a/a.json\n+++ b/a.json\n@@ -1 +1 @@\n-{\"sub\": \"1\"}\n+{\"sub\": \"2\"}\n",
+        )
+        .unwrap()
+        .remove(0)
+        .with_language(lang);
+        let presentation = FilePresentation::prepare(&file, OPTIONS);
+        let modified_names: Vec<_> = presentation.syntax[DiffSide::Modified as usize]
+            .line(0)
+            .iter()
+            .map(|(_, ix)| presentation.names[*ix as usize].as_str())
+            .collect();
+        assert!(modified_names.contains(&"property"));
+        assert!(modified_names.contains(&"number"));
+    }
+}

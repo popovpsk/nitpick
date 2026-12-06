@@ -4170,6 +4170,7 @@ dependencies = [
  "tree-sitter-cpp",
  "tree-sitter-swift",
  "tree-sitter-vue-next",
+ "ui_components",
  "ui_resources",
  "updater",
  "usvg 0.46.0",
@@ -7640,6 +7641,22 @@ dependencies = [
  "memoffset",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ui_components"
+version = "0.1.0"
+dependencies = [
+ "gpui-base",
+ "gpui-component",
+ "gpui-pre",
+ "log",
+ "similar",
+ "smallvec",
+ "tree-sitter",
+ "ui_resources",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

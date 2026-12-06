@@ -70,6 +70,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 review_core = { path = "../review_core" }
 secret_store = { path = "../secret_store" }
 net_runtime = { path = "../net_runtime" }
+ui_components = { path = "../ui_components" }
 ui_resources = { path = "../ui_resources" }
 updater = { path = "../updater", default-features = false }
 tree-sitter-c = "0.24"

@@ -11,13 +11,13 @@ use gpui::{
 use gpui_component::{
     ActiveTheme as _, Icon, Selectable as _, Sizable as _, StyledExt as _, Theme,
     button::{Button, ButtonVariants as _},
-    diff::{DiffGutterMarker, DiffLinePosition, DiffSide},
     h_flex,
     notification::Notification,
     tooltip::Tooltip,
     v_flex,
 };
 use review_core::{FileStatus, LineMap, Side};
+use ui_components::diff::{DiffGutterMarker, DiffLinePosition, DiffSide};
 use ui_resources::Icons;
 
 use super::{LoadedReview, ReviewSource, ReviewView};
@@ -302,11 +302,11 @@ impl ReviewView {
         }
     }
 
-    pub(super) fn blame_marks(&self) -> Option<Rc<BlameMarks>> {
+    pub(super) fn blame_marks(&self) -> Option<&Rc<BlameMarks>> {
         if !self.blame.enabled {
             return None;
         }
-        self.blame.shown.as_ref().map(|shown| shown.marks.clone())
+        self.blame.shown.as_ref().map(|shown| &shown.marks)
     }
 
     pub(super) fn render_blame_toggle(&self, cx: &mut Context<Self>) -> AnyElement {

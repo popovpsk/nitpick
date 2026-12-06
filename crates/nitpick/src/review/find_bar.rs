@@ -10,11 +10,11 @@ use gpui::{
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
-    diff::{DiffDecoration, DiffLinePosition, DiffLineRange, DiffSide},
     h_flex,
     input::{Enter, InputEvent, Textarea, TextareaState},
 };
 use review_core::{LineKind, LineMap, Side};
+use ui_components::diff::{DiffDecoration, DiffLinePosition, DiffLineRange, DiffSide};
 
 use super::find_match::{
     FindText, Hit, TextSource, find_hits, hit_lines, query_for, seed_query, start_hit, text_side,
@@ -67,7 +67,7 @@ pub(super) struct FindBar {
     files: usize,
     count: SharedString,
     alert: bool,
-    decorations: Rc<Vec<DiffDecoration>>,
+    decorations: Vec<DiffDecoration>,
     _subscription: Subscription,
     _load: Task<()>,
     _index: Task<()>,
@@ -84,8 +84,8 @@ pub(super) struct FoundLines {
 }
 
 impl FindBar {
-    pub(super) fn decorations(&self) -> Rc<Vec<DiffDecoration>> {
-        self.decorations.clone()
+    pub(super) fn decorations(&self) -> &[DiffDecoration] {
+        &self.decorations
     }
 
     pub(super) fn found_lines(&self) -> Option<FoundLines> {
@@ -283,7 +283,7 @@ impl ReviewView {
             files: 0,
             count: SharedString::default(),
             alert: false,
-            decorations: Rc::default(),
+            decorations: Vec::new(),
             _subscription: subscription,
             _load: Task::ready(()),
             _index: Task::ready(()),
@@ -296,7 +296,10 @@ impl ReviewView {
     }
 
     pub(super) fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find.take().is_some() {
+        if let Some(find) = self.find.take() {
+            if !find.decorations.is_empty() {
+                self.rebuild_diff_decorations();
+            }
             self.sync_markdown_find();
             self.set_find_files(Rc::default());
             self.focus_diff(window, cx);
@@ -879,6 +882,7 @@ impl ReviewView {
 
     pub(super) fn refresh_find_view(&mut self, cx: &App) {
         let all_files = self.all_files_mode(cx);
+        let feed_loading = all_files && self.feed.is_loading();
         let Some(find) = self.find.as_mut() else {
             return;
         };
@@ -940,9 +944,7 @@ impl ReviewView {
                     }
                 }
             }
-            find.decorations = Rc::new(decorations);
-            let pending =
-                (find.indexing.is_some() || self.feed.is_loading()) && find.feed_total == 0;
+            let pending = (find.indexing.is_some() || feed_loading) && find.feed_total == 0;
             find.alert =
                 !find.query.is_empty() && !pending && find.feed_total == 0 && find.files == 0;
             find.count = if find.query.is_empty() || pending {
@@ -954,58 +956,61 @@ impl ReviewView {
             } else {
                 find.feed_total.to_string().into()
             };
-            self.sync_markdown_find();
-            return;
-        }
-        if let Some(text) = &find.text {
-            let mut old = Vec::new();
-            let mut new = Vec::new();
-            for (k, hit) in find.hits.iter().enumerate() {
-                if Some(k) != find.current {
-                    hit_lines(text, hit, &mut old, &mut new);
+        } else {
+            if let Some(text) = &find.text {
+                let mut old = Vec::new();
+                let mut new = Vec::new();
+                for (k, hit) in find.hits.iter().enumerate() {
+                    if Some(k) != find.current {
+                        hit_lines(text, hit, &mut old, &mut new);
+                    }
                 }
-            }
-            push_lines(
-                &mut decorations,
-                &text.path,
-                DiffSide::Original,
-                old,
-                hit_color,
-            );
-            push_lines(
-                &mut decorations,
-                &text.path,
-                DiffSide::Modified,
-                new,
-                hit_color,
-            );
-            if let Some(hit) = find.current.and_then(|k| find.hits.get(k)) {
-                let (mut old, mut new) = (Vec::new(), Vec::new());
-                hit_lines(text, hit, &mut old, &mut new);
                 push_lines(
                     &mut decorations,
                     &text.path,
                     DiffSide::Original,
                     old,
-                    current_color,
+                    hit_color,
                 );
                 push_lines(
                     &mut decorations,
                     &text.path,
                     DiffSide::Modified,
                     new,
-                    current_color,
+                    hit_color,
                 );
+                if let Some(hit) = find.current.and_then(|k| find.hits.get(k)) {
+                    let (mut old, mut new) = (Vec::new(), Vec::new());
+                    hit_lines(text, hit, &mut old, &mut new);
+                    push_lines(
+                        &mut decorations,
+                        &text.path,
+                        DiffSide::Original,
+                        old,
+                        current_color,
+                    );
+                    push_lines(
+                        &mut decorations,
+                        &text.path,
+                        DiffSide::Modified,
+                        new,
+                        current_color,
+                    );
+                }
             }
+            find.alert = !find.query.is_empty() && find.hits.is_empty() && find.files == 0;
+            find.count = match (find.query.is_empty(), find.hits.len(), find.current) {
+                (true, _, _) => SharedString::default(),
+                (false, 0, _) => tr().no_results.clone(),
+                (false, total, Some(k)) => format!("{}/{total}", k + 1).into(),
+                (false, total, None) => total.to_string().into(),
+            };
         }
-        find.decorations = Rc::new(decorations);
-        find.alert = !find.query.is_empty() && find.hits.is_empty() && find.files == 0;
-        find.count = match (find.query.is_empty(), find.hits.len(), find.current) {
-            (true, _, _) => SharedString::default(),
-            (false, 0, _) => tr().no_results.clone(),
-            (false, total, Some(k)) => format!("{}/{total}", k + 1).into(),
-            (false, total, None) => total.to_string().into(),
-        };
+        let changed = !find.decorations.is_empty() || !decorations.is_empty();
+        find.decorations = decorations;
+        if changed {
+            self.rebuild_diff_decorations();
+        }
         self.sync_markdown_find();
     }
 

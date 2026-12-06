@@ -1,0 +1,1778 @@
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    num::NonZeroU32,
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use gpui::{
+    App, AppContext as _, Context, ElementId, EventEmitter, FocusHandle, Focusable, HighlightStyle,
+    ListAlignment, ListOffset, ListState, Pixels, ScrollHandle, SharedString, Size, Subscription,
+    Task, Window, WindowId, point, px,
+};
+use gpui_base::{TextSelection, TextSelectionContentKey, TextSelectionEvent, TextSelectionHandle};
+use gpui_component::highlighter::HighlightTheme;
+use tree_sitter::Parser;
+
+use super::{
+    DiffAnnotations, DiffFile, DiffInlineUnit, DiffLinePosition, DiffLineRange, DiffMode, DiffSide,
+    presentation::{FilePresentation, PresentationOptions},
+    selection::SelectionGeometry,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DisplayRow {
+    File(u32),
+    Notice(u32),
+    Hunk {
+        file: u32,
+        hunk: u32,
+    },
+    Fold {
+        file: u32,
+        start: u32,
+        end: u32,
+    },
+    Code {
+        file: u32,
+        original: Option<NonZeroU32>,
+        modified: Option<NonZeroU32>,
+        changed: bool,
+    },
+}
+
+fn encode_opt(ix: Option<usize>) -> Option<NonZeroU32> {
+    ix.and_then(|value| {
+        u32::try_from(value)
+            .ok()?
+            .checked_add(1)
+            .and_then(NonZeroU32::new)
+    })
+}
+
+fn decode_opt(ix: Option<NonZeroU32>) -> Option<usize> {
+    ix.map(|value| (value.get() - 1) as usize)
+}
+
+impl DisplayRow {
+    pub(crate) fn file_row(file: usize) -> Self {
+        Self::File(u32::try_from(file).unwrap_or(u32::MAX))
+    }
+
+    pub(crate) fn notice_row(file: usize) -> Self {
+        Self::Notice(u32::try_from(file).unwrap_or(u32::MAX))
+    }
+
+    pub(crate) fn hunk(file: usize, hunk: usize) -> Self {
+        Self::Hunk {
+            file: u32::try_from(file).unwrap_or(u32::MAX),
+            hunk: u32::try_from(hunk).unwrap_or(u32::MAX),
+        }
+    }
+
+    pub(crate) fn fold(file: usize, pairs: Range<usize>) -> Self {
+        Self::Fold {
+            file: u32::try_from(file).unwrap_or(u32::MAX),
+            start: u32::try_from(pairs.start).unwrap_or(u32::MAX),
+            end: u32::try_from(pairs.end).unwrap_or(u32::MAX),
+        }
+    }
+
+    pub(crate) fn code(
+        file: usize,
+        original: Option<usize>,
+        modified: Option<usize>,
+        changed: bool,
+    ) -> Self {
+        Self::Code {
+            file: u32::try_from(file).unwrap_or(u32::MAX),
+            original: encode_opt(original),
+            modified: encode_opt(modified),
+            changed,
+        }
+    }
+
+    pub(crate) fn file(&self) -> usize {
+        match self {
+            Self::File(file) | Self::Notice(file) => *file as usize,
+            Self::Hunk { file, .. } | Self::Fold { file, .. } | Self::Code { file, .. } => {
+                *file as usize
+            }
+        }
+    }
+
+    pub(crate) fn original(&self) -> Option<usize> {
+        match self {
+            Self::Code { original, .. } => decode_opt(*original),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn modified(&self) -> Option<usize> {
+        match self {
+            Self::Code { modified, .. } => decode_opt(*modified),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn fold_pairs(&self) -> Option<Range<usize>> {
+        match self {
+            Self::Fold { start, end, .. } => Some(*start as usize..*end as usize),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FoldExpansion {
+    Up,
+    Down,
+    All,
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum DiffEvent {
+    SelectionStarted(DiffLineRange),
+    SelectionChanged(Option<DiffLineRange>),
+    SelectionEnded(DiffLineRange),
+    FileExpanded(SharedString),
+    FileCollapsed(SharedString),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LayoutKey {
+    rem: Pixels,
+    font_size: Pixels,
+    font_family: SharedString,
+    mode: DiffMode,
+    line_number: bool,
+    marker_lane: bool,
+    soft_wrap: bool,
+    split_ratio: Option<f32>,
+}
+
+impl LayoutKey {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        rem: Pixels,
+        font_size: Pixels,
+        font_family: SharedString,
+        mode: DiffMode,
+        line_number: bool,
+        marker_lane: bool,
+        soft_wrap: bool,
+        split_ratio: Option<f32>,
+    ) -> Self {
+        Self {
+            rem,
+            font_size,
+            font_family,
+            mode,
+            line_number,
+            marker_lane,
+            soft_wrap,
+            split_ratio,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FileRows {
+    pub(crate) original: Vec<Option<usize>>,
+    pub(crate) modified: Vec<Option<usize>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SelectedLines {
+    Side {
+        file: usize,
+        side: DiffSide,
+        lines: Range<usize>,
+    },
+    Patch {
+        file: usize,
+        patch: Range<usize>,
+    },
+}
+
+impl SelectedLines {
+    pub(crate) fn contains(
+        &self,
+        files: &[DiffFile],
+        file: usize,
+        side: DiffSide,
+        ix: usize,
+    ) -> bool {
+        match self {
+            Self::Side {
+                file: selected,
+                side: selected_side,
+                lines,
+            } => {
+                *selected == file
+                    && *selected_side == side
+                    && lines.contains(&files[file].line_number(side, ix))
+            }
+            Self::Patch {
+                file: selected,
+                patch,
+            } => *selected == file && patch.contains(&files[file].patch_ix(side, ix)),
+        }
+    }
+}
+
+pub(crate) type ResolvedFileStyles = Arc<Vec<Option<HighlightStyle>>>;
+pub(crate) type ResolvedStylesList = Rc<Vec<Option<ResolvedFileStyles>>>;
+
+pub struct DiffState {
+    files: Rc<Vec<DiffFile>>,
+    digits: usize,
+    file_ixs: HashMap<SharedString, usize>,
+    mode: DiffMode,
+    context_lines: Option<usize>,
+    expansion_lines: usize,
+    min_collapsed_lines: usize,
+    expanded: Vec<Vec<Range<usize>>>,
+    collapsed: HashSet<SharedString>,
+    file_rows: Vec<FileRows>,
+    header_rows: Vec<usize>,
+    rows: Rc<Vec<DisplayRow>>,
+    change_rows: Vec<usize>,
+    list: ListState,
+    horizontal_scroll: ScrollHandle,
+    focus: FocusHandle,
+    selection: TextSelectionHandle,
+    geometry: Rc<RefCell<SelectionGeometry>>,
+    selected_lines: Option<DiffLineRange>,
+    selection_anchor: Option<DiffLinePosition>,
+    selection_cursor: Option<DiffLinePosition>,
+    selecting: bool,
+    presentation_options: PresentationOptions,
+    presentations: Rc<Vec<Option<Arc<FilePresentation>>>>,
+    resolved_theme: Option<Arc<HighlightTheme>>,
+    resolved_styles: ResolvedStylesList,
+    needs_style_resolve: bool,
+    viewport: Size<Pixels>,
+    layout: Option<LayoutKey>,
+    content_width: Pixels,
+    row_height: Option<Pixels>,
+    hinted_width: Option<Pixels>,
+    last_annotations: DiffAnnotations,
+    window: Option<WindowId>,
+    presentation_generation: usize,
+    preparing: Option<usize>,
+    _presentation: Task<()>,
+    _selection_subscription: Subscription,
+}
+
+impl EventEmitter<DiffEvent> for DiffState {}
+
+impl Focusable for DiffState {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl DiffState {
+    pub fn new(files: impl IntoIterator<Item = DiffFile>, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle().tab_stop(true);
+        let selection = TextSelectionHandle::new("", cx);
+        let geometry = Rc::new(RefCell::new(SelectionGeometry::default()));
+        let weak = cx.entity().downgrade();
+        selection.resolve_content_key_with(
+            {
+                let weak = weak.clone();
+                let geometry = geometry.clone();
+                move |point, cx| {
+                    let state = weak.upgrade()?;
+                    let snapshot = state.read(cx).selection.snapshot(cx);
+                    let entity = Some(state.read(cx).selection.entity_id());
+                    let snapshot =
+                        snapshot.filter(|snapshot| snapshot.anchor().entity_id() == entity);
+                    let side = snapshot
+                        .and_then(|snapshot| snapshot.anchor().content_key())
+                        .map(|key| decode_key(key.value()).1);
+                    geometry
+                        .borrow()
+                        .key_at(point, side)
+                        .map(TextSelectionContentKey::new)
+                        .or_else(|| {
+                            snapshot
+                                .filter(|snapshot| snapshot.cursor().entity_id() == entity)
+                                .and_then(|snapshot| snapshot.cursor().content_key())
+                        })
+                }
+            },
+            cx,
+        );
+        selection.copy_with(
+            {
+                let weak = weak.clone();
+                move |cx| {
+                    weak.upgrade()
+                        .map_or_else(String::new, |state| state.read(cx).selected_text(cx))
+                }
+            },
+            cx,
+        );
+        selection.focus_with(
+            {
+                let focus = focus.clone();
+                move |window, cx| window.focus(&focus, cx)
+            },
+            cx,
+        );
+        let _selection_subscription = selection.subscribe(
+            move |event, cx| {
+                let _ = weak.update(cx, |state, cx| {
+                    match event {
+                        TextSelectionEvent::SelectionChanged(snapshot)
+                            if !state.selection.has_local_selection(cx) && snapshot.is_some() =>
+                        {
+                            let changed = state.selected_lines.take().is_some();
+                            state.selection_anchor = None;
+                            state.selection_cursor = None;
+                            if changed {
+                                cx.emit(DiffEvent::SelectionChanged(None));
+                            }
+                        }
+                        TextSelectionEvent::Cleared
+                            if !state.selection.has_local_selection(cx)
+                                && state.selected_lines.take().is_some() =>
+                        {
+                            cx.emit(DiffEvent::SelectionChanged(None));
+                        }
+                        _ => {}
+                    }
+                    cx.notify();
+                });
+            },
+            cx,
+        );
+        let files: Vec<DiffFile> = files.into_iter().collect();
+        let digits = max_line_digits(&files);
+        let expanded = vec![Vec::new(); files.len()];
+        let presentations = Rc::new(vec![None; files.len()]);
+        let resolved_styles = Rc::new(vec![None; files.len()]);
+        let file_ixs = file_ixs(&files);
+        let mut state = Self {
+            files: Rc::new(files),
+            digits,
+            file_ixs,
+            mode: DiffMode::Unified,
+            context_lines: Some(3),
+            expansion_lines: 20,
+            min_collapsed_lines: 2,
+            expanded,
+            collapsed: HashSet::new(),
+            file_rows: Vec::new(),
+            header_rows: Vec::new(),
+            rows: Rc::default(),
+            change_rows: Vec::new(),
+            list: ListState::new(0, ListAlignment::Top, px(0.)),
+            horizontal_scroll: ScrollHandle::new(),
+            focus,
+            selection,
+            geometry,
+            selected_lines: None,
+            selection_anchor: None,
+            selection_cursor: None,
+            selecting: false,
+            presentation_options: PresentationOptions {
+                inline_unit: Some(DiffInlineUnit::Word),
+                inline_max_line_length: 1000,
+                syntax_max_line_length: 1000,
+            },
+            presentations,
+            resolved_theme: None,
+            resolved_styles,
+            needs_style_resolve: false,
+            viewport: Size::default(),
+            layout: None,
+            content_width: px(0.),
+            row_height: None,
+            hinted_width: None,
+            last_annotations: DiffAnnotations::default(),
+            window: None,
+            presentation_generation: 0,
+            preparing: None,
+            _presentation: Task::ready(()),
+            _selection_subscription,
+        };
+        state.rebuild(true);
+        state
+    }
+
+    pub fn with_mode(mut self, mode: DiffMode) -> Self {
+        self.mode = mode;
+        self.rebuild(true);
+        self
+    }
+
+    pub fn with_context_lines(mut self, lines: Option<usize>) -> Self {
+        self.context_lines = lines;
+        self.rebuild(true);
+        self
+    }
+
+    pub fn with_expansion_lines(mut self, lines: usize) -> Self {
+        self.expansion_lines = lines.max(1);
+        self
+    }
+
+    pub fn with_min_collapsed_lines(mut self, lines: usize) -> Self {
+        self.min_collapsed_lines = lines.max(1);
+        self.rebuild(true);
+        self
+    }
+
+    pub fn with_inline_unit(mut self, unit: Option<DiffInlineUnit>) -> Self {
+        self.presentation_options.inline_unit = unit;
+        self.reset_presentation();
+        self
+    }
+
+    pub fn with_inline_max_line_length(mut self, length: usize) -> Self {
+        self.presentation_options.inline_max_line_length = length;
+        self.reset_presentation();
+        self
+    }
+
+    pub fn with_syntax_max_line_length(mut self, length: usize) -> Self {
+        self.presentation_options.syntax_max_line_length = length;
+        self.reset_presentation();
+        self
+    }
+
+    pub fn set_expansion_lines(&mut self, lines: usize, cx: &mut Context<Self>) {
+        let lines = lines.max(1);
+        if self.expansion_lines == lines {
+            return;
+        }
+        self.expansion_lines = lines;
+        cx.notify();
+    }
+
+    pub fn set_min_collapsed_lines(&mut self, lines: usize, cx: &mut Context<Self>) {
+        let lines = lines.max(1);
+        if self.min_collapsed_lines == lines {
+            return;
+        }
+        self.min_collapsed_lines = lines;
+        self.rebuild_at_anchor();
+        cx.notify();
+    }
+
+    pub fn set_inline_unit(&mut self, unit: Option<DiffInlineUnit>, cx: &mut Context<Self>) {
+        if self.presentation_options.inline_unit == unit {
+            return;
+        }
+        self.presentation_options.inline_unit = unit;
+        self.reset_presentation();
+        self.ensure_presentation(cx);
+        cx.notify();
+    }
+
+    pub fn set_inline_max_line_length(&mut self, length: usize, cx: &mut Context<Self>) {
+        if self.presentation_options.inline_max_line_length == length {
+            return;
+        }
+        self.presentation_options.inline_max_line_length = length;
+        self.reset_presentation();
+        self.ensure_presentation(cx);
+        cx.notify();
+    }
+
+    pub fn set_syntax_max_line_length(&mut self, length: usize, cx: &mut Context<Self>) {
+        if self.presentation_options.syntax_max_line_length == length {
+            return;
+        }
+        self.presentation_options.syntax_max_line_length = length;
+        self.reset_presentation();
+        self.ensure_presentation(cx);
+        cx.notify();
+    }
+
+    pub fn files(&self) -> &[DiffFile] {
+        &self.files
+    }
+
+    pub fn mode(&self) -> DiffMode {
+        self.mode
+    }
+
+    pub fn context_lines(&self) -> Option<usize> {
+        self.context_lines
+    }
+
+    pub fn expansion_lines(&self) -> usize {
+        self.expansion_lines
+    }
+
+    pub fn min_collapsed_lines(&self) -> usize {
+        self.min_collapsed_lines
+    }
+
+    pub fn inline_unit(&self) -> Option<DiffInlineUnit> {
+        self.presentation_options.inline_unit
+    }
+
+    pub fn inline_max_line_length(&self) -> usize {
+        self.presentation_options.inline_max_line_length
+    }
+
+    pub fn syntax_max_line_length(&self) -> usize {
+        self.presentation_options.syntax_max_line_length
+    }
+
+    pub fn selected_lines(&self) -> Option<DiffLineRange> {
+        self.selected_lines.clone()
+    }
+
+    pub fn selected_source_range(&self, cx: &App) -> Option<DiffLineRange> {
+        let (file, side, range) = super::selection::selected_source_range(&self.selection, cx)?;
+        self.source_range_to_line_range(file, side, range)
+    }
+
+    pub fn is_file_collapsed(&self, path: &str) -> bool {
+        self.collapsed.contains(path)
+    }
+
+    pub(crate) fn digits(&self) -> usize {
+        self.digits
+    }
+
+    pub(crate) fn files_rc(&self) -> Rc<Vec<DiffFile>> {
+        self.files.clone()
+    }
+
+    pub(crate) fn presentations_rc(&self) -> Rc<Vec<Option<Arc<FilePresentation>>>> {
+        self.presentations.clone()
+    }
+
+    pub(crate) fn resolved_styles_rc(&self) -> ResolvedStylesList {
+        self.resolved_styles.clone()
+    }
+
+    pub(crate) fn rows(&self) -> &Rc<Vec<DisplayRow>> {
+        &self.rows
+    }
+
+    pub(crate) fn list(&self) -> &ListState {
+        &self.list
+    }
+
+    pub(crate) fn horizontal_scroll(&self) -> &ScrollHandle {
+        &self.horizontal_scroll
+    }
+
+    pub(crate) fn selection(&self) -> &TextSelectionHandle {
+        &self.selection
+    }
+
+    pub(crate) fn geometry(&self) -> &Rc<RefCell<SelectionGeometry>> {
+        &self.geometry
+    }
+
+    pub(crate) fn viewport(&self) -> Size<Pixels> {
+        self.viewport
+    }
+
+    pub(crate) fn content_width(&self) -> Pixels {
+        self.content_width
+    }
+
+    pub(crate) fn set_content_width(&mut self, width: Pixels) {
+        self.content_width = width;
+    }
+
+    pub(crate) fn record_paint(&mut self, viewport: Size<Pixels>, painted_width: Pixels) -> bool {
+        let wider = f32::from(painted_width) - f32::from(self.content_width) >= 0.5;
+        if wider {
+            self.content_width = painted_width;
+        }
+        let resized = (f32::from(viewport.width) - f32::from(self.viewport.width)).abs() >= 0.5
+            || (f32::from(viewport.height) - f32::from(self.viewport.height)).abs() >= 0.5;
+        if resized {
+            self.viewport = viewport;
+        }
+        wider || resized
+    }
+
+    pub fn set_files(&mut self, files: impl IntoIterator<Item = DiffFile>, cx: &mut Context<Self>) {
+        if let Some(window) = self.window
+            && self.selection_is_local(cx)
+        {
+            TextSelection::clear_for_window(window, cx);
+        }
+        let files: Vec<DiffFile> = files.into_iter().collect();
+        self.digits = max_line_digits(&files);
+        self.file_ixs = file_ixs(&files);
+        self.files = Rc::new(files);
+        self.collapsed
+            .retain(|path| self.file_ixs.contains_key(path));
+        self.expanded = vec![Vec::new(); self.files.len()];
+        self.reset_presentation();
+        self.layout = None;
+        self.last_annotations = DiffAnnotations::default();
+        self.selection.set_local_selection(false, cx);
+        self.selection.set_fallback_copy_text("", cx);
+        self.selected_lines = None;
+        self.selection_anchor = None;
+        self.selection_cursor = None;
+        self.selecting = false;
+        self.geometry.borrow_mut().clear();
+        self.rebuild(true);
+        self.horizontal_scroll.set_offset(point(px(0.), px(0.)));
+        self.ensure_presentation(cx);
+        cx.notify();
+    }
+
+    pub fn set_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        let top = self.list.logical_scroll_top();
+        let at_top = top.item_ix == 0 && top.offset_in_item <= px(0.);
+        self.rebuild_at_anchor();
+        if at_top {
+            self.list.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+        }
+        self.horizontal_scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    pub fn set_context_lines(&mut self, lines: Option<usize>, cx: &mut Context<Self>) {
+        if self.context_lines == lines {
+            return;
+        }
+        self.context_lines = lines;
+        self.expanded.iter_mut().for_each(Vec::clear);
+        self.rebuild_at_anchor();
+        cx.notify();
+    }
+
+    pub fn expand_unchanged(&mut self, cx: &mut Context<Self>) {
+        for (expanded, file) in self.expanded.iter_mut().zip(self.files.iter()) {
+            expanded.clear();
+            expanded.push(0..file.pairs().len());
+        }
+        self.rebuild_at_anchor();
+        cx.notify();
+    }
+
+    pub fn collapse_unchanged(&mut self, cx: &mut Context<Self>) {
+        self.expanded.iter_mut().for_each(Vec::clear);
+        self.rebuild_at_anchor();
+        cx.notify();
+    }
+
+    pub fn set_files_collapsed(
+        &mut self,
+        paths: impl IntoIterator<Item = SharedString>,
+        collapsed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        for path in paths {
+            let Some(ix) = self.file_ix(&path) else {
+                continue;
+            };
+            let path = self.files[ix].path().clone();
+            changed |= if collapsed {
+                self.collapsed.insert(path)
+            } else {
+                self.collapsed.remove(&path)
+            };
+        }
+        if changed {
+            self.rebuild_at_anchor();
+            cx.notify();
+        }
+    }
+
+    pub fn set_all_files_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        let paths: Vec<SharedString> = self.files.iter().map(|file| file.path().clone()).collect();
+        self.set_files_collapsed(paths, collapsed, cx);
+    }
+
+    pub fn set_file_collapsed(&mut self, path: &str, collapsed: bool, cx: &mut Context<Self>) {
+        let Some(file) = self.file_ix(path) else {
+            return;
+        };
+        let path = self.files[file].path().clone();
+        let changed = if collapsed {
+            self.collapsed.insert(path)
+        } else {
+            self.collapsed.remove(&path)
+        };
+        if changed {
+            self.rebuild_at_anchor();
+            cx.notify();
+        }
+    }
+
+    pub fn set_selected_lines(&mut self, range: Option<DiffLineRange>, cx: &mut Context<Self>) {
+        let range = range.and_then(|range| self.clip_range(&range));
+        if self.selected_lines == range {
+            return;
+        }
+        self.selection_anchor = range.as_ref().map(DiffLineRange::start_position);
+        self.selection_cursor = range.as_ref().map(DiffLineRange::end_position);
+        self.selection.set_local_selection(range.is_some(), cx);
+        self.selected_lines = range;
+        cx.notify();
+    }
+
+    pub fn selected_text(&self, cx: &App) -> String {
+        if self.selection.has_local_selection(cx)
+            && let Some(selected) = self.selected_span()
+        {
+            return match selected {
+                SelectedLines::Side { file, side, lines } => {
+                    self.files[file].text_for_lines(side, lines.start, lines.end - 1)
+                }
+                SelectedLines::Patch { file, patch } => {
+                    let file = &self.files[file];
+                    let mut text = String::new();
+                    for line in &file.patch_lines()[patch] {
+                        let (side, ix) = match line.line(DiffSide::Modified) {
+                            Some(ix) => (DiffSide::Modified, ix),
+                            None => (
+                                DiffSide::Original,
+                                line.line(DiffSide::Original).unwrap_or(0),
+                            ),
+                        };
+                        if !text.is_empty() && !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        text.push_str(&file.source(side)[file.lines(side)[ix].source()]);
+                    }
+                    text
+                }
+            };
+        }
+        let Some((file, side, range)) =
+            super::selection::selected_source_range(&self.selection, cx)
+        else {
+            return String::new();
+        };
+        self.files
+            .get(file)
+            .and_then(|file| file.source(side).get(range))
+            .unwrap_or("")
+            .to_owned()
+    }
+
+    pub fn scroll_to_line(&mut self, position: DiffLinePosition, cx: &mut Context<Self>) {
+        if self.line_index(&position).is_none() {
+            return;
+        }
+        if self.collapsed.remove(position.path().as_str()) {
+            self.rebuild_at_anchor();
+        }
+        if self.expand_line(&position).is_some() {
+            self.reveal_line(&position);
+            cx.notify();
+        }
+    }
+
+    pub fn has_line(&self, position: &DiffLinePosition) -> bool {
+        has_line_in_files(&self.files, &self.file_ixs, position)
+    }
+
+    pub fn scroll_to_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(item_ix) = self
+            .file_ix(path)
+            .and_then(|file| self.header_rows.get(file).copied())
+        else {
+            return;
+        };
+        self.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(0.),
+        });
+        cx.notify();
+    }
+
+    pub fn next_change(&mut self, cx: &mut Context<Self>) {
+        self.move_change(true, cx);
+    }
+
+    pub fn previous_change(&mut self, cx: &mut Context<Self>) {
+        self.move_change(false, cx);
+    }
+
+    pub(crate) fn expand_fold(
+        &mut self,
+        file: usize,
+        pairs: Range<usize>,
+        expansion: FoldExpansion,
+        cx: &mut Context<Self>,
+    ) {
+        let revealed = expand_fold_range(pairs, expansion, self.expansion_lines);
+        if let Some(expanded) = self.expanded.get_mut(file) {
+            expanded.push(revealed);
+            self.rebuild_at_anchor();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_file_collapsed(&mut self, file: usize, cx: &mut Context<Self>) {
+        let path = self.files[file].path().clone();
+        let collapsed = !self.collapsed.contains(&path);
+        self.set_file_collapsed(&path, collapsed, cx);
+        cx.emit(if collapsed {
+            DiffEvent::FileCollapsed(path)
+        } else {
+            DiffEvent::FileExpanded(path)
+        });
+    }
+
+    pub(crate) fn begin_line_selection(
+        &mut self,
+        position: DiffLinePosition,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.line_index(&position).is_none() {
+            return;
+        }
+        let anchor = self
+            .selection_anchor
+            .clone()
+            .filter(|anchor| extend && self.can_extend(anchor, &position))
+            .unwrap_or_else(|| position.clone());
+        TextSelection::clear(window, cx);
+        window.focus(&self.focus, cx);
+        self.selecting = true;
+        cx.emit(DiffEvent::SelectionStarted(range_between(
+            &anchor, &position,
+        )));
+        self.select_user_range(anchor, position, cx);
+    }
+
+    pub(crate) fn drag_line_selection(
+        &mut self,
+        position: DiffLinePosition,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(anchor) = self.selection_anchor.clone() else {
+            return;
+        };
+        if !self.selecting
+            || !self.can_extend(&anchor, &position)
+            || self.selection_cursor.as_ref() == Some(&position)
+            || self.line_index(&position).is_none()
+        {
+            return;
+        }
+        self.select_user_range(anchor, position, cx);
+    }
+
+    fn can_extend(&self, anchor: &DiffLinePosition, position: &DiffLinePosition) -> bool {
+        anchor.path() == position.path()
+            && (anchor.side() == position.side() || self.mode == DiffMode::Unified)
+    }
+
+    pub(crate) fn end_line_selection(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.selecting) {
+            return;
+        }
+        if let Some(range) = self.selected_lines.clone() {
+            cx.emit(DiffEvent::SelectionEnded(range));
+        }
+    }
+
+    pub(crate) fn keyboard_select(
+        &mut self,
+        direction: isize,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((file, side)) = self.active_side(cx) else {
+            return;
+        };
+        let count = self.files[file].lines_count(side);
+        let ix = self
+            .selection_cursor
+            .as_ref()
+            .filter(|position| {
+                position.side() == side && self.file_ix(position.path()) == Some(file)
+            })
+            .and_then(|position| self.line_index(position))
+            .map(|ix| ix.saturating_add_signed(direction).min(count - 1))
+            .unwrap_or(0);
+        let position = self.position(file, side, ix);
+        let anchor = self
+            .selection_anchor
+            .clone()
+            .filter(|anchor| extend && anchor.path() == position.path())
+            .unwrap_or_else(|| position.clone());
+        TextSelection::clear(window, cx);
+        window.focus(&self.focus, cx);
+        let range = self.select_user_range(anchor, position.clone(), cx);
+        cx.emit(DiffEvent::SelectionEnded(range));
+        if let Some(row) = self.expand_line(&position) {
+            self.list.scroll_to_reveal_item(row);
+        }
+    }
+
+    pub(crate) fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((file, side)) = self.active_side(cx) else {
+            return;
+        };
+        let count = self.files[file].lines_count(side);
+        TextSelection::clear(window, cx);
+        window.focus(&self.focus, cx);
+        let range = self.select_user_range(
+            self.position(file, side, 0),
+            self.position(file, side, count - 1),
+            cx,
+        );
+        cx.emit(DiffEvent::SelectionEnded(range));
+    }
+
+    pub(crate) fn selected_span(&self) -> Option<SelectedLines> {
+        let range = self.selected_lines.as_ref()?;
+        selected_span_for(&self.files, &self.file_ixs, range)
+    }
+
+    pub(crate) fn set_window(&mut self, window: WindowId) {
+        self.window = Some(window);
+    }
+
+    pub(crate) fn update_layout(&mut self, key: LayoutKey, row_height: Pixels) -> bool {
+        if self.layout.as_ref() == Some(&key) {
+            return false;
+        }
+        if self.layout.is_some() {
+            self.list.remeasure();
+        }
+        self.layout = Some(key);
+        let height_changed = self
+            .row_height
+            .is_none_or(|prev| (f32::from(prev) - f32::from(row_height)).abs() >= 0.5);
+        if height_changed {
+            self.row_height = Some(row_height);
+            if self.hinted_width.is_some() {
+                self.apply_row_height_hint();
+            }
+        }
+        true
+    }
+
+    pub(crate) fn sync_resolved_styles(&mut self, theme: &Arc<HighlightTheme>) {
+        let theme_changed = self
+            .resolved_theme
+            .as_ref()
+            .is_none_or(|cached| !Arc::ptr_eq(cached, theme));
+        if !theme_changed && !self.needs_style_resolve {
+            return;
+        }
+        let resolver = theme.as_ref();
+        if theme_changed {
+            self.resolved_theme = Some(theme.clone());
+            let styles = self
+                .presentations
+                .iter()
+                .map(|pres| pres.as_ref().map(|p| Arc::new(p.resolve_styles(resolver))))
+                .collect();
+            self.resolved_styles = Rc::new(styles);
+        } else {
+            let resolved = Rc::make_mut(&mut self.resolved_styles);
+            if resolved.len() != self.presentations.len() {
+                resolved.resize_with(self.presentations.len(), || None);
+            }
+            for (slot, pres) in resolved.iter_mut().zip(self.presentations.iter()) {
+                if slot.is_none()
+                    && let Some(p) = pres.as_ref()
+                {
+                    *slot = Some(Arc::new(p.resolve_styles(resolver)));
+                }
+            }
+        }
+        self.needs_style_resolve = false;
+    }
+
+    pub(crate) fn sync_annotations(&mut self, annotations: &DiffAnnotations) {
+        if annotations.ptr_eq(&self.last_annotations) {
+            return;
+        }
+        let prev_items = self.last_annotations.items();
+        let next_items = annotations.items();
+        if prev_items.len() == next_items.len()
+            && prev_items.iter().zip(next_items).all(|(a, b)| {
+                a.id() == b.id() && a.path() == b.path() && a.position() == b.position()
+            })
+        {
+            self.last_annotations = annotations.clone();
+            return;
+        }
+        let prev_set: HashSet<(Option<&DiffLinePosition>, &SharedString, &ElementId)> = prev_items
+            .iter()
+            .map(|a| (a.position(), a.path(), a.id()))
+            .collect();
+        let next_set: HashSet<(Option<&DiffLinePosition>, &SharedString, &ElementId)> = next_items
+            .iter()
+            .map(|a| (a.position(), a.path(), a.id()))
+            .collect();
+        let mut rows: Vec<usize> = prev_set
+            .symmetric_difference(&next_set)
+            .filter_map(|(position, path, _)| match position {
+                Some(position) => self.source_row(position),
+                None => self
+                    .file_ix(path)
+                    .and_then(|file| self.header_rows.get(file).copied()),
+            })
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        for row in rows {
+            self.list.remeasure_items(row..row + 1);
+        }
+        self.last_annotations = annotations.clone();
+    }
+
+    pub(crate) fn position(&self, file: usize, side: DiffSide, ix: usize) -> DiffLinePosition {
+        let document = &self.files[file];
+        DiffLinePosition::new(
+            document.path().clone(),
+            side,
+            document.line_number(side, ix),
+        )
+    }
+
+    fn file_ix(&self, path: &str) -> Option<usize> {
+        self.file_ixs.get(path).copied()
+    }
+
+    fn line_index(&self, position: &DiffLinePosition) -> Option<usize> {
+        line_index_in_files(&self.files, &self.file_ixs, position)
+    }
+
+    fn source_range_to_line_range(
+        &self,
+        file: usize,
+        side: DiffSide,
+        range: Range<usize>,
+    ) -> Option<DiffLineRange> {
+        source_range_to_line_range_in(&self.files, file, side, range)
+    }
+
+    fn clip_range(&self, range: &DiffLineRange) -> Option<DiffLineRange> {
+        clip_diff_range(&self.files, &self.file_ixs, range)
+    }
+
+    fn selection_is_local(&self, cx: &App) -> bool {
+        let entity = Some(self.selection.entity_id());
+        self.selection
+            .snapshot(cx)
+            .is_some_and(|snapshot| snapshot.anchor().entity_id() == entity)
+    }
+
+    fn active_side(&self, cx: &App) -> Option<(usize, DiffSide)> {
+        let (file, side) = self
+            .selection_cursor
+            .as_ref()
+            .and_then(|cursor| Some((self.file_ix(cursor.path())?, Some(cursor.side()))))
+            .filter(|_| self.selected_lines.is_some())
+            .or_else(|| {
+                super::selection::selected_source_range(&self.selection, cx)
+                    .map(|(file, side, _)| (file, Some(side)))
+            })
+            .or_else(|| {
+                let top = self.list.logical_scroll_top().item_ix;
+                self.rows.get(top).map(|row| (row.file(), None))
+            })?;
+        let document = self.files.get(file)?;
+        let side = side.unwrap_or(if document.lines_count(DiffSide::Modified) > 0 {
+            DiffSide::Modified
+        } else {
+            DiffSide::Original
+        });
+        (document.lines_count(side) > 0).then_some((file, side))
+    }
+
+    fn expand_line(&mut self, position: &DiffLinePosition) -> Option<usize> {
+        let row = self.source_row(position)?;
+        if let Some(DisplayRow::Fold { file, start, end }) = self.rows.get(row) {
+            let (file, pairs) = (*file as usize, *start as usize..*end as usize);
+            self.expanded[file].push(pairs);
+            self.rebuild_at_anchor();
+        }
+        self.source_row(position)
+    }
+
+    fn select_user_range(
+        &mut self,
+        anchor: DiffLinePosition,
+        cursor: DiffLinePosition,
+        cx: &mut Context<Self>,
+    ) -> DiffLineRange {
+        let range = range_between(&anchor, &cursor);
+        let changed = self.selected_lines.as_ref() != Some(&range);
+        self.selected_lines = Some(range.clone());
+        self.selection_anchor = Some(anchor);
+        self.selection_cursor = Some(cursor);
+        self.selection.set_local_selection(true, cx);
+        if changed {
+            cx.emit(DiffEvent::SelectionChanged(Some(range.clone())));
+        }
+        cx.notify();
+        range
+    }
+
+    fn move_change(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let top = self.list.logical_scroll_top().item_ix;
+        let groups = &self.change_rows;
+        let target = if forward {
+            let at_end = self
+                .list
+                .item_count()
+                .checked_sub(1)
+                .and_then(|last| self.list.bounds_for_item(last))
+                .is_some_and(|last| last.bottom() <= self.list.viewport_bounds().bottom());
+            groups
+                .get(groups.partition_point(|ix| *ix <= top))
+                .copied()
+                .filter(|_| !at_end)
+                .or(groups.first().copied())
+        } else {
+            groups
+                .partition_point(|ix| *ix < top)
+                .checked_sub(1)
+                .and_then(|ix| groups.get(ix))
+                .copied()
+                .or(groups.last().copied())
+        };
+        if let Some(ix) = target {
+            self.list.scroll_to(ListOffset {
+                item_ix: ix,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        }
+    }
+
+    fn row_position(&self, ix: usize) -> Option<DiffLinePosition> {
+        let row = self.rows.get(ix)?;
+        let file = row.file();
+        let pair_position = |original: Option<usize>, modified: Option<usize>| {
+            modified
+                .map(|ix| self.position(file, DiffSide::Modified, ix))
+                .or_else(|| original.map(|ix| self.position(file, DiffSide::Original, ix)))
+        };
+        match row {
+            DisplayRow::Code {
+                original, modified, ..
+            } => pair_position(decode_opt(*original), decode_opt(*modified)),
+            DisplayRow::Fold { start, .. } => self.files[file]
+                .pairs()
+                .get(*start as usize)
+                .and_then(|pair| pair_position(pair.original(), pair.modified())),
+            DisplayRow::File(_) | DisplayRow::Notice(_) | DisplayRow::Hunk { .. } => self
+                .rows
+                .get(ix + 1)
+                .filter(|next| next.file() == file)
+                .and_then(|_| self.row_position(ix + 1)),
+        }
+    }
+
+    pub(crate) fn source_row(&self, position: &DiffLinePosition) -> Option<usize> {
+        source_row_for(&self.file_rows, &self.files, &self.file_ixs, position)
+    }
+
+    fn reveal_line(&self, position: &DiffLinePosition) {
+        if let Some(item_ix) = self.source_row(position) {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+        }
+    }
+
+    fn rebuild_at_anchor(&mut self) {
+        let anchor = self.row_position(self.list.logical_scroll_top().item_ix);
+        self.rebuild(false);
+        if let Some(anchor) = anchor {
+            self.reveal_line(&anchor);
+        }
+    }
+
+    fn rebuild(&mut self, reset: bool) {
+        let rows = self.project_rows();
+        self.file_rows = source_rows(&self.files, &rows);
+        self.change_rows = changed_groups(&rows);
+        self.header_rows = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, row)| matches!(row, DisplayRow::File(_)).then_some(ix))
+            .collect();
+        if reset {
+            if let Some(height) = self.row_height {
+                self.list.reset_with_uniform_height(rows.len(), height);
+            } else {
+                self.list.reset(rows.len());
+            }
+        } else {
+            let (remove_range, new_count) = splice_bounds(&self.rows, &rows);
+            self.list.splice(remove_range, new_count);
+            if new_count > 0 {
+                self.apply_row_height_hint();
+            }
+        }
+        self.rows = Rc::new(rows);
+    }
+
+    fn project_rows(&self) -> Vec<DisplayRow> {
+        project_rows_for(
+            &self.files,
+            self.mode,
+            self.context_lines,
+            self.min_collapsed_lines,
+            &self.collapsed,
+            &self.expanded,
+        )
+    }
+
+    pub(crate) fn keep_row_height_hint(&mut self) -> bool {
+        let width = self.list.viewport_bounds().size.width;
+        if width <= px(0.) || self.row_height.is_none() || self.hinted_width == Some(width) {
+            return false;
+        }
+        self.hinted_width = Some(width);
+        self.apply_row_height_hint();
+        true
+    }
+
+    fn apply_row_height_hint(&self) {
+        if let Some(height) = self.row_height {
+            let _ = self.list.clone().with_uniform_item_height(height);
+        }
+    }
+
+    fn reset_presentation(&mut self) {
+        self.presentations = Rc::new(vec![None; self.files.len()]);
+        self.resolved_styles = Rc::new(vec![None; self.files.len()]);
+        self.needs_style_resolve = false;
+        self.presentation_generation += 1;
+        self.preparing = None;
+        self._presentation = Task::ready(());
+    }
+
+    pub(crate) fn ensure_presentation(&mut self, cx: &mut Context<Self>) {
+        let generation = self.presentation_generation;
+        if self.preparing == Some(generation) {
+            return;
+        }
+        let pending = self
+            .presentations
+            .iter()
+            .enumerate()
+            .filter(|(_, presentation)| presentation.is_none())
+            .map(|(ix, _)| (ix, self.files[ix].clone()))
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            return;
+        }
+        let options = self.presentation_options;
+        self.preparing = Some(generation);
+        self._presentation = cx.spawn(async move |this, cx| {
+            const BATCH_MAX_FILES: usize = 8;
+            const BATCH_INTERVAL: Duration = Duration::from_millis(50);
+            let mut pos = 0usize;
+            let mut pending_opt = Some(pending);
+            let mut parser = Some(Parser::new());
+            let mut first = true;
+            while let Some(pending_vec) = pending_opt.take() {
+                if pos >= pending_vec.len() {
+                    break;
+                }
+                let mut moved_parser = parser.take();
+                let (results, next_pos, returned_pending, returned_parser) = cx
+                    .background_spawn(async move {
+                        let p = moved_parser.get_or_insert_with(Parser::new);
+                        let started = Instant::now();
+                        let mut results = Vec::new();
+                        let mut cur = pos;
+                        while cur < pending_vec.len() {
+                            let (ix, ref file) = pending_vec[cur];
+                            results.push((
+                                ix,
+                                FilePresentation::prepare_with_parser(file, options, p),
+                            ));
+                            cur += 1;
+                            if first
+                                || results.len() >= BATCH_MAX_FILES
+                                || started.elapsed() >= BATCH_INTERVAL
+                            {
+                                break;
+                            }
+                        }
+                        (results, cur, pending_vec, moved_parser)
+                    })
+                    .await;
+                pending_opt = Some(returned_pending);
+                parser = returned_parser;
+                pos = next_pos;
+                first = false;
+                let current = this.update(cx, |state, cx| {
+                    if state.presentation_generation != generation {
+                        return false;
+                    }
+                    let presentations = Rc::make_mut(&mut state.presentations);
+                    for (ix, presentation) in results {
+                        if let Some(slot) = presentations.get_mut(ix) {
+                            *slot = Some(Arc::new(presentation));
+                        }
+                    }
+                    state.needs_style_resolve = true;
+                    cx.notify();
+                    true
+                });
+                if !matches!(current, Ok(true)) {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+pub(crate) fn expand_fold_range(
+    pairs: Range<usize>,
+    expansion: FoldExpansion,
+    expansion_lines: usize,
+) -> Range<usize> {
+    match expansion {
+        FoldExpansion::All => pairs,
+        FoldExpansion::Up => pairs.end.saturating_sub(expansion_lines).max(pairs.start)..pairs.end,
+        FoldExpansion::Down => pairs.start..(pairs.start + expansion_lines).min(pairs.end),
+    }
+}
+
+pub(crate) fn line_index_in_files(
+    files: &[DiffFile],
+    file_ixs: &HashMap<SharedString, usize>,
+    position: &DiffLinePosition,
+) -> Option<usize> {
+    let file = file_ixs.get(position.path()).copied()?;
+    files[file].line_index(position.side(), position.line())
+}
+
+pub(crate) fn has_line_in_files(
+    files: &[DiffFile],
+    file_ixs: &HashMap<SharedString, usize>,
+    position: &DiffLinePosition,
+) -> bool {
+    line_index_in_files(files, file_ixs, position).is_some()
+}
+
+pub(crate) fn source_row_for(
+    file_rows: &[FileRows],
+    files: &[DiffFile],
+    file_ixs: &HashMap<SharedString, usize>,
+    position: &DiffLinePosition,
+) -> Option<usize> {
+    let file = file_ixs.get(position.path()).copied()?;
+    let rows = file_rows.get(file)?;
+    let side_rows = match position.side() {
+        DiffSide::Original => &rows.original,
+        DiffSide::Modified => &rows.modified,
+    };
+    side_rows
+        .get(files[file].line_index(position.side(), position.line())?)
+        .copied()
+        .flatten()
+}
+
+pub(crate) fn source_range_to_line_range_in(
+    files: &[DiffFile],
+    file: usize,
+    side: DiffSide,
+    range: Range<usize>,
+) -> Option<DiffLineRange> {
+    let document = files.get(file)?;
+    let lines = document.lines(side);
+    if lines.is_empty() || range.is_empty() {
+        return None;
+    }
+    let start_ix = lines.partition_point(|line| line.source().end <= range.start);
+    let end_ix = lines
+        .partition_point(|line| line.source().start < range.end)
+        .checked_sub(1)?;
+    if start_ix > end_ix || end_ix >= lines.len() {
+        return None;
+    }
+    Some(DiffLineRange::new(
+        document.path().clone(),
+        side,
+        document.line_number(side, start_ix),
+        document.line_number(side, end_ix),
+    ))
+}
+
+pub(crate) fn clip_diff_range(
+    files: &[DiffFile],
+    file_ixs: &HashMap<SharedString, usize>,
+    range: &DiffLineRange,
+) -> Option<DiffLineRange> {
+    let file = &files[file_ixs.get(range.path()).copied()?];
+    let first_at_or_after = |side: DiffSide, line: usize| {
+        let lines = file.lines(side);
+        lines
+            .get(lines.partition_point(|source| source.line_number() < line))
+            .map(|source| source.line_number())
+    };
+    let last_at_or_before = |side: DiffSide, line: usize| {
+        let lines = file.lines(side);
+        lines
+            .partition_point(|source| source.line_number() <= line)
+            .checked_sub(1)
+            .map(|ix| lines[ix].line_number())
+    };
+    if range.is_single_side() {
+        let (start, end) = (
+            range.start().min(range.end()),
+            range.start().max(range.end()),
+        );
+        let start = first_at_or_after(range.side(), start)?;
+        let end = last_at_or_before(range.side(), end)?;
+        return (start <= end)
+            .then(|| DiffLineRange::new(range.path().clone(), range.side(), start, end));
+    }
+    let start = first_at_or_after(range.side(), range.start())
+        .or_else(|| last_at_or_before(range.side(), range.start()))?;
+    let end = last_at_or_before(range.end_side(), range.end())
+        .or_else(|| first_at_or_after(range.end_side(), range.end()))?;
+    Some(
+        DiffLineRange::new(range.path().clone(), range.side(), start, end)
+            .with_end_side(range.end_side()),
+    )
+}
+
+pub(crate) fn selected_span_for(
+    files: &[DiffFile],
+    file_ixs: &HashMap<SharedString, usize>,
+    range: &DiffLineRange,
+) -> Option<SelectedLines> {
+    let file = file_ixs.get(range.path()).copied()?;
+    if range.is_single_side() {
+        let (start, end) = (
+            range.start().min(range.end()),
+            range.start().max(range.end()),
+        );
+        return Some(SelectedLines::Side {
+            file,
+            side: range.side(),
+            lines: start..end + 1,
+        });
+    }
+    let document = &files[file];
+    let start = document.patch_ix(
+        range.side(),
+        document.line_index(range.side(), range.start())?,
+    );
+    let end = document.patch_ix(
+        range.end_side(),
+        document.line_index(range.end_side(), range.end())?,
+    );
+    Some(SelectedLines::Patch {
+        file,
+        patch: start.min(end)..start.max(end) + 1,
+    })
+}
+
+pub(crate) fn splice_bounds(old: &[DisplayRow], new: &[DisplayRow]) -> (Range<usize>, usize) {
+    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(old.len().min(new.len()) - prefix)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let new_count = new.len() - prefix - suffix;
+    (prefix..old.len() - suffix, new_count)
+}
+
+pub(crate) fn project_rows_for(
+    files: &[DiffFile],
+    mode: DiffMode,
+    context_lines: Option<usize>,
+    min_collapsed_lines: usize,
+    collapsed: &HashSet<SharedString>,
+    expanded: &[Vec<Range<usize>>],
+) -> Vec<DisplayRow> {
+    let mut rows = Vec::new();
+    for (ix, file) in files.iter().enumerate() {
+        rows.push(DisplayRow::file_row(ix));
+        if collapsed.contains(file.path()) {
+            continue;
+        }
+        if file.pairs().is_empty() {
+            rows.push(DisplayRow::notice_row(ix));
+        } else {
+            let file_expanded = expanded.get(ix).map_or(&[][..], Vec::as_slice);
+            project_file(
+                &mut rows,
+                ix,
+                file,
+                mode,
+                context_lines,
+                min_collapsed_lines,
+                file_expanded,
+            );
+        }
+    }
+    rows
+}
+
+pub(crate) fn max_line_digits(files: &[DiffFile]) -> usize {
+    files
+        .iter()
+        .map(DiffFile::line_number_digits)
+        .max()
+        .unwrap_or(1)
+}
+
+pub(crate) fn range_between(anchor: &DiffLinePosition, cursor: &DiffLinePosition) -> DiffLineRange {
+    if anchor.side() == cursor.side() {
+        DiffLineRange::new(
+            cursor.path().clone(),
+            cursor.side(),
+            anchor.line().min(cursor.line()),
+            anchor.line().max(cursor.line()),
+        )
+    } else {
+        DiffLineRange::new(
+            cursor.path().clone(),
+            anchor.side(),
+            anchor.line(),
+            cursor.line(),
+        )
+        .with_end_side(cursor.side())
+    }
+}
+
+pub(crate) fn file_ixs(files: &[DiffFile]) -> HashMap<SharedString, usize> {
+    let mut ixs = HashMap::with_capacity(files.len());
+    for (ix, file) in files.iter().enumerate() {
+        ixs.entry(file.path().clone()).or_insert(ix);
+    }
+    ixs
+}
+
+pub(crate) fn source_rows(files: &[DiffFile], rows: &[DisplayRow]) -> Vec<FileRows> {
+    let mut file_rows = files
+        .iter()
+        .map(|file| FileRows {
+            original: vec![None; file.lines_count(DiffSide::Original)],
+            modified: vec![None; file.lines_count(DiffSide::Modified)],
+        })
+        .collect::<Vec<_>>();
+    for (row_ix, row) in rows.iter().enumerate() {
+        let mut map = |file: usize, original: Option<usize>, modified: Option<usize>| {
+            if let Some(line) = original {
+                file_rows[file].original[line] = Some(row_ix);
+            }
+            if let Some(line) = modified {
+                file_rows[file].modified[line] = Some(row_ix);
+            }
+        };
+        match row {
+            DisplayRow::Code {
+                file,
+                original,
+                modified,
+                ..
+            } => map(*file as usize, decode_opt(*original), decode_opt(*modified)),
+            DisplayRow::Fold { file, start, end } => {
+                for pair in &files[*file as usize].pairs()[*start as usize..*end as usize] {
+                    map(*file as usize, pair.original(), pair.modified());
+                }
+            }
+            DisplayRow::File(_) | DisplayRow::Notice(_) | DisplayRow::Hunk { .. } => {}
+        }
+    }
+    file_rows
+}
+
+pub(crate) fn changed_groups(rows: &[DisplayRow]) -> Vec<usize> {
+    let changed = |row: &DisplayRow| matches!(row, DisplayRow::Code { changed: true, .. });
+    rows.iter()
+        .enumerate()
+        .filter_map(|(ix, row)| {
+            (changed(row)
+                && (ix == 0 || !changed(&rows[ix - 1]) || rows[ix - 1].file() != row.file()))
+            .then_some(ix)
+        })
+        .collect()
+}
+
+const SIDE_BIT: u64 = 1 << 40;
+const OFFSET_MASK: u64 = SIDE_BIT - 1;
+
+pub(crate) fn encode_key(file: usize, side: DiffSide, offset: usize) -> u64 {
+    ((file as u64) << 41)
+        | if side == DiffSide::Modified {
+            SIDE_BIT
+        } else {
+            0
+        }
+        | (offset as u64 & OFFSET_MASK)
+}
+
+pub(crate) fn decode_key(key: u64) -> (usize, DiffSide, usize) {
+    (
+        (key >> 41) as usize,
+        if key & SIDE_BIT == 0 {
+            DiffSide::Original
+        } else {
+            DiffSide::Modified
+        },
+        (key & OFFSET_MASK) as usize,
+    )
+}
+
+fn hunk_ends(document: &DiffFile) -> Vec<usize> {
+    let pairs = document.pairs();
+    let mut hunk_end = vec![pairs.len(); pairs.len()];
+    for hunk in document.hunks() {
+        hunk_end[hunk.pairs()].fill(hunk.pairs().end);
+    }
+    hunk_end
+}
+
+fn visible_pairs(
+    document: &DiffFile,
+    context: Option<usize>,
+    min_collapsed_lines: usize,
+    expanded: &[Range<usize>],
+) -> Vec<bool> {
+    let pairs = document.pairs();
+    let hunks = document.hunks();
+    let mut hunk_end = vec![pairs.len(); pairs.len()];
+    let mut hunk_start = vec![0; pairs.len()];
+    for hunk in hunks {
+        hunk_start[hunk.pairs()].fill(hunk.pairs().start);
+        hunk_end[hunk.pairs()].fill(hunk.pairs().end);
+    }
+    let mut boundaries = vec![0isize; pairs.len() + 1];
+    if let Some(context) = context {
+        let mut ix = 0;
+        while ix < pairs.len() {
+            if !pairs[ix].is_changed() {
+                ix += 1;
+                continue;
+            }
+            let start = ix;
+            while ix < pairs.len() && ix < hunk_end[start] && pairs[ix].is_changed() {
+                ix += 1;
+            }
+            boundaries[start.saturating_sub(context).max(hunk_start[start])] += 1;
+            boundaries[ix.saturating_add(context).min(hunk_end[start])] -= 1;
+        }
+    } else {
+        boundaries[0] += 1;
+        boundaries[pairs.len()] -= 1;
+    }
+    for range in expanded {
+        let start = range.start.min(pairs.len());
+        let end = range.end.min(pairs.len());
+        if start < end {
+            boundaries[start] += 1;
+            boundaries[end] -= 1;
+        }
+    }
+    let mut active = 0;
+    let mut visible = boundaries[..pairs.len()]
+        .iter()
+        .map(|boundary| {
+            active += boundary;
+            active > 0
+        })
+        .collect::<Vec<_>>();
+    let mut ix = 0;
+    while ix < pairs.len() {
+        if visible[ix] {
+            ix += 1;
+            continue;
+        }
+        let start = ix;
+        while ix < pairs.len() && ix < hunk_end[start] && !visible[ix] {
+            ix += 1;
+        }
+        if ix - start < min_collapsed_lines {
+            visible[start..ix].fill(true);
+        }
+    }
+    visible
+}
+
+fn project_file(
+    rows: &mut Vec<DisplayRow>,
+    file: usize,
+    document: &DiffFile,
+    mode: DiffMode,
+    context: Option<usize>,
+    min_collapsed_lines: usize,
+    expanded: &[Range<usize>],
+) {
+    let pairs = document.pairs();
+    let hunks = document.hunks();
+    let hunk_end = hunk_ends(document);
+    let visible = visible_pairs(document, context, min_collapsed_lines, expanded);
+    let mut hunk_ix = 0;
+    let mut ix = 0;
+    while ix < pairs.len() {
+        while let Some(hunk) = hunks.get(hunk_ix) {
+            if hunk.pairs().start != ix {
+                break;
+            }
+            rows.push(DisplayRow::hunk(file, hunk_ix));
+            hunk_ix += 1;
+        }
+        if !visible[ix] {
+            let start = ix;
+            while ix < pairs.len() && ix < hunk_end[start] && !visible[ix] {
+                ix += 1;
+            }
+            rows.push(DisplayRow::fold(file, start..ix));
+        } else if mode == DiffMode::Unified && pairs[ix].is_changed() {
+            let start = ix;
+            while ix < pairs.len() && ix < hunk_end[start] && pairs[ix].is_changed() {
+                ix += 1;
+            }
+            for pair in &pairs[start..ix] {
+                if let Some(original) = pair.original() {
+                    rows.push(DisplayRow::code(file, Some(original), None, true));
+                }
+            }
+            for pair in &pairs[start..ix] {
+                if let Some(modified) = pair.modified() {
+                    rows.push(DisplayRow::code(file, None, Some(modified), true));
+                }
+            }
+        } else {
+            let pair = pairs[ix];
+            rows.push(DisplayRow::code(
+                file,
+                pair.original(),
+                pair.modified(),
+                pair.is_changed(),
+            ));
+            ix += 1;
+        }
+    }
+}

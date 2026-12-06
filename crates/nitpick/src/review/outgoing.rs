@@ -87,7 +87,7 @@ impl Outbox {
 
     pub(super) fn lines(
         &self,
-    ) -> impl Iterator<Item = (u64, &gpui_component::diff::DiffLinePosition)> {
+    ) -> impl Iterator<Item = (u64, &ui_components::diff::DiffLinePosition)> {
         self.items.iter().filter_map(|item| match &item.target {
             ComposerTarget::Line(position) => Some((item.id, position)),
             _ => None,

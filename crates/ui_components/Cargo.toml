@@ -1,0 +1,21 @@
+[package]
+name = "ui_components"
+version.workspace = true
+edition.workspace = true
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+gpui.workspace = true
+gpui-base.workspace = true
+gpui-component = { workspace = true, features = ["tree-sitter"] }
+log.workspace = true
+ui_resources = { path = "../ui_resources" }
+similar = { version = "2.7", features = ["unicode"] }
+smallvec = "1"
+tree-sitter = "0.26"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+
+[lints]
+workspace = true

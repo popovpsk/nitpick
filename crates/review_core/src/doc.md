@@ -167,11 +167,11 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
 - `line_maps` walks hunks by their declared counts, so a removed line `--- x` or an added
   `+++ y` is never taken for a file header. `file_spans` cuts at every line starting with
   `diff --git `, which needs no hunk counts: a hunk body line always starts with a space,
-  `+`, `-` or `\`. Both yield one entry per `diff --git` header, as gpui-component's
-  `DiffFile::parse` yields one file; the caller checks that the `line_maps` and `file_spans`
-  counts match and that each section parses to one file.
-- `shown_block_starts` mirrors gpui-component's default folding (`visible_pairs` in its
-  `diff/state.rs`, private): a change shows `context` unchanged lines on each side, a
+  `+`, `-` or `\`. Both yield one entry per `diff --git` header, as
+  `ui_components::diff::DiffFile::parse` yields one file; the caller checks that the
+  `line_maps` and `file_spans` counts match and that each section parses to one file.
+- `shown_block_starts` mirrors `ui_components::diff`'s default folding (`visible_pairs` in
+  `ui_components/src/diff/state.rs`, private): a change shows `context` unchanged lines on each side, a
   removal on the other side counts as a change between two lines of this side, folds
   shorter than `min_folded` stay open, and lines the patch lacks (between short-context
   hunks) never show. Folds the user opens are not known here.
@@ -181,9 +181,9 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   first and last word (split at spaces, `.`, `_`, `-`; the local part of a bare e-mail),
   upper-cased, `?` when there is none. `tint_index` is FNV-1a of the id, so a commit keeps
   its color across files and launches.
-- `language_override` answers only for paths gpui-component's `detected_language` misses
+- `language_override` answers only for paths `ui_components::diff::detected_language` misses
   (it already knows `Makefile`, `.proto`, `.cs`, `.java`, …), so the two never disagree;
-  `None` keeps the component's detection. Names are gpui-component highlighter names; a
+  `None` keeps `ui_components::diff`'s detection. Names are `LanguageRegistry` highlighter names; a
   language whose grammar is not compiled in renders as plain text. File names are matched
   case-insensitively on the last path component, `/` or `\` separated.
 - `diff:<path>[#R120[-R135]]`, `L` for the old side, `R` for the new. `parse` normalizes a

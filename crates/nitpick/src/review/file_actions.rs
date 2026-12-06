@@ -8,11 +8,11 @@ use forge::ForgeKind;
 use git_repo::{Remote, Repo};
 use gpui::{App, AppContext as _, ClipboardItem, Context, Entity, SharedString, Task, actions};
 use gpui_component::{
-    diff::DiffSide,
     menu::{PopupMenu, PopupMenuItem},
     notification::Notification,
 };
 use review_core::{Change, FileStatus, LineKind};
+use ui_components::diff::DiffSide;
 
 use super::{ReviewSource, ReviewView};
 use crate::localization::tr;

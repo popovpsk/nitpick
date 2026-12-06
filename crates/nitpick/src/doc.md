@@ -10,7 +10,7 @@ settings.
 Not here: git (`git_repo`), running the assistant's agent CLIs (`agent`), the host clients (`forge` over `gitlab` and `github`; the app
 uses only `forge`), the tree / viewed / line-map model
 (`review_core`), token sealing (`secret_store`), icons and strings (`ui_resources`),
-packaging (`Cargo.toml` `[package.metadata.packager]`).
+the diff viewer component (`ui_components`), packaging (`Cargo.toml` `[package.metadata.packager]`).
 
 ## Files
 
@@ -196,9 +196,10 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   through `Theme::update`, which rebuilds gpui-component's Base layer (markdown code in
   comments follows), and they apply even when the saved theme no longer exists.
 
-- Shortcuts: modules no longer bind their own keys; `keymap::init` runs after every other
-  `init`, snapshots what gpui-component and the fixed bindings registered (`BaseKeymap`),
-  then `apply` clears the keymap and binds the snapshot plus `COMMANDS` with the user's
+- Shortcuts: modules no longer bind their own keys; `main.rs` calls `gpui_component::init`
+  and `ui_components::diff::init`, then `keymap::init` runs after every other `init`,
+  snapshots what gpui-component, `ui_components::diff` and the fixed bindings registered
+  (`BaseKeymap`), then `apply` clears the keymap and binds the snapshot plus `COMMANDS` with the user's
   overrides. It re-applies whenever `settings.keybindings` changes and resets the app menus,
   so tooltips (`tooltip_with_action`) and menu key equivalents follow at once. An override
   is the whole key list of one command (an empty list unbinds it); a list equal to the
@@ -215,8 +216,8 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   the same way, so no key ever ends up bound twice. Window commands refuse keys without ⌘,
   Ctrl or a function key, since they would fire while typing in any field; review handlers
   pass keys on (`cx.propagate`) while an input has focus, so a plain key there is safe. A key
-  also bound by gpui-component itself (the diff's arrows, `tab`) is flagged, since the deeper
-  built-in binding wins where that control has focus.
+  also bound by gpui-component or `ui_components::diff` itself (the diff's arrows, `tab`)
+  is flagged, since the deeper built-in binding wins where that control has focus.
 
 - Assistant page, four groups, five while the impact module is on (they expand in the sidebar
   like the other pages' groups): General (the enabled and auto-overview switches), Overview
@@ -312,7 +313,8 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   With an empty query the checked entry (the current repository or branch) is selected,
   otherwise the best match. Enter or click confirms; ⌘/Ctrl-Enter or ⌘/Ctrl-click confirms
   with `secondary`; Escape or a click outside closes.
-- Highlighting languages are gpui-component `tree-sitter-*` features in `Cargo.toml`. The SQL
+- Highlighting languages are gpui-component `tree-sitter-*` features in `Cargo.toml`, read
+  from gpui-component's `LanguageRegistry` by `ui_components::diff::highlight`. The SQL
   grammar (`tree-sitter-sequel`) requires `cc ~1.2.1`, so `Cargo.lock` keeps `cc` on 1.2.x;
   the grammar crates listed directly are there only for their highlight queries
   (`review/model_grammars.rs`) and must stay on the versions gpui-component resolves.

@@ -53,11 +53,11 @@ means and keeps the attachments (selections and comment threads) of the next que
   (`from_draft`), `overview_running` / `overview_checking`, `rebuild_card`, `render_card` (gist, accordion block rows with hover `ArrowUpRight` to open the group,
   hidden-file candidates).
 - `links.rs` — everything about `diff:` links without a GPU: `classify`, `resolve_file`,
-  `plan_link` (what a click does), the selection question (`selection_span`,
-  `can_link_selection`, `patch_sides` / `locate_selection` for a mouse text selection,
-  `PendingSelection`), the thread question (`PendingComment::new` from a `DiscussionView`),
-  `Pending` (either kind, with its readable marker and the agent's form), `attach`,
-  `numbered`, `compose_question`, `input_with_marker`; on `AgentPanel`: `ask`.
+  `plan_link` (what a click does), the selection question (`AskInputs`, `AskPlan`, `plan_ask`,
+  `selection_span`, `can_link_selection`, `PendingSelection`), the thread question
+  (`PendingComment::new` from a `DiscussionView`), `Pending` (either kind, with its readable
+  marker and the agent's form), `attach`, `numbered`, `compose_question`,
+  `input_with_marker`; on `AgentPanel`: `ask`.
 - `panel.rs` — `frame` (the animated, resizable frame `ReviewView` places in the body) and
   `Render for AgentPanel` (title with the compact agent switcher dropdown and the `RotateCcw`
   popover for "Rebuild the overview" and "Reset conversation", outdated-overview banner, the
@@ -443,32 +443,23 @@ means and keeps the attachments (selections and comment threads) of the next que
   `agent.enabled`; the diff had no context menu before, and the file name's menu is another
   one). With no selection it only opens the panel and focuses the input.
 - The selection is captured when the menu opens, not when the item is clicked
-  (`ReviewView::capture_selection`: the gutter range, the selected text, the hovered line, the
-  shown file). Clicking a menu item is a left press in the window, and the window's text
+  (`ReviewView::capture_selection`: the gutter range, the text-selection source range, and the
+  selected text). Clicking a menu item is a left press in the window, and the window's text
   selection layer clears the selection on every left press that is not on a region marked to
-  keep it, so by the time the click handler ran, the selected text was already empty. That
-  emptiness was the cause of "Ask the assistant" inserting nothing after a mouse selection;
-  the key has no click and was never affected.
+  keep it, so by the time the click handler ran, the selected text was already empty. The input
+  is focused after the menu has closed (the menu restores the previous focus when it dismisses).
 - Where the selection comes from: a gutter (line number) gesture gives a line range directly
-  (`DiffState::selected_lines`). An ordinary mouse text selection clears that range and the
-  diff exposes only its text (`selected_text`), so file, side and lines are found by locating
-  that text in the file's patch section (`patch_sides` splits it into an old and a new side with
-  line numbers, `locate_selection` finds the text as a substring across line breaks, counting
-  lines once as it scans). The search runs on the background executor over a copy of the
-  section and its result is applied only if no newer ask was made (`ask_generation`). The file
-  is the hovered line's, else the shown one. `plan_ask` is the whole decision: no selected text
-  only opens the panel; a single-commit view refuses with a notification (its line numbers are
-  another version's); a text that is not
-  found in the patch still asks, with a link to the file alone (`diff:path`, which a click
-  follows by opening the file) and the selected text in the question exactly as for a located
-  one. Every branch logs its reason at debug level ("ask the assistant: ..."). Several matches
-  (a repeated `}`) are resolved by the hovered line captured with the selection: same side
-  first, then the nearest line; with no hover the first match wins, new side before old.
-  Limits: the text is matched, not the pointer, so a repeated text can link another
-  occurrence (the agent still gets the selected text in full); a selection that crosses from
-  one side to the other in the unified view has no text from the diff, so only the panel
-  opens. The input is focused after the menu has closed (the menu restores the previous focus
-  when it dismisses).
+  (`DiffState::selected_lines`). An ordinary mouse text selection computes both its text
+  (`DiffState::selected_text`) and its exact file, side, and 1-based line range
+  (`DiffState::selected_source_range`) synchronously from the same `selection` handle whenever
+  the selection stays within one side of one file (including unified selections onto context
+  lines resolved via `unified_counterpart`). `plan_ask` is the whole decision: when a gutter
+  range or a non-blank text selection's `selected_source_range` is present, it attaches that
+  exact range (`AskPlan::Attach` or `AskPlan::Refuse` in a single-commit view); otherwise
+  (`AskPlan::OpenOnly`) only the panel opens. Every branch logs its reason at debug level
+  ("ask the assistant: ..."). A selection that crosses between removed and added lines in
+  unified view or crosses files has no `selected_text` or `selected_source_range`, so only the
+  panel opens.
 - `ask` closes an open sheet first, and only when one is open, since closing also clears the
   window's text selection, a diff selection included (the comments sheet's Ask, the key while
   a sheet is open):
@@ -509,8 +500,7 @@ means and keeps the attachments (selections and comment threads) of the next que
   thread (`PendingComment`: id, resolved, the position from `thread_position` as the brief has
   it, every note's name, username, `created_at` and body) goes to `AgentPanel::ask` as the
   pending attachment and its short marker goes into the input, exactly as a selection's does.
-  It bumps `ask_generation` like any ask, so a selection search still running cannot drop
-  in after it. Threads and selections share the attachment list above. The single-commit
+  Threads and selections share the attachment list above. The single-commit
   view does not refuse it, since a thread's position is the forge's, not a line number of the
   shown version.
 

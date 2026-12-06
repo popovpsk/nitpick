@@ -5,10 +5,10 @@ use gpui::{
 use gpui_component::{
     ActiveTheme as _, Icon, Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
-    diff::DiffLinePosition,
     tooltip::Tooltip,
 };
 use review_core::{Change, ViewedStore, run_fingerprint};
+use ui_components::diff::DiffLinePosition;
 use ui_resources::Icons;
 
 use super::ReviewView;
@@ -393,7 +393,8 @@ impl ReviewView {
         };
         self.shown_runs = wanted;
         self.sync_diff_mode(cx);
-        self.set_diff_files(diff_file.into_iter().collect(), cx);
+        self.diff
+            .update(cx, |state, cx| state.set_files(diff_file, cx));
     }
 
     pub(super) fn sync_scope(&mut self, cx: &mut Context<Self>) -> bool {

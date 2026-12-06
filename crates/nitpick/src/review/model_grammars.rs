@@ -1,11 +1,6 @@
-use std::ops::Range;
-use std::sync::{Arc, Once};
+use std::sync::Once;
 
-use gpui::HighlightStyle;
-use gpui_component::Rope;
-use gpui_component::highlighter::{
-    GrammarConfig, HighlightTheme, LanguageRegistry, SyntaxHighlighter,
-};
+use gpui_component::highlighter::{GrammarConfig, LanguageRegistry};
 
 const PROTO_HIGHLIGHTS: &str = include_str!("../../queries/proto/highlights.scm");
 const GRAPHQL_HIGHLIGHTS: &str = include_str!("../../queries/graphql/highlights.scm");
@@ -50,18 +45,4 @@ fn set_highlights(language: &str, highlights: &str) {
     };
     config.highlights = highlights.to_string().into();
     registry.register(language, &config);
-}
-
-pub fn needs_injections(language: &str) -> bool {
-    language == "vue"
-}
-
-pub fn injecting_highlighter(
-    theme: Arc<HighlightTheme>,
-) -> impl Fn(&str, &str) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync + 'static {
-    move |language, text| {
-        let mut highlighter = SyntaxHighlighter::new(language);
-        highlighter.update(None, &Rope::from(text), None);
-        highlighter.styles(&(0..text.len()), &*theme)
-    }
 }

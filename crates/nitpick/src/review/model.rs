@@ -8,8 +8,8 @@ use anyhow::{Context as _, anyhow};
 use forge::ForgeKind;
 use git_repo::{ChangeStatus, ChangedFile, Comparison, DiffOptions, Repo};
 use gpui::SharedString;
-use gpui_component::diff::{DiffFile, DiffParseOptions};
 use review_core::{Change, FileStatus, FileTree, LineMap, MovedBlock, TreeFile};
+use ui_components::diff::{DiffFile, DiffParseOptions};
 
 const FULL_CONTEXT: u32 = 1_000_000;
 const SHORT_CONTEXT: u32 = 3;

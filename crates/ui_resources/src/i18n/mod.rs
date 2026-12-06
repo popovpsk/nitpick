@@ -584,6 +584,29 @@ pub struct Strings {
     pub label_color_blue: SharedString,
     pub label_color_magenta: SharedString,
     pub label_color_gray: SharedString,
+    pub diff_viewer_t: SharedString,
+    pub diff_viewer_files_t: SharedString,
+    pub diff_expand_below_t: SharedString,
+    pub diff_expand_above_t: SharedString,
+    pub diff_unchanged_lines_t: SharedString,
+    pub diff_expand_lines_t: SharedString,
+    pub diff_added_file: SharedString,
+    pub diff_deleted_file: SharedString,
+    pub diff_renamed_file: SharedString,
+    pub diff_copied_file: SharedString,
+    pub diff_expand_file_t: SharedString,
+    pub diff_collapse_file_t: SharedString,
+    pub diff_no_changes: SharedString,
+    pub diff_binary_changes: SharedString,
+    pub diff_no_text_changes: SharedString,
+    pub diff_empty_file: SharedString,
+    pub diff_original: SharedString,
+    pub diff_modified: SharedString,
+    pub diff_select_line_t: SharedString,
+    pub diff_removed_line_t: SharedString,
+    pub diff_added_line_t: SharedString,
+    pub diff_source_line_t: SharedString,
+    pub diff_no_newline: SharedString,
 }
 
 fn fill(template: &str, args: &[&str]) -> String {
@@ -865,6 +888,54 @@ impl Strings {
             plural(&self.overview_marker_t, blocks as u64)
         }
     }
+
+    pub fn diff_viewer(&self, name: &str) -> String {
+        fill(&self.diff_viewer_t, &[name])
+    }
+
+    pub fn diff_viewer_files(&self, count: usize) -> String {
+        plural(&self.diff_viewer_files_t, count as u64)
+    }
+
+    pub fn diff_expand_below(&self, count: usize) -> String {
+        plural(&self.diff_expand_below_t, count as u64)
+    }
+
+    pub fn diff_expand_above(&self, count: usize) -> String {
+        plural(&self.diff_expand_above_t, count as u64)
+    }
+
+    pub fn diff_unchanged_lines(&self, count: usize) -> String {
+        plural(&self.diff_unchanged_lines_t, count as u64)
+    }
+
+    pub fn diff_expand_lines(&self, count: usize) -> String {
+        plural(&self.diff_expand_lines_t, count as u64)
+    }
+
+    pub fn diff_expand_file(&self, name: &str) -> String {
+        fill(&self.diff_expand_file_t, &[name])
+    }
+
+    pub fn diff_collapse_file(&self, name: &str) -> String {
+        fill(&self.diff_collapse_file_t, &[name])
+    }
+
+    pub fn diff_select_line(&self, side: &str, line: usize) -> String {
+        fill(&self.diff_select_line_t, &[side, &line.to_string()])
+    }
+
+    pub fn diff_removed_line(&self, side: &str, line: usize) -> String {
+        fill(&self.diff_removed_line_t, &[side, &line.to_string()])
+    }
+
+    pub fn diff_added_line(&self, side: &str, line: usize) -> String {
+        fill(&self.diff_added_line_t, &[side, &line.to_string()])
+    }
+
+    pub fn diff_source_line(&self, side: &str, line: usize) -> String {
+        fill(&self.diff_source_line_t, &[side, &line.to_string()])
+    }
 }
 
 fn plural(template: &str, count: u64) -> String {
@@ -1077,6 +1148,9 @@ mod tests {
                 &s.moved_from_t,
                 &s.moved_to_lines_t,
                 &s.moved_from_lines_t,
+                &s.diff_viewer_t,
+                &s.diff_expand_file_t,
+                &s.diff_collapse_file_t,
             ] {
                 assert_eq!(template.matches("{}").count(), 1, "{lang:?}: {template}");
             }
@@ -1091,6 +1165,11 @@ mod tests {
                 &s.overview_hide_t,
                 &s.overview_marker_t,
                 &s.worktree_changed_t,
+                &s.diff_viewer_files_t,
+                &s.diff_expand_below_t,
+                &s.diff_expand_above_t,
+                &s.diff_unchanged_lines_t,
+                &s.diff_expand_lines_t,
             ] {
                 let forms: Vec<&str> = template.split('|').collect();
                 assert!(matches!(forms.len(), 2 | 3), "{lang:?}: {template}");
@@ -1103,9 +1182,107 @@ mod tests {
                 &s.progress_blocks_t,
                 &s.progress_files_t,
                 &s.progress_changes_t,
+                &s.diff_select_line_t,
+                &s.diff_removed_line_t,
+                &s.diff_added_line_t,
+                &s.diff_source_line_t,
             ] {
                 assert_eq!(template.matches("{}").count(), 2, "{lang:?}: {template}");
             }
         }
+    }
+
+    #[test]
+    fn diff_strings_format_and_pluralize() {
+        let en = Lang::En.strings();
+        let ru = Lang::Ru.strings();
+
+        for template in [
+            &en.diff_viewer_files_t,
+            &en.diff_expand_below_t,
+            &en.diff_expand_above_t,
+            &en.diff_unchanged_lines_t,
+            &en.diff_expand_lines_t,
+        ] {
+            assert_eq!(template.split('|').count(), 2, "En: {template}");
+        }
+        for template in [
+            &ru.diff_viewer_files_t,
+            &ru.diff_expand_below_t,
+            &ru.diff_expand_above_t,
+            &ru.diff_unchanged_lines_t,
+            &ru.diff_expand_lines_t,
+        ] {
+            assert_eq!(template.split('|').count(), 3, "Ru: {template}");
+        }
+
+        assert_eq!(en.diff_viewer("main.rs"), "Diff for main.rs");
+        assert_eq!(ru.diff_viewer("main.rs"), "Изменения в main.rs");
+        assert_eq!(en.diff_expand_file("main.rs"), "Expand main.rs");
+        assert_eq!(ru.diff_expand_file("main.rs"), "Развернуть main.rs");
+        assert_eq!(en.diff_collapse_file("main.rs"), "Collapse main.rs");
+        assert_eq!(ru.diff_collapse_file("main.rs"), "Свернуть main.rs");
+
+        assert_eq!(en.diff_viewer_files(1), "Diff for 1 file");
+        assert_eq!(en.diff_viewer_files(2), "Diff for 2 files");
+        assert_eq!(ru.diff_viewer_files(1), "Изменения в 1 файле");
+        assert_eq!(ru.diff_viewer_files(2), "Изменения в 2 файлах");
+        assert_eq!(ru.diff_viewer_files(5), "Изменения в 5 файлах");
+        assert_eq!(ru.diff_viewer_files(21), "Изменения в 21 файле");
+
+        assert_eq!(en.diff_expand_below(1), "Show 1 line below");
+        assert_eq!(en.diff_expand_below(3), "Show 3 lines below");
+        assert_eq!(ru.diff_expand_below(1), "Показать 1 строку ниже");
+        assert_eq!(ru.diff_expand_below(2), "Показать 2 строки ниже");
+        assert_eq!(ru.diff_expand_below(5), "Показать 5 строк ниже");
+        assert_eq!(ru.diff_expand_below(11), "Показать 11 строк ниже");
+
+        assert_eq!(en.diff_expand_above(1), "Show 1 line above");
+        assert_eq!(en.diff_expand_above(4), "Show 4 lines above");
+        assert_eq!(ru.diff_expand_above(1), "Показать 1 строку выше");
+        assert_eq!(ru.diff_expand_above(3), "Показать 3 строки выше");
+        assert_eq!(ru.diff_expand_above(14), "Показать 14 строк выше");
+
+        assert_eq!(en.diff_unchanged_lines(1), "1 unchanged line");
+        assert_eq!(en.diff_unchanged_lines(20), "20 unchanged lines");
+        assert_eq!(ru.diff_unchanged_lines(1), "1 неизменённая строка");
+        assert_eq!(ru.diff_unchanged_lines(2), "2 неизменённые строки");
+        assert_eq!(ru.diff_unchanged_lines(5), "5 неизменённых строк");
+
+        assert_eq!(en.diff_expand_lines(1), "Expand 1 unchanged line");
+        assert_eq!(en.diff_expand_lines(8), "Expand 8 unchanged lines");
+        assert_eq!(ru.diff_expand_lines(1), "Развернуть 1 неизменённую строку");
+        assert_eq!(ru.diff_expand_lines(2), "Развернуть 2 неизменённые строки");
+        assert_eq!(ru.diff_expand_lines(5), "Развернуть 5 неизменённых строк");
+
+        assert_eq!(
+            en.diff_select_line(&en.diff_original, 10),
+            "Select Original line 10"
+        );
+        assert_eq!(
+            ru.diff_select_line(&ru.diff_original, 10),
+            "Выбрать: Исходная строка 10"
+        );
+        assert_eq!(
+            en.diff_removed_line(&en.diff_original, 12),
+            "Original line 12, removed"
+        );
+        assert_eq!(
+            ru.diff_removed_line(&ru.diff_original, 12),
+            "Исходная строка 12, удалена"
+        );
+        assert_eq!(
+            en.diff_added_line(&en.diff_modified, 15),
+            "Modified line 15, added"
+        );
+        assert_eq!(
+            ru.diff_added_line(&ru.diff_modified, 15),
+            "Изменённая строка 15, добавлена"
+        );
+        assert_eq!(en.diff_source_line(&en.diff_modified, 7), "Modified line 7");
+        assert_eq!(
+            ru.diff_source_line(&ru.diff_modified, 7),
+            "Изменённая строка 7"
+        );
     }
 }

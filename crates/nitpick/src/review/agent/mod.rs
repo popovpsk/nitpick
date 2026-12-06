@@ -34,8 +34,7 @@ use crate::settings_store::{SettingsStore, clamp_agent_panel_width, settings, up
 
 pub(super) use context::{ReviewContext, from_view, review_head, review_key};
 pub(super) use links::{
-    AskInputs, AskPlan, LinkPlan, Pending, PendingComment, PendingSelection, locate_selection,
-    patch_sides, plan_ask, plan_link,
+    AskInputs, AskPlan, LinkPlan, Pending, PendingComment, PendingSelection, plan_ask, plan_link,
 };
 pub(super) use messages::guard_links;
 pub(super) use panel::frame;

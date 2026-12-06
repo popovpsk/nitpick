@@ -16,7 +16,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 
 - `mod.rs` — `ReviewView`: loading (`load_review`), installing results, viewed marks and their
   save, tree selection and collapse state, file navigation, pull, discussions and the comment
-  composer; actions and key bindings.
+  composer, pre-indexed diff caches (`annotations`, `diff_decorations`, `gutter_cache`);
+  actions and key bindings.
 - `model.rs` — `ReviewSource`, `LoadedReview`, `ReviewFile` (with both blob ids), `build` (the range's commits,
   optionally narrowed to one of them; changed files + full context patch, kept as text with
   each file's section (`review_core::file_spans`); line maps (plus the shown patch's map
@@ -26,19 +27,15 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   by `review_core::sub_patch`), `ReviewFile::run_keys` (each run's content key),
   `MrContext` / `MrRefs`, `forge_remote` / `ForgeRemote`, `resolve_mr_refs`,
   `comparison_for_mr`.
-- `model_grammars.rs` — `register_highlight_queries`: highlight queries for grammars
-  gpui-component links without one (C#, Swift, CMake from their grammar crates; C++ as
-  the C++ query plus C's; proto and GraphQL from `../../queries/*/highlights.scm`), and the
-  `vue` language gpui-component lacks (`tree-sitter-vue-next` with our own
-  `../../queries/vue/` queries: the crate's are nvim-treesitter's, with `inherits` and
-  `lua-match` predicates the component's highlighter does not run). `<script>` and every
-  template expression (`{{ }}`, directive values) are injected as TypeScript, which also
-  parses plain JS, since a query cannot say "no `lang` attribute"; `<style>` as CSS.
-  `needs_injections` / `injecting_highlighter`: the `Diff`'s own highlighter skips injected
-  languages, so a Vue file is highlighted through `SyntaxHighlighter::styles` instead (a
-  fresh highlighter per hunk: reusing one would parse against a tree from other text).
-- `model_tests.rs` — the whole pipeline on a throwaway repository; every enabled language
-  produces syntax colors.
+- `model_grammars.rs` — `register_highlight_queries`: highlight queries registered into
+  `LanguageRegistry::singleton()` for grammars `gpui-component` links without one (C#, Swift,
+  CMake from their grammar crates; C++ as the C++ query plus C's; proto and GraphQL from
+  `../../queries/*/highlights.scm`), and the `vue` language (`tree-sitter-vue-next` with our
+  own `../../queries/vue/` queries, since the crate's use `inherits` and `lua-match` predicates).
+  `<script>` and template expressions (`{{ }}`, directive values) inject TypeScript; `<style>`
+  injects CSS. `ui_components::diff::highlight` executes these injections natively.
+- `model_tests.rs` — the whole pipeline on a throwaway repository; every enabled language and
+  Vue SFC injection block produces syntax colors through `ui_components::diff::highlight`.
 - `viewed.rs` — `SharedViewed`: one `ViewedStore` entity per repository for the whole app,
   filled from `app_db` in the background (`is_loaded` reports whether that load landed); each mark is written to the database at once.
 - `tree_panel.rs` — the file tree panel (precomputed `TreeRow`s in a `uniform_list`, or in a
@@ -77,8 +74,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   a viewed-marks change and a hidden-files change. A single-commit view is skipped, so the
   assistant always describes the whole review. The other direction lives in `mod.rs`:
   `open_diff_link` (the `OpenDiffLink` action a click on a `diff:` link dispatches),
-  and `ask_agent` / `ask_agent_at` (`AskAgent` and the diff area's "Ask the assistant" menu
-  item, which read the diff's selected lines, or locate its selected text in the patch).
+  and `ask_agent` (`AskAgent` and the diff area's "Ask the assistant" menu item, which read
+  `DiffState::selected_lines` or `DiffState::selected_source_range`).
 - `branch_picker.rs` — `BranchPickers`: one fuzzy `Picker` per side of a branch review, the
   branch list loaded when one opens, and the pick → `ReviewEvent::Open`.
 - `worktree_picker.rs` — `WorktreePicker`: the review header's fuzzy worktree switcher for
@@ -396,13 +393,12 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   default) and anchoring scroll via `review_core::FeedFocus`. Manual chevron/header collapse
   toggles folding without triggering `auto_mark_viewed`, and passive scroll avoids
   auto-collapsing viewed files.
-- Diff highlighting: `set_diff_files` installs `injecting_highlighter` on the `DiffState`
-  while the shown file needs injections (Vue) and clears it otherwise, so every other
-  language keeps the component's highlighter, whose colors resolve at paint. Its styles are
-  fixed when computed, so a `Theme` change (theme, syntax palette, preview) installs it again
-  with the new `highlight_theme`. The patch has full context, so a file side is one hunk and
-  `<script>` reaches its tag; in the 3-line fallback for huge reviews a hunk inside
-  `<script>` is parsed as template text.
+- Diff highlighting: `ui_components::diff` highlights every language (Vue injections
+  included) via `ui_components::diff::highlight` against `LanguageRegistry::singleton()` with
+  globally cached queries, and resolves styles dynamically from `cx.theme().highlight_theme`
+  at paint time without re-parsing on theme or syntax-palette switches. The patch has full
+  context, so a file side is one hunk and `<script>` reaches its tag; in the 3-line fallback
+  for huge reviews a hunk inside `<script>` is parsed as template text.
 - The file toolbar, left to right: tree toggle (at the right end instead when the tree is on
   the right, so it sits next to the panel it opens), previous/next change, previous/next file
   (`PreviousFile`/`NextFile`, disabled without a visible neighbour), `n / m` in tree order,
@@ -625,7 +621,7 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   second press opens the neighbouring file in tree order, at its first (or last) change; a
   manual scroll or another jump disarms it. No wrap-around after the last file. Opening a
   file any other way resets the cursor. The viewport position itself is private to
-  gpui-component's `DiffState`, hence the cursor and the scroll detection.
+  `ui_components::diff::DiffState`, hence the cursor and the scroll detection.
 - Auto-mark (`auto_mark_viewed`): leaving a file for another marks it viewed if it was shown
   for at least `AUTO_MARK_DWELL` (0.5 s); each decision is logged at debug level, so running through the tree with j/k marks nothing,
   and unless the user unmarked it by hand (`kept_unviewed`, keyed by path + run fingerprint,
@@ -740,19 +736,24 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - Starting a line comment (`can_comment_lines`): no `on_add_annotation` button (it trails
   the pointer over the code and is lost when a press clears the selection it hangs on).
   Instead the hovered line gets one gutter marker (`comment_marker`, set by
-  `set_hovered_line` when the hovered line changes, which then redraws): a faint comment icon
-  in the marker lane, right of the line number (the lane is the only slot the component
-  offers), no fill; a click opens the composer. The icon shows only while the pointer is on
+  `set_hovered_line` only when the hovered `comment_marker` position changes, which then
+  redraws): a faint comment icon in the marker lane, right of the line number (the lane is the
+  only slot the component offers), no fill; a click opens the composer. The icon shows only
+  while the pointer is on the row's left padding, line numbers or lane, not over the code:
   the row's left padding, line numbers or lane, not over the code: the marker spans that
   strip with a transparent group element (`comment_hot_zone` repeats the component's gutter
   geometry, sized for at least `GUTTER_DIGITS` digits since the file's widest number is not exposed; it takes no input, so line-number
   presses still reach the gutter) and the icon is drawn on that group's hover. The marker
-  itself stays on the hovered line, so the lane is never empty when the icon is wanted. Not a marker per line: the component rebuilds
-  its marker map from the list on every frame. A `COMMENT_LANE` marker at line 0 (no such
-  row) keeps the lane while nothing is hovered, so the code does not shift under the
-  pointer. Gutter markers order as blame, then moved-code jump markers, then the hover comment
-  icon, so blame chips win when enabled and moved markers stay clickable on each block's first line.
-  Lines GitHub
+  itself stays on the hovered line, so the lane is never empty when the icon is wanted.
+  `sync_gutter_markers` rebuilds the pre-indexed `DiffGutterMarkers` only when blame marks,
+  split/unified mode, moved markers, hovered `comment_marker`, or `comment_lane` change (never
+  per frame); `annotations` (`DiffAnnotations`) and `diff_decorations` (`DiffDecorations`,
+  moved-code before Find hits via `rebuild_diff_decorations`) are likewise pre-indexed when
+  their inputs or the theme change so `render_diff` passes O(1) `Rc` clones. A `COMMENT_LANE`
+  marker at line 0 (no such row) keeps the lane while nothing is hovered, so the code does not
+  shift under the pointer. Gutter markers order as blame, then moved-code jump markers, then
+  the hover comment icon, then the lane spacer, so blame chips win when enabled and moved
+  markers stay clickable on each block's first line. Lines GitHub
   would reject (`line_commentable`) get no icon, and a click on their number explains the
   3-line rule in an info notice.
   A line-number gesture opens the composer when the mouse is released: `SelectionStarted`
@@ -825,8 +826,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   tooltip shows author, relative date (computed when it opens), short id and summary. While
   blame is on, the lane stays even before results arrive or when there are none (a
   placeholder marker on no line), so the code does not shift sideways on every file switch.
-  Markers and chip data are built when a result lands; render only clones the marker list
-  the component's builder takes and looks a chip up by binary search.
+  Markers and chip data are built when a result lands; `sync_gutter_markers` merges them into
+  `DiffGutterMarkers` only when inputs change, so `render_diff` clones the cached container in
+  O(1) and looks a chip up by binary search.
 - With "ignore whitespace", line maps come from a second patch without `-w`, matched by path,
   so comment positions follow the host's real diff rather than the whitespace-blind one;
   `ReviewFile::display_map` keeps the shown patch's map (`shown_map`), from which `changes`
@@ -859,8 +861,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   linked in the single-commit view (`agent/doc.md`). The
   diff area has a context menu with that one item while the assistant is enabled (the selection
   is captured when it opens, because a click on the item clears the text selection); the hover
-  callback that tracks the hovered line therefore runs without comments too, and only asks for
-  a re-render when it moves the comment marker.
+  callback tracks the hovered line for comments, Find anchor and all-files hover fallback, and
+  only asks for a re-render when it moves the comment marker.
 - Approve button (left of the refresh button): "Approve" (with the count when others
   approved), "Approved" in the success style once the user approved (a click withdraws on
   GitLab), or just the count when the user can't approve (their own request); hidden when
@@ -1064,8 +1066,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   and the sticky header also carry a per-file "Viewed" control alongside the toolbar button.
 - One commit is a view of the same review (the header's commits button), not a separate
   review kind; it is never persisted and disables line comments.
-- Find in file tints whole lines, not the matched text, since the `Diff` exposes line
-  decorations only; nothing in gpui-component is patched.
+- Find in file tints whole lines via `DiffDecoration`, pre-indexed after moved-code highlights
+  in `diff_decorations`.
 - "Unviewed" is a toggle the reviewer turns on, not the default view of a changed
   file, and it never marks anything. It filters the review's own diff to the runs not viewed
   yet rather than diffing two versions of the file, so it shares the review's line numbers,
@@ -1104,3 +1106,5 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   after the reload; nothing is inserted from the host's answer directly.
 - Comment images load, with the token only for the forge's upload paths; external images
   load too (the address is the comment author's choice, as in the host's web page).
+- `ui_components::diff` runs tree-sitter injections for all languages that ship
+  `injections.scm` queries, not only Vue.

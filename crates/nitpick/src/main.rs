@@ -100,6 +100,7 @@ fn main() {
         settings_store::restrict_to_owner(&settings_store::app_dir(dirs::config_dir()));
 
         gpui_component::init(cx);
+        ui_components::diff::init(cx);
         cx.set_global(settings_store::SettingsStore::load());
         db::init(cx);
         settings_store::observe_theme_for_syntax_colors(cx);

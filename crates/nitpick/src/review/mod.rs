@@ -42,17 +42,16 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme as _, Theme, WindowExt as _,
-    diff::{
-        DiffAnnotation, DiffDecoration, DiffEvent, DiffFile, DiffGutterMarker, DiffLinePosition,
-        DiffLineRange, DiffMode, DiffSide, DiffState,
-    },
-    highlighter::HighlightTheme,
     input::{InputEvent, TextareaState},
     notification::Notification,
 };
 use review_core::{
     DiffLink, FileStatus, FileTree, HideRules, LineKind, MovedBlock, Progress, SectionRow, Side,
     TreeShape, diff_link,
+};
+use ui_components::diff::{
+    DiffAnnotation, DiffAnnotations, DiffDecoration, DiffDecorations, DiffEvent, DiffGutterMarker,
+    DiffGutterMarkers, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState,
 };
 
 use crate::localization::tr;
@@ -109,7 +108,7 @@ pub struct OpenDiffLink {
 }
 
 pub(super) const COMMENT_MARKER: &str = "comment-line";
-pub(super) const COMMENT_LANE: &str = "comment-lane";
+const COMMENT_LANE: &str = "comment-lane";
 pub(super) const MOVED_FROM_MARKER: &str = "moved-from";
 pub(super) const MOVED_TO_MARKER: &str = "moved-to";
 const HOVER_SWAP_WINDOW: Duration = Duration::from_millis(2);
@@ -329,9 +328,18 @@ impl DiscussionView {
 #[derive(Clone)]
 pub(super) struct AskCapture {
     gutter: Option<DiffLineRange>,
+    source: Option<DiffLineRange>,
     text: String,
-    hovered: Option<DiffLinePosition>,
-    current: Option<usize>,
+}
+
+#[derive(Default)]
+struct GutterMarkersCache {
+    markers: DiffGutterMarkers,
+    blame: Option<Rc<blame::BlameMarks>>,
+    split_mode: bool,
+    moved: Rc<Vec<DiffGutterMarker>>,
+    comment_marker: Option<DiffLinePosition>,
+    comment_lane: Option<SharedString>,
 }
 
 pub enum ReviewEvent {
@@ -390,7 +398,9 @@ pub struct ReviewView {
     rows: Rc<Vec<TreeRow>>,
     selected_row: Option<usize>,
     current_file: Option<usize>,
-    annotations: Rc<Vec<DiffAnnotation>>,
+    annotations: DiffAnnotations,
+    diff_decorations: DiffDecorations,
+    gutter_cache: GutterMarkersCache,
     moved_enabled: bool,
     moved_blocks: Option<Rc<Vec<MovedBlock>>>,
     moved_generation: u64,
@@ -416,7 +426,6 @@ pub struct ReviewView {
     _cross_hint_clear: Task<()>,
     shown_at: Option<Instant>,
     installed_whitespace: bool,
-    diff_injections: Option<Arc<HighlightTheme>>,
     tree_visible: bool,
     tree_closing: bool,
     tree_toggles: usize,
@@ -436,8 +445,6 @@ pub struct ReviewView {
     whole_file: bool,
     shown_runs: Option<Vec<usize>>,
     pending_link: Option<DiffLink>,
-    ask_generation: u64,
-    _ask: Task<()>,
     search_opens: usize,
     busy: Option<Busy>,
     _tree_close: Task<()>,
@@ -499,9 +506,9 @@ impl ReviewView {
         let viewed_sync = cx.observe(&viewed_store, |this, _, cx| this.sync_viewed(cx));
         let settings_sync = cx.observe_global::<SettingsStore>(|this, cx| this.apply_settings(cx));
         let theme_sync = cx.observe_global::<Theme>(|this, cx| {
-            this.sync_diff_highlighter(cx);
             this.restyle_markdown(cx);
             this.rebuild_moved_decorations(cx);
+            this.refresh_find_view(cx);
         });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -579,7 +586,9 @@ impl ReviewView {
             rows: Rc::default(),
             selected_row: None,
             current_file: None,
-            annotations: Rc::default(),
+            annotations: DiffAnnotations::default(),
+            diff_decorations: DiffDecorations::default(),
+            gutter_cache: GutterMarkersCache::default(),
             moved_enabled: settings(cx).show_moved_code,
             moved_blocks: None,
             moved_generation: 0,
@@ -605,7 +614,6 @@ impl ReviewView {
             _cross_hint_clear: Task::ready(()),
             shown_at: None,
             installed_whitespace: settings(cx).ignore_whitespace,
-            diff_injections: None,
             tree_visible: true,
             tree_closing: false,
             tree_toggles: 0,
@@ -629,8 +637,6 @@ impl ReviewView {
             whole_file: false,
             shown_runs: None,
             pending_link: None,
-            ask_generation: 0,
-            _ask: Task::ready(()),
             search_opens: 0,
             busy: None,
             _tree_close: Task::ready(()),
@@ -1254,8 +1260,7 @@ impl ReviewView {
                 self.rebuild_moved(cx);
             } else {
                 self.moved_task = None;
-                self.moved_markers = Rc::default();
-                self.moved_decorations = Rc::default();
+                self.clear_moved();
             }
         }
         self.sync_markdown_setting(cx);
@@ -2560,11 +2565,15 @@ impl ReviewView {
 
     pub(super) fn capture_selection(&self, cx: &App) -> AskCapture {
         let diff = self.diff.read(cx);
+        let gutter = diff.selected_lines();
+        let text = diff.selected_text(cx);
+        let source = (gutter.is_none() && !text.is_empty())
+            .then(|| diff.selected_source_range(cx))
+            .flatten();
         AskCapture {
-            gutter: diff.selected_lines(),
-            text: diff.selected_text(cx),
-            hovered: self.hovered_line.clone(),
-            current: self.current_file,
+            gutter,
+            source,
+            text,
         }
     }
 
@@ -2577,9 +2586,6 @@ impl ReviewView {
         if !settings(cx).agent.enabled || !matches!(self.load_state, LoadState::Ready) {
             return;
         }
-        self.ask_generation += 1;
-        let generation = self.ask_generation;
-        self._ask = Task::ready(());
         let side_of = |side: DiffSide| match side {
             DiffSide::Modified => Side::New,
             DiffSide::Original => Side::Old,
@@ -2590,7 +2596,8 @@ impl ReviewView {
                 .update(cx, |panel, cx| panel.ask(None, window, cx));
             return;
         };
-        let gutter = capture.gutter.as_ref().and_then(|range| {
+        let resolve_range = |range: Option<&DiffLineRange>| {
+            let range = range?;
             let file = review.file_index(range.path().as_str())?;
             Some((
                 file,
@@ -2599,16 +2606,11 @@ impl ReviewView {
                 side_of(range.end_side()),
                 u32::try_from(range.end()).ok()?,
             ))
-        });
-        let text_file = capture
-            .hovered
-            .as_ref()
-            .and_then(|at| review.file_index(at.path().as_str()))
-            .or(capture.current);
+        };
         let inputs = agent::AskInputs {
-            gutter,
+            gutter: resolve_range(capture.gutter.as_ref()),
+            source: resolve_range(capture.source.as_ref()),
             has_text: !capture.text.trim().is_empty(),
-            text_file,
             commit_view: self.commit.is_some(),
         };
         match agent::plan_ask(&inputs) {
@@ -2632,56 +2634,13 @@ impl ReviewView {
                 );
                 self.attach_selection(file, range, &capture.text, window, cx);
             }
-            agent::AskPlan::Locate { file } => {
-                let Some(section) = review
-                    .files
-                    .get(file)
-                    .and_then(|shown| review.patch.get(shown.patch.clone()))
-                    .map(str::to_owned)
-                else {
-                    log::debug!("ask the assistant: the patch of file {file} is not available");
-                    self.attach_selection(file, None, &capture.text, window, cx);
-                    return;
-                };
-                let hovered = capture
-                    .hovered
-                    .as_ref()
-                    .and_then(|at| Some((side_of(at.side()), u32::try_from(at.line()).ok()?)));
-                let text = capture.text.clone();
-                let search = cx.background_spawn(async move {
-                    let (old, new) = agent::patch_sides(&section);
-                    agent::locate_selection(&old, &new, &text, hovered)
-                });
-                self._ask = cx.spawn_in(window, async move |this, cx| {
-                    let found = search.await;
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        if this.ask_generation != generation {
-                            return;
-                        }
-                        match found {
-                            Some(range) => {
-                                log::debug!(
-                                    "ask the assistant: located the selected text at {range:?}"
-                                );
-                                this.attach_selection(file, Some(range), &capture.text, window, cx);
-                            }
-                            None => {
-                                log::debug!(
-                                    "ask the assistant: the selected text is not in the patch, linking the file alone"
-                                );
-                                this.attach_selection(file, None, &capture.text, window, cx);
-                            }
-                        }
-                    });
-                });
-            }
         }
     }
 
     fn attach_selection(
         &mut self,
         file: usize,
-        range: Option<(Side, u32, u32)>,
+        range: (Side, u32, u32),
         text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2696,7 +2655,7 @@ impl ReviewView {
                 .update(cx, |panel, cx| panel.ask(None, window, cx));
             return;
         };
-        let selection = agent::PendingSelection::new(path, range, text);
+        let selection = agent::PendingSelection::new(path, Some(range), text);
         self.agent.update(cx, |panel, cx| {
             panel.ask(Some(agent::Pending::Selection(selection)), window, cx)
         });
@@ -2709,8 +2668,6 @@ impl ReviewView {
         let Some(discussion) = self.discussions.get(ix) else {
             return;
         };
-        self.ask_generation += 1;
-        self._ask = Task::ready(());
         let comment = agent::PendingComment::new(discussion);
         self.agent.update(cx, |panel, cx| {
             panel.ask(Some(agent::Pending::Comment(comment)), window, cx)
@@ -2798,12 +2755,95 @@ impl ReviewView {
         self.hovered_moved
     }
 
-    pub(super) fn moved_markers(&self) -> &Rc<Vec<DiffGutterMarker>> {
-        &self.moved_markers
+    fn clear_moved(&mut self) {
+        self.moved_markers = Rc::default();
+        if !self.moved_decorations.is_empty() {
+            self.moved_decorations = Rc::default();
+            self.rebuild_diff_decorations();
+        }
     }
 
-    pub(super) fn moved_decorations(&self) -> &Rc<Vec<DiffDecoration>> {
-        &self.moved_decorations
+    pub(super) fn rebuild_diff_decorations(&mut self) {
+        let find_decorations: &[DiffDecoration] = self
+            .find
+            .as_ref()
+            .map_or(&[], find_bar::FindBar::decorations);
+        self.diff_decorations = if self.moved_decorations.is_empty() && find_decorations.is_empty()
+        {
+            DiffDecorations::default()
+        } else {
+            DiffDecorations::new(
+                self.moved_decorations
+                    .iter()
+                    .chain(find_decorations.iter())
+                    .cloned(),
+            )
+        };
+    }
+
+    pub(super) fn sync_gutter_markers(&mut self, cx: &App) {
+        let all_files = self.all_files_mode(cx);
+        let split_mode = self.diff.read(cx).mode() == DiffMode::Split;
+        let can_comment = self.can_comment_lines();
+        let blame = self.blame_marks();
+        let comment_marker = self.comment_marker.as_ref().filter(|_| can_comment);
+        let comment_lane = if !can_comment {
+            None
+        } else if all_files {
+            self.feed.entries().first().map(|entry| &entry.path)
+        } else {
+            self.current_file
+                .and_then(|file| self.review.as_ref()?.files.get(file))
+                .map(|file| &file.path)
+        };
+        let same_blame = match (self.gutter_cache.blame.as_ref(), blame) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        let same_moved = Rc::ptr_eq(&self.gutter_cache.moved, &self.moved_markers)
+            || (self.gutter_cache.moved.is_empty() && self.moved_markers.is_empty());
+        if same_blame
+            && self.gutter_cache.split_mode == split_mode
+            && same_moved
+            && self.gutter_cache.comment_marker.as_ref()
+                == comment_marker.map(DiffGutterMarker::position)
+            && self.gutter_cache.comment_lane.as_ref() == comment_lane
+        {
+            return;
+        }
+        let blame_markers = blame.map(|marks| marks.markers(split_mode)).unwrap_or(&[]);
+        let next_markers = if blame_markers.is_empty()
+            && self.moved_markers.is_empty()
+            && comment_marker.is_none()
+            && comment_lane.is_none()
+        {
+            DiffGutterMarkers::default()
+        } else {
+            let lane_marker = comment_lane.map(|path| {
+                DiffGutterMarker::new(
+                    COMMENT_LANE,
+                    DiffLinePosition::new(path.clone(), DiffSide::Modified, 0),
+                )
+            });
+            DiffGutterMarkers::new(
+                blame_markers
+                    .iter()
+                    .cloned()
+                    .chain(self.moved_markers.iter().cloned())
+                    .chain(comment_marker.cloned())
+                    .chain(lane_marker),
+            )
+        };
+        let blame = blame.cloned();
+        let comment_marker = comment_marker.map(|m| m.position().clone());
+        let comment_lane = comment_lane.cloned();
+        self.gutter_cache.markers = next_markers;
+        self.gutter_cache.blame = blame;
+        self.gutter_cache.split_mode = split_mode;
+        self.gutter_cache.moved = self.moved_markers.clone();
+        self.gutter_cache.comment_marker = comment_marker;
+        self.gutter_cache.comment_lane = comment_lane;
     }
 
     fn request_moved(&mut self, cx: &mut Context<Self>) {
@@ -2843,19 +2883,16 @@ impl ReviewView {
     pub(super) fn rebuild_moved(&mut self, cx: &App) {
         self.hovered_moved = None;
         if !self.moved_enabled {
-            self.moved_markers = Rc::default();
-            self.moved_decorations = Rc::default();
+            self.clear_moved();
             return;
         }
         let Some(review) = self.review.as_ref() else {
-            self.moved_markers = Rc::default();
-            self.moved_decorations = Rc::default();
+            self.clear_moved();
             return;
         };
         let blocks = self.moved_blocks();
         if blocks.is_empty() {
-            self.moved_markers = Rc::default();
-            self.moved_decorations = Rc::default();
+            self.clear_moved();
             return;
         }
         let file_paths = self.visible_file_paths(review);
@@ -2888,23 +2925,32 @@ impl ReviewView {
     }
 
     fn rebuild_moved_decorations(&mut self, cx: &App) {
-        if !self.moved_enabled {
-            self.moved_decorations = Rc::default();
+        let decorations = self.collect_moved_decorations(cx);
+        if self.moved_decorations.is_empty() && decorations.is_empty() {
             return;
         }
+        self.moved_decorations = if decorations.is_empty() {
+            Rc::default()
+        } else {
+            Rc::new(decorations)
+        };
+        self.rebuild_diff_decorations();
+    }
+
+    fn collect_moved_decorations(&self, cx: &App) -> Vec<DiffDecoration> {
+        if !self.moved_enabled {
+            return Vec::new();
+        }
         let Some(review) = self.review.as_ref() else {
-            self.moved_decorations = Rc::default();
-            return;
+            return Vec::new();
         };
         let blocks = self.moved_blocks();
         if blocks.is_empty() {
-            self.moved_decorations = Rc::default();
-            return;
+            return Vec::new();
         }
         let file_paths = self.visible_file_paths(review);
         if file_paths.is_empty() {
-            self.moved_decorations = Rc::default();
-            return;
+            return Vec::new();
         }
         let diff = self.diff.read(cx);
         let theme = cx.theme();
@@ -2954,7 +3000,7 @@ impl ReviewView {
                 }
             }
         }
-        self.moved_decorations = Rc::new(decorations);
+        decorations
     }
 
     pub(super) fn clear_hovered_moved(&mut self, cx: &App) -> bool {
@@ -3039,11 +3085,11 @@ impl ReviewView {
                 placed.push((ElementId::from(("draft", 0usize)), position.clone()));
             }
         }
-        let annotations = placed
-            .into_iter()
-            .map(|(id, position)| DiffAnnotation::line(id, position))
-            .collect();
-        self.annotations = Rc::new(annotations);
+        self.annotations = DiffAnnotations::new(
+            placed
+                .into_iter()
+                .map(|(id, position)| DiffAnnotation::line(id, position)),
+        );
     }
 
     pub(super) fn request_open(&self) -> bool {
@@ -3058,10 +3104,6 @@ impl ReviewView {
                 .review
                 .as_ref()
                 .is_some_and(|r| r.comments_aligned && r.commit.is_none())
-    }
-
-    pub(super) fn comment_marker(&self) -> Option<&DiffGutterMarker> {
-        self.comment_marker.as_ref()
     }
 
     pub(super) fn set_hovered_line(
@@ -3080,11 +3122,12 @@ impl ReviewView {
             return false;
         }
         self.hovered_line = Some(position.clone());
-        let can_comment = self.can_comment_lines();
-        let commentable = can_comment && self.line_commentable(position);
-        self.comment_marker =
-            commentable.then(|| DiffGutterMarker::new(COMMENT_MARKER, position.clone()));
-        can_comment
+        let next = (self.can_comment_lines() && self.line_commentable(position))
+            .then(|| DiffGutterMarker::new(COMMENT_MARKER, position.clone()));
+        let marker_changed = self.comment_marker.as_ref().map(DiffGutterMarker::position)
+            != next.as_ref().map(DiffGutterMarker::position);
+        self.comment_marker = next;
+        marker_changed
     }
 
     pub(super) fn leave_diff(&mut self, cx: &App) -> bool {
@@ -3326,40 +3369,6 @@ impl ReviewView {
 
     pub fn discussions(&self) -> Rc<Vec<DiscussionView>> {
         self.discussions.clone()
-    }
-
-    fn set_diff_files(&mut self, files: Vec<DiffFile>, cx: &mut Context<Self>) {
-        let injections = files
-            .iter()
-            .any(|file| model::grammars::needs_injections(&file.language()));
-        if injections {
-            self.install_injecting_highlighter(cx);
-        } else if self.diff_injections.take().is_some() {
-            self.diff
-                .update(cx, |state, cx| state.clear_syntax_highlighter(cx));
-        }
-        self.diff.update(cx, |state, cx| state.set_files(files, cx));
-    }
-
-    fn sync_diff_highlighter(&mut self, cx: &mut Context<Self>) {
-        if self.diff_injections.is_some() {
-            self.install_injecting_highlighter(cx);
-        }
-    }
-
-    fn install_injecting_highlighter(&mut self, cx: &mut Context<Self>) {
-        let theme = cx.theme().highlight_theme.clone();
-        if self
-            .diff_injections
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, &theme))
-        {
-            return;
-        }
-        self.diff_injections = Some(theme.clone());
-        self.diff.update(cx, |state, cx| {
-            state.set_syntax_highlighter(model::grammars::injecting_highlighter(theme), cx)
-        });
     }
 
     pub fn toggle_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {

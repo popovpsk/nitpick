@@ -12,7 +12,6 @@ use gpui::{
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
-    diff::{DiffFile, DiffLinePosition, DiffSide},
     h_flex,
     tooltip::Tooltip,
 };
@@ -20,6 +19,7 @@ use review_core::{
     CollapseAnchor, FeedFocus, FeedItem, FeedViewport, FileStatus, HeaderRect, LineKind,
     StickyHeader,
 };
+use ui_components::diff::{DiffFile, DiffLinePosition, DiffSide};
 use ui_resources::Icons;
 
 use super::diff_panel::{DIFF_BORDER, status_icon};
@@ -567,8 +567,8 @@ impl ReviewView {
 
         self.shown_runs = None;
         self.sync_diff_mode(cx);
-        self.set_diff_files(diff_files, cx);
         self.diff.update(cx, |state, cx| {
+            state.set_files(diff_files, cx);
             state.set_all_files_collapsed(false, cx);
             if !initially_collapsed.is_empty() {
                 state.set_files_collapsed(initially_collapsed, true, cx);

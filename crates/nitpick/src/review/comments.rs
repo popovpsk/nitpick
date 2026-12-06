@@ -7,12 +7,12 @@ use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    diff::{DiffAnnotation, DiffGutterMarker, DiffLineRange},
     h_flex,
     tag::Tag,
     text::TextView,
     v_flex,
 };
+use ui_components::diff::{DiffAnnotation, DiffGutterMarker, DiffLineRange};
 use ui_resources::Icons;
 
 use super::{

@@ -3,8 +3,8 @@ use std::process::Command;
 
 use forge::ForgeKind;
 use git_repo::Repo;
-use gpui_component::Rope;
-use gpui_component::highlighter::{HighlightTheme, SyntaxHighlighter};
+use gpui_base::input::HighlightStyleResolver as _;
+use gpui_component::highlighter::HighlightTheme;
 use review_core::{Change, FileStatus, LineKind, Side, Span};
 use rstest::rstest;
 
@@ -489,11 +489,12 @@ fn review_languages_highlight(#[case] path: &str, #[case] source: &str) {
     );
     let files = super::parse(&patch).unwrap();
     let language = files[0].language();
-    let mut highlighter = SyntaxHighlighter::new(&language);
-    highlighter.update(None, &Rope::from(source), None);
-    let styles = highlighter.styles(&(0..source.len()), &*HighlightTheme::default_dark());
+    let theme = HighlightTheme::default_dark();
+    let captures = ui_components::diff::highlight(&language, source);
     assert!(
-        styles.iter().any(|(_, style)| style.color.is_some()),
+        captures.iter().any(|(_, name)| theme
+            .style(name.as_str())
+            .is_some_and(|s| s.color.is_some())),
         "{path} ({language}) has no syntax colors"
     );
 }
@@ -506,18 +507,91 @@ fn review_languages_highlight(#[case] path: &str, #[case] source: &str) {
 #[case::unquoted_directive("<template>\n  <p v-if=true>a</p>\n</template>\n", "true")]
 fn vue_blocks_highlight_their_language(#[case] source: &str, #[case] word: &str) {
     super::grammars::register_highlight_queries();
-    assert!(super::grammars::needs_injections("vue"));
-    let highlight = super::grammars::injecting_highlighter(HighlightTheme::default_dark());
+    let theme = HighlightTheme::default_dark();
     let start = source.find(word).unwrap();
     let word = start..start + word.len();
-    let styles = highlight("vue", source);
+    let captures = ui_components::diff::highlight("vue", source);
     assert!(
-        styles.iter().any(|(range, style)| range.start <= word.start
-            && word.end <= range.end
-            && style.color.is_some()),
+        captures
+            .iter()
+            .any(|(range, name)| range.start <= word.start
+                && word.end <= range.end
+                && theme
+                    .style(name.as_str())
+                    .is_some_and(|s| s.color.is_some())),
         "{:?} in {source:?} has no syntax colors",
         &source[word.clone()]
     );
+}
+
+#[test]
+fn vue_sfc_diff_file_highlights_script_template_and_style() {
+    super::grammars::register_highlight_queries();
+    let source = concat!(
+        "<template>\n",
+        "  <p>{{ count + 1 }}</p>\n",
+        "</template>\n",
+        "<script setup lang=\"ts\">\n",
+        "const count: number = 1\n",
+        "</script>\n",
+        "<style scoped>\n",
+        ".title { color: red; }\n",
+        "</style>\n",
+    );
+    let body: String = source.lines().map(|line| format!("+{line}\n")).collect();
+    let patch = format!(
+        "diff --git a/src/App.vue b/src/App.vue\nnew file mode 100644\n--- /dev/null\n+++ b/src/App.vue\n@@ -0,0 +1,{} @@\n{body}",
+        source.lines().count()
+    );
+    let files = super::parse(&patch).unwrap();
+    assert_eq!(files[0].language().as_ref(), "vue");
+    let theme = HighlightTheme::default_dark();
+    let captures = ui_components::diff::highlight(&files[0].language(), source);
+    for token in ["1", "const", "number", "color"] {
+        let start = source.find(token).unwrap();
+        let span = start..start + token.len();
+        assert!(
+            captures
+                .iter()
+                .any(|(range, name)| range.start <= span.start
+                    && span.end <= range.end
+                    && theme
+                        .style(name.as_str())
+                        .is_some_and(|s| s.color.is_some())),
+            "{token:?} in Vue SFC has no syntax color"
+        );
+    }
+}
+
+#[test]
+fn markdown_fenced_code_block_between_inline_paragraphs_keeps_code_highlights() {
+    super::grammars::register_highlight_queries();
+    let source = "**bold**\n\n```rust\nfn main() { let x = 1; }\n```\n\n`code`\n";
+    let captures = ui_components::diff::highlight("markdown", source);
+    for token in ["fn", "let"] {
+        let start = source.find(token).unwrap();
+        let span = start..start + token.len();
+        let last = captures
+            .iter()
+            .rfind(|(range, _)| range.start <= span.start && span.end <= range.end)
+            .map(|(_, name)| name.as_ref());
+        assert!(
+            last.is_some_and(|name| name == "keyword" || name == "keyword.function"),
+            "expected Rust keyword capture for {token:?}, got {last:?} in {captures:?}"
+        );
+    }
+    for (token, expected) in [("bold", "emphasis.strong"), ("code", "text.code.span")] {
+        let start = source.find(token).unwrap();
+        let span = start..start + token.len();
+        assert!(
+            captures
+                .iter()
+                .any(|(range, name)| range.start <= span.start
+                    && span.end <= range.end
+                    && name.as_ref() == expected),
+            "expected Markdown inline capture {expected:?} for {token:?} in {captures:?}"
+        );
+    }
 }
 
 #[test]

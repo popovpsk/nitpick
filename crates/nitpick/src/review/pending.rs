@@ -9,7 +9,6 @@ use gpui::{
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
-    diff::{DiffLinePosition, DiffSide},
     h_flex,
     input::{InputEvent, Textarea, TextareaState},
     notification::Notification,
@@ -18,6 +17,7 @@ use gpui_component::{
     tag::Tag,
     v_flex,
 };
+use ui_components::diff::{DiffLinePosition, DiffSide};
 use ui_resources::Icons;
 
 use review_core::FileStatus;
