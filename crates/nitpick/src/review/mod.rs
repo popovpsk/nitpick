@@ -7,6 +7,7 @@ mod comment_list;
 mod comments;
 mod commit_picker;
 mod diff_panel;
+mod feed;
 mod file_actions;
 mod file_search;
 mod find_bar;
@@ -56,8 +57,8 @@ use review_core::{
 
 use crate::localization::tr;
 use crate::settings_store::{
-    CommentSort, DiffLayout, SPLIT_RATIO_RANGE, SettingsStore, TREE_WIDTH_RANGE, TreeMode,
-    settings, update_settings,
+    CommentSort, DiffLayout, DiffViewMode, SPLIT_RATIO_RANGE, SettingsStore, TREE_WIDTH_RANGE,
+    TreeMode, settings, update_settings,
 };
 pub use avatars::init as init_avatars;
 pub use blame::ToggleBlame;
@@ -92,6 +93,7 @@ actions!(
         Refresh,
         ToggleTree,
         ToggleBlocks,
+        ToggleAllFiles,
         FindFile,
         FindInFile,
         AddComment,
@@ -437,6 +439,9 @@ pub struct ReviewView {
     blame: blame::BlameState,
     image_preview: image_preview::ImagePreview,
     markdown: md_view::MarkdownView,
+    feed: feed::FeedState,
+    feed_mode_active: bool,
+    feed_collapse_viewed: bool,
     agent: Entity<agent::AgentPanel>,
     overview: overview::ReviewOverview,
     web: file_actions::WebLink,
@@ -466,8 +471,15 @@ impl ReviewView {
             &diff,
             window,
             |this, _, event: &DiffEvent, window, cx| match event {
-                DiffEvent::FileCollapsed(_) | DiffEvent::FileExpanded(_) => cx.notify(),
-                DiffEvent::SelectionStarted(_) => this.gutter_gesture = true,
+                DiffEvent::FileCollapsed(path) => {
+                    this.feed_handle_collapse_event(path, true, cx);
+                }
+                DiffEvent::FileExpanded(path) => {
+                    this.feed_handle_collapse_event(path, false, cx);
+                }
+                DiffEvent::SelectionStarted(_) => {
+                    this.gutter_gesture = true;
+                }
                 DiffEvent::SelectionEnded(range) if std::mem::take(&mut this.gutter_gesture) => {
                     this.open_line_composer(range, window, cx);
                 }
@@ -612,6 +624,9 @@ impl ReviewView {
             blame: blame::BlameState::new(cx),
             image_preview: image_preview::ImagePreview::new(cx),
             markdown: md_view::MarkdownView::new(settings(cx).markdown_rendered),
+            feed: feed::FeedState::default(),
+            feed_mode_active: settings(cx).diff_view_mode == DiffViewMode::AllFiles,
+            feed_collapse_viewed: settings(cx).collapse_viewed_files,
             agent,
             overview: overview::ReviewOverview::default(),
             web: file_actions::WebLink::default(),
@@ -627,6 +642,10 @@ impl ReviewView {
                 agent_sync,
             ],
         };
+        this.feed.sync_viewed_labels(
+            &tr().viewed_short,
+            crate::keymap::shown_key("review.toggle_viewed", cx),
+        );
         this.load_overview(cx);
         this.load(cx);
         this.load_worktree_choices(window, cx);
@@ -959,7 +978,35 @@ impl ReviewView {
                     let ix = review.file_index(&path)?;
                     (review.files[ix].fingerprint == fingerprint).then_some(ix)
                 });
-                if let Some(ix) = same_file {
+                if self.all_files_mode(cx) {
+                    self.feed.reset();
+                    let target = same_file
+                        .map(|ix| (self.current_section(), ix))
+                        .or_else(|| {
+                            kept_path
+                                .and_then(|path| review.file_index(&path))
+                                .map(|ix| (None, ix))
+                        })
+                        .or_else(|| self.first_unviewed())
+                        .or_else(|| self.nav_order.first().map(|&ix| (None, ix)));
+                    if let Some((section, ix)) = target {
+                        let resolved_section = self.section_for(ix, section);
+                        if self.block_mode()
+                            && let Some(section) = resolved_section
+                        {
+                            self.overview.current = Some(self.overview.sections[section].key);
+                        }
+                        if self.tree.file_node(ix).is_none()
+                            && (!self.block_mode() || resolved_section.is_none())
+                        {
+                            self.feed.set_extra_file(Some(ix));
+                        }
+                        self.current_file = Some(ix);
+                        self.install_feed(Some(feed::PendingScroll::File(ix)), true, cx);
+                    } else {
+                        self.diff.update(cx, |state, cx| state.set_files([], cx));
+                    }
+                } else if let Some(ix) = same_file {
                     self.current_file = Some(ix);
                     self.selected_row = match self.current_section() {
                         Some(section) => self
@@ -1079,6 +1126,8 @@ impl ReviewView {
         if review.files.len() != self.viewed.len() {
             return;
         }
+        let prev_viewed = self.viewed.clone();
+        let prev_runs = self.runs_viewed.clone();
         let changed = self.refresh_viewed(cx);
         let pending = self.overview.fold_viewed_pending && self.viewed_store.read(cx).is_loaded();
         let folded = if pending {
@@ -1088,6 +1137,21 @@ impl ReviewView {
             false
         };
         if changed || folded {
+            if changed && self.all_files_mode(cx) {
+                let files: Vec<usize> = self
+                    .feed
+                    .entries()
+                    .iter()
+                    .map(|e| e.file)
+                    .filter(|&f| {
+                        prev_viewed.get(f) != self.viewed.get(f)
+                            || prev_runs.get(f) != self.runs_viewed.get(f)
+                    })
+                    .collect();
+                if !files.is_empty() {
+                    self.feed_sync_viewed_collapse(&files, true, cx);
+                }
+            }
             self.rebuild_rows();
             self.sync_agent(cx);
             cx.emit(ReviewEvent::Changed);
@@ -1096,6 +1160,12 @@ impl ReviewView {
     }
 
     fn diff_mode(&self, cx: &App) -> DiffMode {
+        if self.all_files_mode(cx) {
+            return match settings(cx).diff_layout {
+                DiffLayout::Split => DiffMode::Split,
+                DiffLayout::Unified => DiffMode::Unified,
+            };
+        }
         let whole_file = self
             .current_file
             .and_then(|f| self.review.as_ref()?.files.get(f))
@@ -1116,6 +1186,11 @@ impl ReviewView {
     fn apply_settings(&mut self, cx: &mut Context<Self>) {
         let whitespace = settings(cx).ignore_whitespace;
         self.sync_markdown_setting(cx);
+        self.sync_diff_view_mode(cx);
+        self.feed.sync_viewed_labels(
+            &tr().viewed_short,
+            crate::keymap::shown_key("review.toggle_viewed", cx),
+        );
         if settings(cx).comment_sort != self.comment_sort {
             self.comment_sort = settings(cx).comment_sort;
             self.index_discussions();
@@ -1150,7 +1225,23 @@ impl ReviewView {
             self.rebuild_rows();
             self.sync_agent(cx);
             let current_hidden = self.current_file.is_some_and(|f| !self.is_tracked(f));
-            if current_hidden || self.current_file.is_none() {
+            if self.all_files_mode(cx) {
+                self.feed.clear_extra_file();
+                let target = if current_hidden || self.current_file.is_none() {
+                    self.current_file
+                        .and_then(|f| self.next_unviewed_after(f))
+                        .or_else(|| {
+                            self.current_file
+                                .and_then(|f| self.visible_neighbour(f, true))
+                        })
+                        .or_else(|| self.first_unviewed().map(|(_, f)| f))
+                        .or_else(|| self.nav_order.first().copied())
+                } else {
+                    self.current_file
+                };
+                self.current_file = target;
+                self.install_feed(target.map(feed::PendingScroll::File), true, cx);
+            } else if current_hidden || self.current_file.is_none() {
                 let next = self
                     .current_file
                     .and_then(|f| self.next_unviewed_after(f))
@@ -1451,6 +1542,10 @@ impl ReviewView {
     }
 
     fn show_file_in(&mut self, ix: usize, section: Option<usize>, cx: &mut Context<Self>) {
+        if self.all_files_mode(cx) {
+            self.feed_show_file(ix, section, cx);
+            return;
+        }
         let Some(review) = self.review.clone() else {
             return;
         };
@@ -1537,7 +1632,7 @@ impl ReviewView {
             "auto-mark {left} (block {from:?}): dwelled {dwelled}, tracked {tracked}, unviewed {unviewed}, kept unviewed {kept}"
         );
         if dwelled && tracked && unviewed && !kept {
-            self.mark(&[(left, runs)], true, cx);
+            self.mark_with_collapse(&[(left, runs)], true, false, cx);
         }
     }
 
@@ -1604,10 +1699,49 @@ impl ReviewView {
             return;
         }
         self.show_file_in(next, Some(section), cx);
+        if self.feed_mode_active && self.feed.is_loading() {
+            let run = self
+                .wanted_for(next)
+                .and_then(|runs| {
+                    if forward {
+                        runs.first().copied()
+                    } else {
+                        runs.last().copied()
+                    }
+                })
+                .or_else(|| {
+                    self.entry_runs(Some(section), next).and_then(|runs| {
+                        if forward {
+                            runs.first().copied()
+                        } else {
+                            runs.last().copied()
+                        }
+                    })
+                })
+                .or_else(|| {
+                    let total = self.review.as_ref()?.files.get(next)?.changes.len();
+                    if total == 0 {
+                        None
+                    } else if forward {
+                        Some(0)
+                    } else {
+                        Some(total - 1)
+                    }
+                });
+            if let Some(run) = run {
+                self.feed_set_pending_run(next, run);
+            }
+            return;
+        }
         let count = self.shown_changes(next).len();
+        let unscoped = if self.feed_mode_active {
+            self.feed.runs_for(next).is_none()
+        } else {
+            self.shown_runs.is_none()
+        };
         let runs = self
             .entry_runs(Some(section), next)
-            .filter(|_| self.shown_runs.is_none() && !self.markdown_active());
+            .filter(|_| unscoped && !self.markdown_active());
         let target = match runs {
             Some(runs) if forward => runs.first().copied(),
             Some(runs) => runs.last().copied(),
@@ -1632,8 +1766,12 @@ impl ReviewView {
             LineKind::Removed { old } => (DiffSide::Original, old),
         };
         let position = DiffLinePosition::new(review.files[file].path.clone(), side, line as usize);
-        self.diff
-            .update(cx, |state, cx| state.scroll_to_line(position, cx));
+        if self.all_files_mode(cx) {
+            self.feed_reveal_line(file, position, cx);
+        } else {
+            self.diff
+                .update(cx, |state, cx| state.scroll_to_line(position, cx));
+        }
         self.change_cursor = Some(change);
         self.change_scrolled = false;
         self.cross_hint = None;
@@ -1719,13 +1857,22 @@ impl ReviewView {
         self.mark(&items, viewed, cx);
     }
 
-    pub(super) fn after_marking(&mut self, files: &[usize], viewed: bool, cx: &mut Context<Self>) {
+    pub(super) fn after_marking(
+        &mut self,
+        files: &[usize],
+        viewed: bool,
+        sync_collapse: bool,
+        cx: &mut Context<Self>,
+    ) {
         let selected = self
             .selected_row
             .and_then(|row| self.rows.get(row))
             .map(|row| (row.section, row.node, row.heading.is_some()));
         let folded =
             viewed && settings(cx).collapse_viewed_folders && self.collapse_finished_folders(files);
+        if sync_collapse {
+            self.feed_sync_viewed_collapse(files, true, cx);
+        }
         self.rebuild_rows();
         if folded {
             self.selected_row = selected
@@ -2174,7 +2321,9 @@ impl ReviewView {
             .flatten();
         match position {
             Some(position) => self.reveal_line(file, position, cx),
-            None if self.current_file != Some(file) => self.show_file(file, cx),
+            None if self.current_file != Some(file) || self.all_files_mode(cx) => {
+                self.show_file(file, cx)
+            }
             None => {}
         }
         self.focus_diff(window, cx);
@@ -2280,6 +2429,22 @@ impl ReviewView {
             return;
         };
         if file >= review.files.len() {
+            return;
+        }
+        if self.all_files_mode(cx) {
+            self.focus_diff(window, cx);
+            if let Some((side, line)) = scroll {
+                let path = review.files[file].path.clone();
+                let side = match side {
+                    Side::New => DiffSide::Modified,
+                    Side::Old => DiffSide::Original,
+                };
+                let position = DiffLinePosition::new(path, side, line as usize);
+                self.feed_reveal_line(file, position, cx);
+            } else {
+                self.feed_show_file(file, None, cx);
+            }
+            cx.notify();
             return;
         }
         if self.current_file != Some(file) {
@@ -2521,50 +2686,52 @@ impl ReviewView {
 
     fn rebuild_annotations(&mut self) {
         let mut placed: Vec<(ElementId, DiffLinePosition)> = Vec::new();
-        if let (Some(review), Some(file)) = (self.review.as_ref(), self.current_file) {
-            let path = review.files[file].path.clone();
-            if let Some(list) = self.by_file.get(&path) {
-                for &ix in list {
-                    let Some(pos) = self.discussions[ix].position.as_ref() else {
-                        continue;
-                    };
-                    let position = match (pos.new_line, pos.old_line) {
-                        (Some(line), _) => {
-                            DiffLinePosition::new(path.clone(), DiffSide::Modified, line as usize)
-                        }
-                        (None, Some(line)) => {
-                            DiffLinePosition::new(path.clone(), DiffSide::Original, line as usize)
-                        }
-                        (None, None) => continue,
-                    };
-                    placed.push((ElementId::from(("discussion", ix)), position));
-                }
-            }
-            if let Some(list) = self.drafts.by_file.get(&path) {
-                for &ix in list {
-                    if let Some(position) = self.drafts.list[ix].placed.clone() {
-                        placed.push((ElementId::from(("pending-draft", ix)), position));
+        if let Some(review) = self.review.as_ref() {
+            let files: Vec<usize> = if self.feed_mode_active {
+                self.feed_annotation_files()
+            } else {
+                self.current_file.into_iter().collect()
+            };
+            let mut paths: HashSet<SharedString> = HashSet::with_capacity(files.len());
+            let mut file_paths: HashMap<usize, SharedString> = HashMap::with_capacity(files.len());
+            for &file in &files {
+                let Some(shown) = review.files.get(file) else {
+                    continue;
+                };
+                let path = shown.path.clone();
+                paths.insert(path.clone());
+                file_paths.insert(file, path.clone());
+                if let Some(list) = self.by_file.get(&path) {
+                    for &ix in list {
+                        let Some(pos) = self.discussions[ix].position.as_ref() else {
+                            continue;
+                        };
+                        let position = match (pos.new_line, pos.old_line) {
+                            (Some(line), _) => DiffLinePosition::new(
+                                path.clone(),
+                                DiffSide::Modified,
+                                line as usize,
+                            ),
+                            (None, Some(line)) => DiffLinePosition::new(
+                                path.clone(),
+                                DiffSide::Original,
+                                line as usize,
+                            ),
+                            (None, None) => continue,
+                        };
+                        placed.push((ElementId::from(("discussion", ix)), position));
                     }
                 }
-            }
-            if review.commit.is_none() {
-                for (id, position) in self.outbox.lines() {
-                    if position.path() == &path {
-                        placed.push((ElementId::from(("outgoing", id as usize)), position.clone()));
+                if let Some(list) = self.drafts.by_file.get(&path) {
+                    for &ix in list {
+                        if let Some(position) = self.drafts.list[ix].placed.clone() {
+                            placed.push((ElementId::from(("pending-draft", ix)), position));
+                        }
                     }
                 }
-            }
-            if let Some(Composer {
-                target: ComposerTarget::Line(position),
-                ..
-            }) = &self.composer
-                && review.commit.is_none()
-                && position.path() == &path
-            {
-                placed.push((ElementId::from(("draft", 0usize)), position.clone()));
             }
             for (ix, block) in review.moved.iter().enumerate() {
-                if block.from.file == file {
+                if let Some(path) = file_paths.get(&block.from.file) {
                     placed.push((
                         ElementId::from(("moved-from", ix)),
                         DiffLinePosition::new(
@@ -2574,7 +2741,7 @@ impl ReviewView {
                         ),
                     ));
                 }
-                if block.to.file == file {
+                if let Some(path) = file_paths.get(&block.to.file) {
                     placed.push((
                         ElementId::from(("moved-to", ix)),
                         DiffLinePosition::new(
@@ -2584,6 +2751,22 @@ impl ReviewView {
                         ),
                     ));
                 }
+            }
+            if review.commit.is_none() {
+                for (id, position) in self.outbox.lines() {
+                    if paths.contains(position.path()) {
+                        placed.push((ElementId::from(("outgoing", id as usize)), position.clone()));
+                    }
+                }
+            }
+            if let Some(Composer {
+                target: ComposerTarget::Line(position),
+                ..
+            }) = &self.composer
+                && review.commit.is_none()
+                && paths.contains(position.path())
+            {
+                placed.push((ElementId::from(("draft", 0usize)), position.clone()));
             }
         }
         let annotations = placed
@@ -2937,6 +3120,7 @@ impl ReviewView {
             return;
         }
         self.split_ratio = ratio;
+        self.feed.suppress_next_scroll();
         let generation = SPLIT_RATIO_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
         cx.spawn(async move |_, cx| {
             cx.background_executor().timer(SPLIT_RATIO_SAVE_DELAY).await;

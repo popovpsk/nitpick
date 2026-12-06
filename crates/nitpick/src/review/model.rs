@@ -155,7 +155,7 @@ pub struct LoadedReview {
     pub commits: Vec<git_repo::Commit>,
     pub commit: Option<git_repo::Commit>,
     pub merge_base_sha: String,
-    pub patch: String,
+    pub patch: Arc<String>,
     pub moved: Vec<MovedBlock>,
     parsed: RefCell<Option<(usize, DiffFile)>>,
     parsed_runs: RefCell<Option<PartCache>>,
@@ -380,7 +380,7 @@ fn build_range(
         commits: range.commits,
         commit: range.commit,
         merge_base_sha: range.merge_base_sha,
-        patch,
+        patch: Arc::new(patch),
         moved,
         parsed: RefCell::new(None),
         parsed_runs: RefCell::new(None),
@@ -394,7 +394,7 @@ fn parse(patch: &str) -> anyhow::Result<Vec<DiffFile>> {
     Ok(files.into_iter().map(with_language).collect())
 }
 
-fn parse_file(section: &str) -> anyhow::Result<DiffFile> {
+pub(super) fn parse_file(section: &str) -> anyhow::Result<DiffFile> {
     let mut files = parse(section)?;
     match (files.pop(), files.is_empty()) {
         (Some(file), true) => Ok(file),

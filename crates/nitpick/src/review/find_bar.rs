@@ -41,6 +41,12 @@ struct FindIndex {
     texts: Vec<Option<FindText>>,
 }
 
+struct FeedHitGroup {
+    file: usize,
+    path: SharedString,
+    hits: Vec<Hit>,
+}
+
 pub(super) struct FindBar {
     input: Entity<TextareaState>,
     query: String,
@@ -49,6 +55,11 @@ pub(super) struct FindBar {
     loading: Option<String>,
     hits: Vec<Hit>,
     current: Option<usize>,
+    feed_groups: Vec<FeedHitGroup>,
+    feed_total: usize,
+    feed_current: Option<usize>,
+    feed_preserve: Option<(usize, usize)>,
+    feed_scan_gen: u64,
     anchor: Option<DiffLinePosition>,
     jump_on_load: bool,
     index: Option<Arc<FindIndex>>,
@@ -61,6 +72,7 @@ pub(super) struct FindBar {
     _load: Task<()>,
     _index: Task<()>,
     _scan: Task<()>,
+    _feed_scan: Task<()>,
 }
 
 pub(super) struct FoundLines {
@@ -201,6 +213,7 @@ impl ReviewView {
             }
         };
         let anchor = seed.as_ref().and(self.hovered_line.clone());
+        let all_files = self.all_files_mode(cx);
         if let Some(find) = self.find.as_mut() {
             let input = find.input.clone();
             input.update(cx, |state, cx| {
@@ -212,7 +225,11 @@ impl ReviewView {
             });
             if seed.is_some() {
                 find.anchor = anchor;
-                if find.text.is_none() && find.loading.is_some() {
+                if all_files {
+                    if find.index.is_none() || self.feed.is_loading() {
+                        find.jump_on_load = true;
+                    }
+                } else if find.text.is_none() && find.loading.is_some() {
                     find.jump_on_load = true;
                 }
                 self.run_find(true, cx);
@@ -242,14 +259,23 @@ impl ReviewView {
                 },
             );
         input.update(cx, |state, cx| state.focus(window, cx));
+        let initial_query = seed
+            .as_deref()
+            .map(|s| query_for(s, self.find_case))
+            .unwrap_or_default();
         self.find = Some(FindBar {
             input,
-            query: String::new(),
+            query: initial_query,
             case: self.find_case,
             text: None,
             loading: None,
             hits: Vec::new(),
             current: None,
+            feed_groups: Vec::new(),
+            feed_total: 0,
+            feed_current: None,
+            feed_preserve: None,
+            feed_scan_gen: 0,
             jump_on_load: seed.is_some(),
             anchor,
             index: None,
@@ -262,9 +288,10 @@ impl ReviewView {
             _load: Task::ready(()),
             _index: Task::ready(()),
             _scan: Task::ready(()),
+            _feed_scan: Task::ready(()),
         });
-        self.sync_find(cx);
         self.sync_find_index(cx);
+        self.sync_find(cx);
         cx.notify();
     }
 
@@ -294,10 +321,41 @@ impl ReviewView {
         if self.find.is_none() {
             return;
         }
+        if self.all_files_mode(cx) {
+            let case = self.find_case;
+            if let Some(find) = self.find.as_mut() {
+                find.query = query_for(&find.input.read(cx).value(), case);
+                find.case = case;
+                find.text = None;
+                find.loading = None;
+                find._load = Task::ready(());
+                find.hits.clear();
+                find.current = None;
+                find.feed_preserve = None;
+            }
+            self.sync_find_index(cx);
+            if !self.feed.is_loading()
+                && let Some(find) = self.find.as_mut()
+                && find.index.is_some()
+                && !find.query.is_empty()
+            {
+                let jump = std::mem::take(&mut find.jump_on_load);
+                self.run_feed_find(jump, cx);
+            } else {
+                self.refresh_find_view(cx);
+            }
+            return;
+        }
         let source = self.find_source();
         let Some(find) = self.find.as_mut() else {
             return;
         };
+        find.feed_groups.clear();
+        find.feed_total = 0;
+        find.feed_current = None;
+        find.feed_preserve = None;
+        find.feed_scan_gen += 1;
+        find._feed_scan = Task::ready(());
         let Some(source) = source else {
             find.text = None;
             find.loading = None;
@@ -352,6 +410,60 @@ impl ReviewView {
         self.run_find(false, cx);
     }
 
+    pub(super) fn invalidate_feed_find(&mut self, preserve_current: bool, cx: &mut Context<Self>) {
+        if !self.all_files_mode(cx) {
+            return;
+        }
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
+        if preserve_current {
+            if find.feed_preserve.is_none() {
+                find.feed_preserve = find
+                    .feed_current
+                    .and_then(|k| resolve_feed_hit(&find.feed_groups, k))
+                    .map(|(g, h)| {
+                        (
+                            find.feed_groups[g].file,
+                            find.feed_groups[g].hits[h].first(),
+                        )
+                    });
+            }
+        } else {
+            find.feed_preserve = None;
+        }
+        find.feed_scan_gen += 1;
+        find.feed_groups.clear();
+        find.feed_total = 0;
+        find.feed_current = None;
+        find._feed_scan = Task::ready(());
+        self.refresh_find_view(cx);
+    }
+
+    pub(super) fn sync_feed_find(&mut self, cx: &mut Context<Self>) {
+        if self.find.is_none() || !self.all_files_mode(cx) {
+            return;
+        }
+        if let Some(find) = self.find.as_mut() {
+            find.text = None;
+            find.loading = None;
+            find._load = Task::ready(());
+            find.hits.clear();
+            find.current = None;
+        }
+        self.sync_find_index(cx);
+        if self.feed.is_loading() {
+            self.refresh_find_view(cx);
+            return;
+        }
+        let jump = self
+            .find
+            .as_mut()
+            .filter(|find| find.index.is_some())
+            .is_some_and(|find| std::mem::take(&mut find.jump_on_load));
+        self.run_feed_find(jump, cx);
+    }
+
     pub(super) fn sync_find_index(&mut self, cx: &mut Context<Self>) {
         let generation = self.install_generation;
         let Some(find) = self.find.as_mut() else {
@@ -381,13 +493,27 @@ impl ReviewView {
                 })
             })
             .collect();
+        let all_files = self.all_files_mode(cx);
         let Some(find) = self.find.as_mut() else {
             return;
         };
+        find.index = None;
+        find.feed_groups.clear();
+        find.feed_total = 0;
+        find.feed_current = None;
+        find.feed_preserve = None;
+        find.feed_scan_gen += 1;
+        find._feed_scan = Task::ready(());
         find.indexing = Some(generation);
         find.files = 0;
         find._scan = Task::ready(());
+        if all_files {
+            self.refresh_find_view(cx);
+        }
         let repo = self.repo.clone();
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
         find._index = cx.spawn(async move |this, cx| {
             let texts = cx
                 .background_spawn(async move {
@@ -415,6 +541,7 @@ impl ReviewView {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                let all_files = this.all_files_mode(cx);
                 let Some(find) = this.find.as_mut() else {
                     return;
                 };
@@ -423,7 +550,17 @@ impl ReviewView {
                 }
                 find.indexing = None;
                 find.index = Some(Arc::new(FindIndex { generation, texts }));
+                let jump = if all_files && !this.feed.is_loading() {
+                    std::mem::take(&mut find.jump_on_load)
+                } else {
+                    false
+                };
                 this.scan_find_files(cx);
+                if all_files && !this.feed.is_loading() {
+                    this.run_feed_find(jump, cx);
+                } else if all_files {
+                    this.refresh_find_view(cx);
+                }
             });
         });
     }
@@ -474,6 +611,7 @@ impl ReviewView {
     }
 
     fn run_find(&mut self, jump: bool, cx: &mut Context<Self>) {
+        let all_files = self.all_files_mode(cx);
         let case = self.find_case;
         let Some(find) = self.find.as_mut() else {
             return;
@@ -482,6 +620,23 @@ impl ReviewView {
         let changed = query != find.query || case != find.case;
         find.query = query;
         find.case = case;
+        if all_files {
+            if (find.index.is_none() || self.feed.is_loading()) && jump {
+                find.jump_on_load = true;
+            }
+            if changed {
+                find.feed_current = None;
+                find.feed_preserve = None;
+                self.scan_find_files(cx);
+            }
+            if self.feed.is_loading() {
+                self.invalidate_feed_find(false, cx);
+                cx.notify();
+                return;
+            }
+            self.run_feed_find(jump, cx);
+            return;
+        }
         let text = find.text.clone();
         if text.is_none() && find.loading.is_some() && jump && changed {
             find.jump_on_load = true;
@@ -490,12 +645,13 @@ impl ReviewView {
             Some(text) => find_hits(text, &find.query, case),
             None => Vec::new(),
         };
+        let anchor = match &text {
+            Some(_) if jump => find.anchor.take(),
+            _ => None,
+        };
         find.current = match &text {
             Some(text) if jump && !find.hits.is_empty() => {
-                let anchor = find
-                    .anchor
-                    .take()
-                    .filter(|anchor| *anchor.path() == text.path);
+                let anchor = anchor.filter(|anchor| *anchor.path() == text.path);
                 let anchor = anchor.and_then(|anchor| {
                     let side = match anchor.side() {
                         DiffSide::Original => Side::Old,
@@ -518,7 +674,151 @@ impl ReviewView {
         cx.notify();
     }
 
+    fn run_feed_find(&mut self, jump: bool, cx: &mut Context<Self>) {
+        if self.feed.is_loading() {
+            self.invalidate_feed_find(!jump, cx);
+            cx.notify();
+            return;
+        }
+        let feed_files: Vec<usize> = self.feed.entries().iter().map(|e| e.file).collect();
+        let Some(find) = self.find.as_mut() else {
+            return;
+        };
+        find.feed_scan_gen += 1;
+        let generation = find.feed_scan_gen;
+        let query = find.query.clone();
+        let case = find.case;
+        let index = find.index.clone();
+        if query.is_empty() || feed_files.is_empty() || index.is_none() {
+            if query.is_empty() {
+                find.anchor = None;
+                find.feed_preserve = None;
+            }
+            find.feed_groups.clear();
+            find.feed_total = 0;
+            find.feed_current = None;
+            find._feed_scan = Task::ready(());
+            self.refresh_find_view(cx);
+            cx.notify();
+            return;
+        }
+        let preserved = find.feed_preserve.take();
+        let preserve_hit = (!jump)
+            .then(|| {
+                find.feed_current
+                    .and_then(|k| resolve_feed_hit(&find.feed_groups, k))
+                    .map(|(g, h)| {
+                        (
+                            find.feed_groups[g].file,
+                            find.feed_groups[g].hits[h].first(),
+                        )
+                    })
+                    .or(preserved)
+            })
+            .flatten();
+        let Some(index) = index else {
+            return;
+        };
+        find._feed_scan = cx.spawn(async move |this, cx| {
+            let groups = cx
+                .background_spawn(async move {
+                    let mut groups = Vec::new();
+                    for file in feed_files {
+                        let Some(text) = index.texts.get(file).and_then(Option::as_ref) else {
+                            continue;
+                        };
+                        let hits = find_hits(text, &query, case);
+                        if !hits.is_empty() {
+                            groups.push(FeedHitGroup {
+                                file,
+                                path: text.path.clone(),
+                                hits,
+                            });
+                        }
+                    }
+                    groups
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let all_files = this.all_files_mode(cx);
+                let loading = this.feed.is_loading();
+                let current_file = this.current_file;
+                let feed_order: Vec<usize> = this.feed.entries().iter().map(|e| e.file).collect();
+                let Some(find) = this.find.as_mut() else {
+                    return;
+                };
+                if !all_files || loading || find.feed_scan_gen != generation {
+                    return;
+                }
+                let total: usize = groups.iter().map(|g| g.hits.len()).sum();
+                let anchor = if jump { find.anchor.take() } else { None };
+                let picked = if jump && total > 0 {
+                    pick_feed_start(
+                        &groups,
+                        find.index.as_deref(),
+                        anchor.as_ref(),
+                        current_file,
+                        &feed_order,
+                    )
+                } else if let Some((target_file, target_first)) = preserve_hit {
+                    groups.iter().enumerate().find_map(|(g_ix, g)| {
+                        (g.file == target_file).then(|| {
+                            g.hits
+                                .iter()
+                                .position(|h| h.first() == target_first)
+                                .map(|h_ix| group_offset(&groups, g_ix) + h_ix)
+                        })?
+                    })
+                } else {
+                    None
+                };
+                find.feed_groups = groups;
+                find.feed_total = total;
+                find.feed_current = picked;
+                this.refresh_find_view(cx);
+                if jump && picked.is_some() {
+                    this.scroll_to_find_hit(cx);
+                }
+                cx.notify();
+            });
+        });
+    }
+
     fn step_find(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.all_files_mode(cx) {
+            if self.feed.is_loading() {
+                return;
+            }
+            let current_file = self.current_file;
+            let feed_order: Vec<usize> = self.feed.entries().iter().map(|e| e.file).collect();
+            let Some(find) = self.find.as_mut() else {
+                return;
+            };
+            let count = find.feed_total;
+            if count == 0 {
+                return;
+            }
+            find.feed_current = Some(match (find.feed_current, forward) {
+                (None, true) => pick_feed_start(
+                    &find.feed_groups,
+                    find.index.as_deref(),
+                    None,
+                    current_file,
+                    &feed_order,
+                )
+                .unwrap_or(0),
+                (None, false) => {
+                    pick_feed_start_before(&find.feed_groups, current_file, &feed_order)
+                        .unwrap_or(count - 1)
+                }
+                (Some(k), true) => (k + 1) % count,
+                (Some(k), false) => (k + count - 1) % count,
+            });
+            self.refresh_find_view(cx);
+            self.scroll_to_find_hit(cx);
+            cx.notify();
+            return;
+        }
         let Some(find) = self.find.as_mut() else {
             return;
         };
@@ -542,6 +842,25 @@ impl ReviewView {
             self.reveal_markdown_find(cx);
             return;
         }
+        if self.all_files_mode(cx) {
+            let Some((file, path, hit, lead)) = feed_find_jump_target(self, cx) else {
+                return;
+            };
+            let hit = position(&path, hit);
+            let target = if self.diff.read(cx).has_line(&hit) {
+                let lead = position(&path, lead);
+                if self.diff.read(cx).has_line(&lead) {
+                    lead
+                } else {
+                    hit
+                }
+            } else {
+                hit
+            };
+            self.feed_reveal_line(file, target, cx);
+            self.note_manual_scroll(cx);
+            return;
+        }
         let Some((path, hit, lead)) = find_jump_target(self) else {
             return;
         };
@@ -559,6 +878,7 @@ impl ReviewView {
     }
 
     pub(super) fn refresh_find_view(&mut self, cx: &App) {
+        let all_files = self.all_files_mode(cx);
         let Some(find) = self.find.as_mut() else {
             return;
         };
@@ -566,6 +886,77 @@ impl ReviewView {
         let hit_color = theme.warning.opacity(0.22);
         let current_color = theme.warning.opacity(0.55);
         let mut decorations = Vec::new();
+        if all_files {
+            if let Some(index) = &find.index {
+                let active_pos = find
+                    .feed_current
+                    .and_then(|k| resolve_feed_hit(&find.feed_groups, k));
+                for (group_ix, group) in find.feed_groups.iter().enumerate() {
+                    let Some(text) = index.texts.get(group.file).and_then(Option::as_ref) else {
+                        continue;
+                    };
+                    let mut old = Vec::new();
+                    let mut new = Vec::new();
+                    let mut cur_old = Vec::new();
+                    let mut cur_new = Vec::new();
+                    for (hit_ix, hit) in group.hits.iter().enumerate() {
+                        if active_pos == Some((group_ix, hit_ix)) {
+                            hit_lines(text, hit, &mut cur_old, &mut cur_new);
+                        } else {
+                            hit_lines(text, hit, &mut old, &mut new);
+                        }
+                    }
+                    push_lines(
+                        &mut decorations,
+                        &group.path,
+                        DiffSide::Original,
+                        old,
+                        hit_color,
+                    );
+                    push_lines(
+                        &mut decorations,
+                        &group.path,
+                        DiffSide::Modified,
+                        new,
+                        hit_color,
+                    );
+                    if !cur_old.is_empty() {
+                        push_lines(
+                            &mut decorations,
+                            &group.path,
+                            DiffSide::Original,
+                            cur_old,
+                            current_color,
+                        );
+                    }
+                    if !cur_new.is_empty() {
+                        push_lines(
+                            &mut decorations,
+                            &group.path,
+                            DiffSide::Modified,
+                            cur_new,
+                            current_color,
+                        );
+                    }
+                }
+            }
+            find.decorations = Rc::new(decorations);
+            let pending =
+                (find.indexing.is_some() || self.feed.is_loading()) && find.feed_total == 0;
+            find.alert =
+                !find.query.is_empty() && !pending && find.feed_total == 0 && find.files == 0;
+            find.count = if find.query.is_empty() || pending {
+                SharedString::default()
+            } else if find.feed_total == 0 {
+                tr().no_results.clone()
+            } else if let Some(k) = find.feed_current {
+                format!("{}/{}", k + 1, find.feed_total).into()
+            } else {
+                find.feed_total.to_string().into()
+            };
+            self.sync_markdown_find();
+            return;
+        }
         if let Some(text) = &find.text {
             let mut old = Vec::new();
             let mut new = Vec::new();
@@ -622,7 +1013,11 @@ impl ReviewView {
         let find = self.find.as_ref()?;
         let s = tr();
         let theme = cx.theme();
-        let can_step = !find.hits.is_empty();
+        let can_step = if self.all_files_mode(cx) {
+            !self.feed.is_loading() && find.feed_total > 0
+        } else {
+            !find.hits.is_empty()
+        };
         Some(
             h_flex()
                 .id("find-bar")
@@ -741,4 +1136,124 @@ fn find_jump_target(view: &ReviewView) -> Option<(SharedString, LineKind, LineKi
         }
     }
     Some((text.path.clone(), row, text.rows[anchor]))
+}
+
+fn resolve_feed_hit(groups: &[FeedHitGroup], mut global: usize) -> Option<(usize, usize)> {
+    for (group_ix, group) in groups.iter().enumerate() {
+        if global < group.hits.len() {
+            return Some((group_ix, global));
+        }
+        global -= group.hits.len();
+    }
+    None
+}
+
+fn group_offset(groups: &[FeedHitGroup], target_group: usize) -> usize {
+    groups[..target_group].iter().map(|g| g.hits.len()).sum()
+}
+
+fn pick_feed_start(
+    groups: &[FeedHitGroup],
+    index: Option<&FindIndex>,
+    anchor: Option<&DiffLinePosition>,
+    current_file: Option<usize>,
+    feed_order: &[usize],
+) -> Option<usize> {
+    if groups.is_empty() {
+        return None;
+    }
+    if let (Some(anchor), Some(index)) = (anchor, index)
+        && let Some((group_ix, group)) = groups
+            .iter()
+            .enumerate()
+            .find(|(_, g)| g.path == *anchor.path())
+        && let Some(text) = index.texts.get(group.file).and_then(Option::as_ref)
+        && let Ok(line) = u32::try_from(anchor.line())
+    {
+        let side = match anchor.side() {
+            DiffSide::Original => Side::Old,
+            DiffSide::Modified => Side::New,
+        };
+        let firsts: Vec<usize> = group.hits.iter().map(Hit::first).collect();
+        let local = start_hit(&text.rows, &firsts, Some((side, line)));
+        return Some(group_offset(groups, group_ix) + local);
+    }
+    let start_pos = current_file
+        .and_then(|file| feed_order.iter().position(|&f| f == file))
+        .unwrap_or(0);
+    let group_ix = groups
+        .iter()
+        .position(|g| {
+            feed_order
+                .iter()
+                .position(|&f| f == g.file)
+                .is_some_and(|pos| pos >= start_pos)
+        })
+        .unwrap_or(0);
+    Some(group_offset(groups, group_ix))
+}
+
+fn pick_feed_start_before(
+    groups: &[FeedHitGroup],
+    current_file: Option<usize>,
+    feed_order: &[usize],
+) -> Option<usize> {
+    if groups.is_empty() {
+        return None;
+    }
+    let start_pos = current_file
+        .and_then(|file| feed_order.iter().position(|&f| f == file))
+        .unwrap_or(feed_order.len());
+    let group_ix = groups
+        .iter()
+        .rposition(|g| {
+            feed_order
+                .iter()
+                .position(|&f| f == g.file)
+                .is_some_and(|pos| pos <= start_pos)
+        })
+        .unwrap_or(groups.len() - 1);
+    Some(group_offset(groups, group_ix) + groups[group_ix].hits.len() - 1)
+}
+
+fn feed_find_jump_target(
+    view: &ReviewView,
+    cx: &App,
+) -> Option<(usize, SharedString, LineKind, LineKind)> {
+    let find = view.find.as_ref()?;
+    let index = find.index.as_ref()?;
+    let (group_ix, hit_ix) = resolve_feed_hit(&find.feed_groups, find.feed_current?)?;
+    let group = &find.feed_groups[group_ix];
+    let text = index.texts.get(group.file)?.as_ref()?;
+    let ix = group.hits.get(hit_ix)?.first();
+    let row = *text.rows.get(ix)?;
+    let mut anchor = ix;
+    if let Some(review) = view.review.as_ref()
+        && let Some(shown_file) = review.files.get(group.file)
+    {
+        let diff = view.diff.read(cx);
+        let context = diff.context_lines();
+        let min_folded = diff.min_collapsed_lines();
+        let map = shown_file.shown_map();
+        let shown = [
+            map.shown_lines(Side::Old, context, min_folded),
+            map.shown_lines(Side::New, context, min_folded),
+        ];
+        let is_shown = |kind: LineKind| {
+            let (side, line) = match kind {
+                LineKind::Context { new, .. } | LineKind::Added { new } => (1, new),
+                LineKind::Removed { old } => (0, old),
+            };
+            line.checked_sub(1)
+                .and_then(|line| shown[side].get(line as usize))
+                .copied()
+                .unwrap_or(false)
+        };
+        if is_shown(row) {
+            while anchor > 0 && ix - anchor < LEAD_ROWS && is_shown(text.rows[anchor - 1]) {
+                anchor -= 1;
+            }
+        }
+    }
+    Some((group.file, group.path.clone(), row, text.rows[anchor]))
 }

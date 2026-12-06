@@ -1,5 +1,6 @@
 pub mod blame;
 pub mod diff_link;
+pub mod feed;
 pub mod fuzzy;
 pub mod hidden;
 pub mod language;
@@ -14,6 +15,7 @@ pub mod tree;
 pub mod viewed;
 
 pub use diff_link::DiffLink;
+pub use feed::{CollapseAnchor, FeedFocus, FeedItem, FeedViewport, HeaderRect, StickyHeader};
 pub use fuzzy::{FuzzyMatch, Ranked, fuzzy_match, highlight_ranges, rank};
 pub use hidden::{HideRules, RuleError};
 pub use language::language_override;
@@ -33,6 +35,8 @@ pub use viewed::{ViewedStore, fingerprint, fingerprint_blobs, run_fingerprint, w
 mod blame_tests;
 #[cfg(test)]
 mod diff_link_tests;
+#[cfg(test)]
+mod feed_tests;
 #[cfg(test)]
 mod fuzzy_tests;
 #[cfg(test)]

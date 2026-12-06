@@ -2,7 +2,7 @@ use forge::ForgeKind;
 use rstest::rstest;
 
 use super::{
-    AgentSettings, CustomAgent, ImpactLabel, Settings, SyntaxPalettes, WrapLines,
+    AgentSettings, CustomAgent, DiffViewMode, ImpactLabel, Settings, SyntaxPalettes, WrapLines,
     clamp_agent_panel_width, fit_split_ratio,
 };
 
@@ -249,4 +249,21 @@ fn a_binding_for_a_removed_command_still_loads_and_is_kept() {
     assert!(crate::keymap::command("review.agent_next_stop").is_none());
     let text = serde_json::to_string(&settings).unwrap();
     assert!(text.contains("review.agent_next_stop"));
+}
+
+#[test]
+fn diff_view_mode_and_collapse_viewed_files_default_and_round_trip() {
+    let empty: Settings = serde_json::from_str("{}").unwrap();
+    assert_eq!(empty.diff_view_mode, DiffViewMode::SingleFile);
+    assert!(empty.collapse_viewed_files);
+
+    let custom = Settings {
+        diff_view_mode: DiffViewMode::AllFiles,
+        collapse_viewed_files: false,
+        ..Settings::default()
+    };
+    let text = serde_json::to_string(&custom).unwrap();
+    let back: Settings = serde_json::from_str(&text).unwrap();
+    assert_eq!(back.diff_view_mode, DiffViewMode::AllFiles);
+    assert!(!back.collapse_viewed_files);
 }

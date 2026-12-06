@@ -53,6 +53,14 @@ pub enum DiffLayout {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum DiffViewMode {
+    #[default]
+    SingleFile,
+    AllFiles,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WrapLines {
     #[default]
     SplitOnly,
@@ -105,6 +113,10 @@ pub struct Settings {
     pub tree_side: TreeSide,
     #[serde(default)]
     pub diff_layout: DiffLayout,
+    #[serde(default)]
+    pub diff_view_mode: DiffViewMode,
+    #[serde(default = "default_true")]
+    pub collapse_viewed_files: bool,
     #[serde(default)]
     pub ignore_whitespace: bool,
     #[serde(default = "default_true")]
@@ -314,6 +326,8 @@ impl Default for Settings {
             language: LangChoice::default(),
             tree_side: TreeSide::default(),
             diff_layout: DiffLayout::default(),
+            diff_view_mode: DiffViewMode::default(),
+            collapse_viewed_files: true,
             ignore_whitespace: false,
             advance_on_viewed: true,
             auto_mark_viewed: false,

@@ -5,7 +5,7 @@ use gpui::{
     Anchor, Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClickEvent, Context,
     CursorStyle, DragMoveEvent, ElementId, Empty, Entity, FocusHandle, Focusable as _,
     HighlightStyle, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, Render, SharedString,
+    MouseDownEvent, ParentElement as _, Pixels, Render, ScrollDelta, ScrollEvent, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, Window, canvas, div, ease_out_quint,
     prelude::FluentBuilder as _, px, rems,
 };
@@ -34,14 +34,14 @@ use super::{
     AddComment, AskAgent, Busy, COMMENT_LANE, COMMENT_MARKER, CrossHint, FindFile, FindInFile,
     FocusDiff, FocusTree, LoadState, LoadedReview, NextChange, NextFile, OpenDiffLink,
     PreviousChange, PreviousFile, PullSide, Refresh, ReviewSource, ReviewView, TREE_SLIDE,
-    ToggleAgent, ToggleBlame, ToggleBlocks, ToggleRenderedMarkdown, ToggleTree, ToggleViewed,
-    agent, comment_list, comments, file_actions,
+    ToggleAgent, ToggleAllFiles, ToggleBlame, ToggleBlocks, ToggleRenderedMarkdown, ToggleTree,
+    ToggleViewed, agent, comment_list, comments, feed, file_actions,
 };
 use crate::localization::tr;
 use crate::picker::Picker;
 use crate::settings_store::{
-    DiffLayout, SPLIT_MIN_COLUMN, SPLIT_RATIO_RANGE, TreeSide, WrapLines, fit_split_ratio,
-    settings, update_settings,
+    DiffLayout, DiffViewMode, SPLIT_MIN_COLUMN, SPLIT_RATIO_RANGE, TreeSide, WrapLines,
+    fit_split_ratio, settings, update_settings,
 };
 
 impl ReviewView {
@@ -629,7 +629,10 @@ impl ReviewView {
     fn render_file_toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         self.refresh_file_label();
         let s = tr();
-        let layout = settings(cx).diff_layout;
+        let current = settings(cx);
+        let layout = current.diff_layout;
+        let view_mode = current.diff_view_mode;
+        let all_files = view_mode == DiffViewMode::AllFiles;
         let any_file = !self.nav_order.is_empty();
         let (has_previous, has_next) = self
             .file_label
@@ -747,8 +750,63 @@ impl ReviewView {
                     .tooltip_with_action(s.find_in_file.clone(), &FindInFile, Some("Review"))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_find(window, cx))),
             )
-            .children(self.render_markdown_toggle(cx))
+            .when(!all_files, |el| {
+                el.children(self.render_markdown_toggle(cx))
+            })
             .child(self.render_blame_toggle(cx))
+            .when(all_files && !self.feed.is_empty(), |el| {
+                el.child(
+                    Button::new("feed-expand-all")
+                        .ghost()
+                        .small()
+                        .disabled(!self.feed.any_collapsed())
+                        .icon(Icon::new(Icons::ChevronsUpDown))
+                        .tooltip(s.expand_all_files.clone())
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.feed_set_all_collapsed(false, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("feed-collapse-all")
+                        .ghost()
+                        .small()
+                        .disabled(self.feed.all_collapsed())
+                        .icon(Icon::new(Icons::ChevronsDownUp))
+                        .tooltip(s.collapse_all_files.clone())
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.feed_set_all_collapsed(true, cx)),
+                        ),
+                )
+            })
+            .child(
+                ButtonGroup::new("diff-view-mode")
+                    .small()
+                    .outline()
+                    .child(
+                        Button::new("mode-single-file")
+                            .icon(Icon::new(Icons::File))
+                            .tooltip(s.single_file_view.clone())
+                            .selected(view_mode == DiffViewMode::SingleFile),
+                    )
+                    .child(
+                        Button::new("mode-all-files")
+                            .icon(Icon::new(Icons::Files))
+                            .tooltip_with_action(
+                                s.all_files_view.clone(),
+                                &ToggleAllFiles,
+                                Some("Review"),
+                            )
+                            .selected(view_mode == DiffViewMode::AllFiles),
+                    )
+                    .on_click(cx.listener(|this, clicks: &Vec<usize>, _, cx| {
+                        let mode = if clicks.first() == Some(&1) {
+                            DiffViewMode::AllFiles
+                        } else {
+                            DiffViewMode::SingleFile
+                        };
+                        this.set_diff_view_mode(mode, cx);
+                    })),
+            )
             .child(
                 ButtonGroup::new("diff-layout")
                     .small()
@@ -805,25 +863,65 @@ impl ReviewView {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_current_viewed(cx))),
                     )
                     .menu_accessibility_label(s.viewed_options.clone())
-                    .dropdown_menu(move |menu, _, cx| {
-                        let s = tr();
-                        let current = settings(cx);
-                        let (auto_mark, advance) =
-                            (current.auto_mark_viewed, current.advance_on_viewed);
-                        menu.item(
-                            PopupMenuItem::new(s.auto_mark_viewed.clone())
-                                .checked(auto_mark)
-                                .on_click(move |_, _, cx| {
-                                    update_settings(cx, |s| s.auto_mark_viewed = !auto_mark)
-                                }),
-                        )
-                        .item(
-                            PopupMenuItem::new(s.advance_on_viewed.clone())
-                                .checked(advance)
-                                .on_click(move |_, _, cx| {
-                                    update_settings(cx, |s| s.advance_on_viewed = !advance)
-                                }),
-                        )
+                    .dropdown_menu({
+                        let feed_view = cx.entity();
+                        move |menu, _, cx| {
+                            let s = tr();
+                            let current = settings(cx);
+                            let (auto_mark, advance, collapse_files) = (
+                                current.auto_mark_viewed,
+                                current.advance_on_viewed,
+                                current.collapse_viewed_files,
+                            );
+                            let all_files = current.diff_view_mode == DiffViewMode::AllFiles;
+                            let mut menu = menu
+                                .item(
+                                    PopupMenuItem::new(s.auto_mark_viewed.clone())
+                                        .checked(auto_mark)
+                                        .on_click(move |_, _, cx| {
+                                            update_settings(cx, |s| s.auto_mark_viewed = !auto_mark)
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new(s.advance_on_viewed.clone())
+                                        .checked(advance)
+                                        .on_click(move |_, _, cx| {
+                                            update_settings(cx, |s| s.advance_on_viewed = !advance)
+                                        }),
+                                );
+                            if all_files {
+                                let collapse_view = feed_view.clone();
+                                let expand_view = feed_view.clone();
+                                menu = menu
+                                    .item(
+                                        PopupMenuItem::new(s.collapse_viewed_files.clone())
+                                            .checked(collapse_files)
+                                            .on_click(move |_, _, cx| {
+                                                update_settings(cx, |s| {
+                                                    s.collapse_viewed_files = !collapse_files
+                                                })
+                                            }),
+                                    )
+                                    .separator()
+                                    .item(
+                                        PopupMenuItem::new(s.collapse_all_files.clone()).on_click(
+                                            move |_, _, cx| {
+                                                collapse_view.update(cx, |this, cx| {
+                                                    this.feed_set_all_collapsed(true, cx)
+                                                })
+                                            },
+                                        ),
+                                    )
+                                    .item(PopupMenuItem::new(s.expand_all_files.clone()).on_click(
+                                        move |_, _, cx| {
+                                            expand_view.update(cx, |this, cx| {
+                                                this.feed_set_all_collapsed(false, cx)
+                                            })
+                                        },
+                                    ));
+                            }
+                            menu
+                        }
                     }),
             )
             .children(toggle_right)
@@ -846,14 +944,35 @@ impl ReviewView {
         if self.nav_order.is_empty() && self.current_file.is_none() {
             return focus_holder(&diff_focus, empty_state(tr().all_files_hidden.clone(), cx));
         }
-        let placeholder =
+        let all_files = self.all_files_mode(cx);
+        if all_files {
+            self.feed.clear_frame_headers();
+        }
+        let placeholder = if all_files {
+            if self.feed.is_loading() {
+                Some(
+                    v_flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .child(Spinner::new().large())
+                        .into_any_element(),
+                )
+            } else if self.nothing_unviewed() {
+                Some(empty_state(tr().no_unviewed_changes.clone(), cx))
+            } else {
+                None
+            }
+        } else {
             match self.render_image_preview(shown_file(&review, self.current_file), cx) {
                 Some(preview) => Some(preview),
                 None if self.nothing_unviewed() => {
                     Some(empty_state(tr().no_unviewed_changes.clone(), cx))
                 }
                 None => None,
-            };
+            }
+        };
         let body_width = self.split_width - 2. * DIFF_BORDER;
         let ratio = if self.split_width > 0. {
             fit_split_ratio(self.split_ratio, body_width)
@@ -862,7 +981,11 @@ impl ReviewView {
                 .clamp(SPLIT_RATIO_RANGE.0, SPLIT_RATIO_RANGE.1)
         };
         let split_mode = self.diff.read(cx).mode() == DiffMode::Split;
-        let placeholder = self.render_markdown(split_mode, ratio, cx).or(placeholder);
+        let placeholder = if all_files {
+            placeholder
+        } else {
+            self.render_markdown(split_mode, ratio, cx).or(placeholder)
+        };
         let wrap = match settings(cx).wrap_lines {
             WrapLines::SplitOnly => settings(cx).diff_layout == DiffLayout::Split,
             WrapLines::Always => true,
@@ -873,58 +996,94 @@ impl ReviewView {
         let annotations = self.annotations.clone();
         let annotation_view = view.clone();
         let measure_view = view.clone();
+        let header_view = view.clone();
         let can_comment = self.can_comment_lines();
         let hover_view = view.clone();
         let can_ask = settings(cx).agent.enabled;
         let ask_view = view.clone();
         let viewed_bg = theme.success.opacity(0.08);
-        let current_viewed = self.current_state() == ViewedState::Viewed;
+        let current_viewed = !all_files && self.current_state() == ViewedState::Viewed;
         let shown = self.current_file.and_then(|f| review.files.get(f));
-        let whole_file =
-            shown.is_some_and(|f| matches!(f.status, FileStatus::Added | FileStatus::Deleted));
-        let comment_lane = shown.filter(|_| can_comment).map(|file| {
-            DiffGutterMarker::new(
-                COMMENT_LANE,
-                DiffLinePosition::new(file.path.clone(), DiffSide::Modified, 0),
-            )
-        });
+        let whole_file = !all_files
+            && shown.is_some_and(|f| matches!(f.status, FileStatus::Added | FileStatus::Deleted));
+        let comment_lane = if all_files {
+            self.feed
+                .entries()
+                .first()
+                .filter(|_| can_comment)
+                .map(|entry| {
+                    DiffGutterMarker::new(
+                        COMMENT_LANE,
+                        DiffLinePosition::new(entry.path.clone(), DiffSide::Modified, 0),
+                    )
+                })
+        } else {
+            shown.filter(|_| can_comment).map(|file| {
+                DiffGutterMarker::new(
+                    COMMENT_LANE,
+                    DiffLinePosition::new(file.path.clone(), DiffSide::Modified, 0),
+                )
+            })
+        };
         let comment_marker = self.comment_marker().filter(|_| can_comment).cloned();
         let marker_view = view.clone();
         let resizable = split_mode
-            && shown.is_some_and(|f| !f.binary && f.additions + f.deletions > 0)
-            && body_width >= 2. * SPLIT_MIN_COLUMN;
+            && body_width >= 2. * SPLIT_MIN_COLUMN
+            && if all_files {
+                !self.feed.is_loading() && !self.feed.is_empty() && !self.nothing_unviewed()
+            } else {
+                shown.is_some_and(|f| !f.binary && f.additions + f.deletions > 0)
+            };
         let divider_center = DIFF_BORDER + body_width * ratio - 0.5;
         let grip = theme.drag_border;
         let dragging = self.split_drag.is_some() && cx.has_active_drag();
         let blame = self.blame_marks();
         let find_decorations = self.find.as_ref().map(|find| find.decorations());
         let find_bar = self.render_find_bar(cx);
+        let sticky_header = (all_files && placeholder.is_none())
+            .then(|| self.render_sticky_header(&view, cx))
+            .flatten();
         let area = div()
             .id("diff-area")
             .relative()
             .flex_1()
             .min_h_0()
             .when(current_viewed, |el| el.bg(viewed_bg))
-            .on_scroll(cx.listener(|this, _, _, cx| this.note_manual_scroll(cx)))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                this.note_manual_scroll(cx);
+                let delta_y = match event.delta {
+                    ScrollDelta::Pixels(p) => -f32::from(p.y),
+                    ScrollDelta::Lines(l) => -l.y * 24.0,
+                };
+                this.feed_note_scroll(delta_y, cx);
+            }))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !hovered && this.leave_diff() {
                     cx.notify();
                 }
             }))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.note_manual_scroll(cx)))
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if window.has_focused_input(cx) {
+                    return;
+                }
                 let keys = &event.keystroke;
                 let plain = !keys.modifiers.alt
                     && !keys.modifiers.control
                     && !keys.modifiers.platform
                     && !keys.modifiers.function;
-                if plain
-                    && matches!(
-                        keys.key.as_str(),
-                        "up" | "down" | "pageup" | "pagedown" | "home" | "end"
-                    )
-                {
-                    this.note_manual_scroll(cx);
+                if plain {
+                    match keys.key.as_str() {
+                        "down" | "pagedown" | "end" => {
+                            this.note_manual_scroll(cx);
+                            this.feed_note_scroll(48.0, cx);
+                        }
+                        "up" | "pageup" | "home" => {
+                            this.note_manual_scroll(cx);
+                            this.feed_note_scroll(-48.0, cx);
+                        }
+                        _ => {}
+                    }
                 }
             }))
             .on_drag_move(
@@ -953,7 +1112,12 @@ impl ReviewView {
                 Some(placeholder) => el.child(focus_holder(&diff_focus, placeholder)),
                 None => el.child(
                     Diff::new(&self.diff)
-                        .header_visible(false)
+                        .header_visible(all_files)
+                        .when(all_files, |diff| {
+                            diff.render_header(move |file, _, cx| {
+                                feed::render_feed_header(&header_view, file, cx)
+                            })
+                        })
                         .hover_highlight(DiffHoverHighlight::LineNumber)
                         .soft_wrap(wrap)
                         .when(split_mode, |diff| diff.split_ratio(ratio))
@@ -965,9 +1129,10 @@ impl ReviewView {
                         .render_annotation(move |annotation, window, cx| {
                             comments::render_annotation(&annotation_view, annotation, window, cx)
                         })
-                        .when(can_comment || can_ask, |diff| {
+                        .when(can_comment || can_ask || all_files, |diff| {
                             diff.on_line_hover(move |position, _, cx| {
                                 hover_view.update(cx, |this, cx| {
+                                    this.feed_note_hover(position, cx);
                                     if this.set_hovered_line(position) {
                                         cx.notify();
                                     }
@@ -1014,19 +1179,32 @@ impl ReviewView {
             })
             .child(
                 canvas(
-                    move |bounds, _, cx| {
-                        let width = f32::from(bounds.size.width);
-                        measure_view.update(cx, |this, cx| {
-                            if (this.split_width - width).abs() >= 0.5 {
-                                this.split_width = width;
-                                cx.notify();
-                            }
-                        });
+                    {
+                        let measure_view = measure_view.clone();
+                        move |bounds, _, cx| {
+                            let width = f32::from(bounds.size.width);
+                            measure_view.update(cx, |this, cx| {
+                                if (this.split_width - width).abs() >= 0.5 {
+                                    this.split_width = width;
+                                    cx.notify();
+                                }
+                            });
+                        }
                     },
-                    |_, _, _, _| {},
+                    move |bounds, _, window, cx| {
+                        if all_files {
+                            let top = f32::from(bounds.top());
+                            let width = f32::from(bounds.size.width);
+                            let height = f32::from(bounds.size.height);
+                            let rem = f32::from(window.rem_size());
+                            measure_view.update(cx, |this, cx| {
+                                this.feed_sync_frame(top, width, height, rem, cx);
+                            });
+                        }
+                    },
                 )
                 .absolute()
-                .size_full(),
+                .inset_0(),
             )
             .when(resizable, |el| {
                 el.child(
@@ -1067,6 +1245,7 @@ impl ReviewView {
                         })),
                 )
             })
+            .children(sticky_header)
             .children(find_bar);
         if can_ask {
             area.context_menu(move |menu, _, cx| {
@@ -1095,7 +1274,7 @@ impl ReviewView {
 }
 
 pub(super) const TOOLBAR_HEIGHT_REMS: f32 = 2.125;
-const DIFF_BORDER: f32 = 1.;
+pub(super) const DIFF_BORDER: f32 = 1.;
 const GUTTER_DIGITS: f32 = 5.;
 const SPLIT_HANDLE: f32 = 8.;
 const SPLIT_GRIP: f32 = 2.;
@@ -1567,6 +1746,13 @@ impl Render for ReviewView {
                     cx.propagate();
                 } else {
                     this.toggle_blocks(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAllFiles, window, cx| {
+                if window.has_focused_input(cx) {
+                    cx.propagate();
+                } else {
+                    this.toggle_all_files(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleRenderedMarkdown, window, cx| {

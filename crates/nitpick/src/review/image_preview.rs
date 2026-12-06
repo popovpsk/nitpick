@@ -103,8 +103,9 @@ impl ImagePreview {
 
 impl ReviewView {
     pub(super) fn request_image_preview(&mut self, cx: &mut Context<Self>) {
-        let file = self
-            .current_file
+        let file = (!self.all_files_mode(cx))
+            .then_some(self.current_file)
+            .flatten()
             .and_then(|ix| self.review.as_ref()?.files.get(ix));
         if let Some(file) = file
             && self.image_preview.shows(file)

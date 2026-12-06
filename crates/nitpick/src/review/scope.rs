@@ -239,6 +239,11 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) {
         let viewed = self.scope_state(file, runs.as_deref()) == ViewedState::Viewed;
+        if self.all_files_mode(cx) {
+            self.mark_with_collapse(&[(file, runs)], !viewed, false, cx);
+            self.feed_after_viewed_toggle(file, !viewed, advance, cx);
+            return;
+        }
         self.mark(&[(file, runs)], !viewed, cx);
         if !viewed
             && advance
@@ -259,6 +264,16 @@ impl ReviewView {
         &mut self,
         items: &[(usize, Option<Vec<usize>>)],
         viewed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.mark_with_collapse(items, viewed, true, cx);
+    }
+
+    pub(super) fn mark_with_collapse(
+        &mut self,
+        items: &[(usize, Option<Vec<usize>>)],
+        viewed: bool,
+        sync_collapse: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(review) = self.review.clone() else {
@@ -325,7 +340,7 @@ impl ReviewView {
             }
         });
         self.refresh_viewed(cx);
-        self.after_marking(&touched, viewed, cx);
+        self.after_marking(&touched, viewed, sync_collapse, cx);
     }
 
     pub(super) fn is_kept_unviewed(&self, file: usize, runs: Option<&[usize]>) -> bool {
@@ -382,6 +397,15 @@ impl ReviewView {
     }
 
     pub(super) fn sync_scope(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.all_files_mode(cx) {
+            let target = if self.feed.is_loading() && self.feed_has_pending_scroll() {
+                self.feed.pending_scroll()
+            } else {
+                self.current_file.map(super::feed::PendingScroll::File)
+            };
+            self.install_feed(target, false, cx);
+            return true;
+        }
         let Some(file) = self.current_file else {
             return false;
         };
@@ -398,7 +422,11 @@ impl ReviewView {
     }
 
     pub(super) fn nothing_unviewed(&self) -> bool {
-        self.shown_runs.as_ref().is_some_and(Vec::is_empty)
+        if self.feed_mode_active {
+            self.unviewed_only && !self.feed.is_loading() && self.feed.is_empty()
+        } else {
+            self.shown_runs.as_ref().is_some_and(Vec::is_empty)
+        }
     }
 
     pub(super) fn shown_changes(&self, file: usize) -> Vec<Change> {
@@ -409,11 +437,17 @@ impl ReviewView {
         else {
             return Vec::new();
         };
-        match self
-            .shown_runs
-            .as_ref()
-            .filter(|_| self.current_file == Some(file))
-        {
+        let runs = if self.feed_mode_active {
+            if !self.feed.is_loading() && self.feed.index_of_file(file).is_none() {
+                return Vec::new();
+            }
+            self.feed.runs_for(file)
+        } else {
+            self.shown_runs
+                .as_deref()
+                .filter(|_| self.current_file == Some(file))
+        };
+        match runs {
             Some(runs) => runs
                 .iter()
                 .filter_map(|&run| shown.changes.get(run).copied())
@@ -423,11 +457,17 @@ impl ReviewView {
     }
 
     pub(super) fn shown_index(&self, file: usize, run: usize) -> Option<usize> {
-        match self
-            .shown_runs
-            .as_ref()
-            .filter(|_| self.current_file == Some(file))
-        {
+        let runs = if self.feed_mode_active {
+            if !self.feed.is_loading() && self.feed.index_of_file(file).is_none() {
+                return None;
+            }
+            self.feed.runs_for(file)
+        } else {
+            self.shown_runs
+                .as_deref()
+                .filter(|_| self.current_file == Some(file))
+        };
+        match runs {
             Some(runs) => runs.iter().position(|&r| r == run),
             None => Some(run),
         }
@@ -469,6 +509,10 @@ impl ReviewView {
         position: DiffLinePosition,
         cx: &mut Context<Self>,
     ) {
+        if self.all_files_mode(cx) {
+            self.feed_reveal_line(file, position, cx);
+            return;
+        }
         if self.current_file != Some(file) {
             self.show_file(file, cx);
         }
@@ -479,19 +523,41 @@ impl ReviewView {
             .update(cx, |state, cx| state.scroll_to_line(position, cx));
     }
 
+    fn has_partial_block_runs(&self, file: usize, all_files: bool) -> bool {
+        let Some(review) = self.review.as_ref() else {
+            return false;
+        };
+        if all_files {
+            return self
+                .current_section()
+                .and_then(|section| self.overview.sections.get(section))
+                .is_some_and(|section| {
+                    section.runs.iter().any(|(&f, runs)| {
+                        !runs.is_empty()
+                            && review
+                                .files
+                                .get(f)
+                                .is_some_and(|shown| runs.len() < shown.changes.len())
+                    })
+                });
+        }
+        self.entry_runs(self.current_section(), file)
+            .is_some_and(|runs| {
+                review
+                    .files
+                    .get(file)
+                    .is_some_and(|shown| runs.len() < shown.changes.len())
+            })
+    }
+
     pub(super) fn render_scope_toggles(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let file = self.current_file?;
         let s = tr();
+        let all_files = self.all_files_mode(cx);
         let block = self.block_mode()
-            && self
-                .entry_runs(self.current_section(), file)
-                .is_some_and(|runs| {
-                    self.review
-                        .as_ref()
-                        .and_then(|review| review.files.get(file))
-                        .is_some_and(|shown| runs.len() < shown.changes.len())
-                });
-        let since = self.unviewed_only || self.file_partial(file);
+            && ((all_files && self.whole_file) || self.has_partial_block_runs(file, all_files));
+        let since =
+            self.unviewed_only || self.file_partial(file) || (all_files && self.viewed_count() > 0);
         if !block && !since {
             return None;
         }

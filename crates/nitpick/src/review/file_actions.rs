@@ -761,14 +761,17 @@ impl ReviewView {
         })
     }
 
-    fn shown_target(&self) -> Option<MenuTarget> {
-        let file = self.current_file?;
+    fn file_target(&self, file: usize) -> Option<MenuTarget> {
         let shown = self.review.as_ref()?.files.get(file)?;
         Some(MenuTarget {
             path: shown.path.clone(),
             file: Some(file),
             status: shown.status,
         })
+    }
+
+    fn shown_target(&self) -> Option<MenuTarget> {
+        self.file_target(self.current_file?)
     }
 
     fn web_label(&self) -> Option<SharedString> {

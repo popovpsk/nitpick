@@ -1036,6 +1036,17 @@ impl ReviewView {
         if self.markdown_active() || self.current_file != Some(file) {
             return;
         }
+        if self.feed_mode_active && self.feed.is_loading() {
+            let target = match self.wanted_for(file) {
+                Some(runs) if runs.contains(&run) => Some(run),
+                Some(runs) => runs.first().copied(),
+                None => Some(run),
+            };
+            if let Some(target) = target {
+                self.feed_set_pending_run(file, target);
+            }
+            return;
+        }
         if let Some(change) = self.shown_index(file, run)
             && change < self.shown_changes(file).len()
         {

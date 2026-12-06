@@ -268,7 +268,8 @@ impl ReviewView {
     }
 
     pub(super) fn markdown_active(&self) -> bool {
-        self.markdown.enabled
+        !self.feed_mode_active
+            && self.markdown.enabled
             && self
                 .markdown_file()
                 .is_some_and(|file| self.markdown.code_for.as_ref() != Some(&file.path))

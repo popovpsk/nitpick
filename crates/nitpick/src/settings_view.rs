@@ -37,9 +37,9 @@ use crate::keymap::{self, COMMANDS, Command, Group};
 use crate::localization::{sync_active_lang, tr};
 use crate::review::{HostOs, editor_presets};
 use crate::settings_store::{
-    CustomAgent, LangChoice, SettingsStore, ThemeChoice, TreeSide, UI_SCALES, WrapLines,
-    apply_saved_theme, apply_theme, end_syntax_preview, preview_syntax_colors, repo_key, settings,
-    syntax_palette_names, update_settings,
+    CustomAgent, DiffViewMode, LangChoice, SettingsStore, ThemeChoice, TreeSide, UI_SCALES,
+    WrapLines, apply_saved_theme, apply_theme, end_syntax_preview, preview_syntax_colors, repo_key,
+    settings, syntax_palette_names, update_settings,
 };
 use crate::shortcut_dialog::{self, keystroke_element, where_label};
 use crate::workspace::{CloseWindow, ShowSettings};
@@ -2346,6 +2346,28 @@ impl Render for SettingsView {
                     )
                     .description(s.ignore_whitespace_desc.clone()),
                 )
+                .item(SettingItem::new(
+                    s.diff_view_mode.clone(),
+                    SettingField::render(|_, _, cx| {
+                        let s = tr();
+                        choice_buttons(
+                            "diff-view-mode",
+                            vec![
+                                (s.single_file_view.clone(), DiffViewMode::SingleFile),
+                                (s.all_files_view.clone(), DiffViewMode::AllFiles),
+                            ],
+                            settings(cx).diff_view_mode,
+                            |st, v| st.diff_view_mode = v,
+                        )
+                    }),
+                ))
+                .item(SettingItem::new(
+                    s.collapse_viewed_files.clone(),
+                    SettingField::switch(
+                        |cx| settings(cx).collapse_viewed_files,
+                        |value, cx| update_settings(cx, |s| s.collapse_viewed_files = value),
+                    ),
+                ))
                 .item(SettingItem::new(
                     s.collapse_viewed_folders.clone(),
                     SettingField::switch(

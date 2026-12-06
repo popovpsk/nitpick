@@ -2,7 +2,7 @@
 
 One review: a branch comparison, a merge request (a GitLab merge request or a GitHub pull
 request, through `forge`) or the uncommitted changes of the work tree, loaded into a file
-tree, a diff of one file at a time, per-file "viewed" marks, an optional blame of the shown
+tree, a single-file or continuous all-files diff view, per-file "viewed" marks, an optional blame of the shown
 file, for a merge request its discussions, a side panel with the review assistant, and the
 review's last overview, which the tree can show as reading blocks.
 `ReviewView` is the entity; the window creates one per opened review.
@@ -56,9 +56,21 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - `diff_panel.rs` — the review header (branch pickers with pull buttons, the MR, or the work
   tree; the commits button), the viewed progress widget the tree header shows
   (`render_viewed_progress`), the file toolbar (change and file navigation, the shown file's
-  label as a cached `FileLabel`, open-file, viewed and layout controls) and the `Diff` element with its
+  label as a cached `FileLabel`, open-file, expand-all / collapse-all files in all-files mode,
+  diff view mode, viewed and layout controls) and the `Diff` element with its
   movable split divider; the sliding, resizable tree panel; the assistant panel's place in
   the body; `Render for ReviewView`.
+- `feed.rs` — continuous all-files diff mode (`FeedState`, `FeedEntry`, `PendingScroll`,
+  `render_feed_header`, `render_sticky_header`): parses the active review's visible files (or
+  the active block's files and runs in block mode) on GPUI's background executor into one
+  multi-file `DiffState`, renders per-file headers flush inside `Diff`'s header row plus an
+  opaque pinned sticky header overlay inside `Diff`'s inner frame that slides upward when the
+  next header meets it (where clicking a header folds or unfolds the file, with the active
+  `Space` target emphasized via semibold path text and the shortcut badge), toggles
+  `Viewed` (using precomputed label strings), measures visible header outer bounds into
+  `review_core::FeedFocus` to keep the active file, sticky overlay, tree selection, toolbar and
+  `Space` target in sync, and collapses/expands viewed files with scroll anchoring when
+  `collapse_viewed_files` is on.
 - `agent/` — the review assistant (`AgentPanel`, an entity `ReviewView` holds: the panel, the
   conversation and the harness session of the review); see `agent/doc.md`. `ReviewView` feeds it
   through `sync_agent`, which hands over a `ReviewContext` after an install, a discussions load,
@@ -258,9 +270,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   another counter, a clock or a spinner at 12 px), and the Viewed button shows a minus box. Unmarking a file by hand keeps it from
   auto-mark as before.
 - "Unviewed" (`unviewed_only`, view state, off by default) shows only the runs not viewed
-  yet; its toggle is in the toolbar while the shown file is partly viewed or the mode is on,
-  and a view with nothing left says so. It works the same with and without an overview, for
-  every review kind; there is no separate diff between versions any more.
+  yet; its toggle is in the toolbar while the shown file is partly viewed, the mode is on, or
+  (in all-files mode) at least one file is viewed, and a view with nothing left says so. It works
+  the same with and without an overview, for every review kind.
 - Files filter: the search button in the Files header (`FindFile`, ⌘/Ctrl-P) slides out a
   field under the title; with text it replaces the tree with files visible in the tree,
   ranked by `review_core::rank` over (name, path) and drawn with the matched characters
@@ -301,8 +313,13 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   background executor; a result for an older query is dropped. The per-file counts tint the
   tree: a file with a hit, and a collapsed folder holding one, get a faint yellow background
   (`TreeRow::found`, before the viewed tint; the selection still wins); closing the bar clears
-  it. Stepping (Enter, Shift-Enter, the arrows) stays inside the shown file; "No results" is
-  about the shown file and turns red only when no file matches.
+  it. Stepping (Enter, Shift-Enter, the arrows) stays inside the shown file in single-file mode;
+  in all-files mode (`DiffViewMode::AllFiles`), Find searches across every file in the active
+  feed on the background executor (`FindBar::feed_groups`), highlights matches across all
+  matching files at once, counts total hits across the feed, and steps across files in feed
+  order (expanding collapsed files or widening `unviewed_only`/`whole_file` on jump via
+  `feed_reveal_line`). "No results" is about the shown file or feed and turns red only when no
+  file matches.
 - `FindInFile` with a mouse text selection in the diff puts that text into the field (all
   selected), whether the bar was closed or open, and searches at once; otherwise the field
   keeps its last text. Any selection that is not blank seeds it, several lines included (one
@@ -363,10 +380,17 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   header shows a worktree switcher chip (`worktree_picker.rs`).
 - The patch is requested with full-file context so the diff can expand folded lines; over
   48 MB it is recomputed with 3 lines and the header says so.
-- Exactly one file is in the `DiffState` at a time; selecting a file replaces it. This bounds
-  highlighting work on huge reviews, and is why the `Diff` draws no file header
-  (`header_visible(false)`): the toolbar names the file instead. File-level annotations
-  still render, since the component keeps them when the header is hidden.
+- Single-file mode (`DiffViewMode::SingleFile`, default) puts one file in `DiffState` at a time
+  with `header_visible(false)` and bounds highlighting work on huge reviews. All-files mode
+  (`DiffViewMode::AllFiles`, toggled from the toolbar, Settings or `ToggleAllFiles`) parses all
+  files in tree order (or the current block's files in block mode) off the UI thread into one
+  multi-file `DiffState` with `header_visible(true)`, custom per-file headers
+  (`feed::render_feed_header`), and a pinned top sticky header (`feed::render_sticky_header`);
+  the toolbar tracks the active file, annotations load for every file in the feed, and `Space`
+  marks the active file viewed, optionally collapsing it (`collapse_viewed_files`, on by
+  default) and anchoring scroll via `review_core::FeedFocus`. Manual chevron/header collapse
+  toggles folding without triggering `auto_mark_viewed`, and passive scroll avoids
+  auto-collapsing viewed files.
 - Diff highlighting: `set_diff_files` installs `injecting_highlighter` on the `DiffState`
   while the shown file needs injections (Vue) and clears it otherwise, so every other
   language keeps the component's highlighter, whose colors resolve at paint. Its styles are
@@ -382,11 +406,14 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   non-zero, and a "new file" / "deleted" / "renamed" tag (the renamed tag's tooltip names the
   old path), then Open file right after them, as part of what names the file (a menu: open in
   editor and copy path with their keys, open in GitLab / on GitHub); the cross-file hint
-  follows. On the right: find, rendered Markdown (a Markdown file only), blame, the
+  follows. On the right: find, rendered Markdown (a Markdown file only, in single-file mode), blame,
+  expand-all / collapse-all files (visible when `AllFiles` is non-empty, disabled when all files
+  are already expanded or collapsed), the single-file / all-files view switcher (`ToggleAllFiles`), the
   split / unified layout (the only place to change it), and last the Viewed split button (a
   checkbox-style toggle, green once viewed, with `ToggleViewed`'s key in its tooltip; its caret
-  holds the two marking behaviours as checkable items: mark on leave (`auto_mark_viewed`) and
-  go to the next file (`advance_on_viewed`), which live nowhere else; its menu opens from its
+  holds the marking behaviours as checkable items — mark on leave (`auto_mark_viewed`),
+  go to the next file (`advance_on_viewed`), and in all-files mode `collapse_viewed_files` plus
+  collapse-all / expand-all files; its menu opens from its
   right edge): it is mostly pressed with Space, so it closes the row rather than sitting
   between the buttons used with the mouse. Every button whose action has a key
   shows it in its tooltip (`tooltip_with_action`).
@@ -723,11 +750,12 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   whichever window happens to be active, and never inside that window's own update.
 - The review observes the settings: a new diff layout applies at once, a change of "ignore
   whitespace" reloads.
-- The `DiffState` mode is decided per file (`diff_mode`): an added or deleted file is always
-  unified (one column, whatever the layout setting), anything else follows the setting. It
-  is per file because exactly one file is in the state; the toolbar keeps showing the saved
-  layout. `sync_diff_mode` applies it before a new file goes in (`show_file`) and when the
-  layout changes (`apply_settings`, `set_layout`), never from `render`.
+- The `DiffState` mode is decided per file in `SingleFile` mode (`diff_mode`): an added or deleted file is always
+  unified (one column, whatever the layout setting), anything else follows the setting; in `AllFiles` mode
+  `DiffState` uses the saved layout across all files in the feed. The
+  toolbar keeps showing the saved layout. `sync_diff_mode` applies it before a new file or feed
+  goes in (`show_file`, `finish_feed`) and when the layout changes (`apply_settings`, `set_layout`),
+  never from `render`.
 - With the Split setting the `Diff` soft-wraps, whole-file views included: the component
   splits its content width at the split ratio and wrapping pins that width to the viewport,
   so the two columns always share exactly the viewport. With Unified, long lines scroll
@@ -999,18 +1027,22 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - Comments sheet order is the user's choice (newest first, oldest first, by file),
   remembered app-wide; newest first is the default, since the new-comment button sits on
   top.
-- One file at a time rather than all files in one scrolling list, so only the shown file is
-  held parsed.
+- Switchable diff view mode: single-file mode holds one parsed file at a time (without an inline
+  header row, keeping the file identity in the toolbar), while all-files mode renders the
+  continuous scrolling feed with per-file collapsible headers and a pinned sticky header.
 - Viewed progress is local; neither GitLab nor GitHub has an API for its "viewed" checkboxes.
 - The uncommitted-changes review compares with `HEAD`, not with a target branch.
 - Pull is fast-forward only and only from the branch chips of a branch review.
-- Added and deleted files show as one whole file, never as a split with an empty side, and
-  as plain highlighted code: no change fill, a thin colored bar instead.
-- No file header row above the code; the toolbar carries the file, as in IntelliJ's diff
-  viewer.
+- In single-file mode, added and deleted files show as one whole file, never as a split with an
+  empty side, and as plain highlighted code: no change fill, a thin colored bar instead. In
+  all-files mode the feed shares one layout and standard change fills across all files.
+- In single-file mode there is no inline file header row above the code (the toolbar carries the
+  file, as in IntelliJ's diff viewer); all-files mode turns on inline headers and pins a sticky
+  header above the code for the file at the top edge.
 - The split divider is movable; its ratio is one app-wide setting, not per file or
   repository.
-- "Viewed" has one control, the toolbar button.
+- In single-file mode, "Viewed" lives in the toolbar; in all-files mode, each inline file header
+  and the sticky header also carry a per-file "Viewed" control alongside the toolbar button.
 - One commit is a view of the same review (the header's commits button), not a separate
   review kind; it is never persisted and disables line comments.
 - Find in file tints whole lines, not the matched text, since the `Diff` exposes line

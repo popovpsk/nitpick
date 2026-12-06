@@ -60,6 +60,15 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   (the first line of the range the patch shows).
 - `diff_link_tests.rs` — every form, percent-coding and round trips, refusals, extraction
   from markdown, line checks.
+- `feed.rs` — continuous all-files diff focus state machine (`FeedFocus`, `FeedItem`,
+  `HeaderRect`, `FeedViewport`, `CollapseAnchor`, `StickyHeader`): reading-line selection,
+  collapsed-file skip, pinned selection with directional scroll release, boundary hysteresis,
+  zero-header hover fallback, collapse scroll anchoring, and top sticky header placement with
+  next-header push-up.
+- `feed_tests.rs` — top reading-probe scaling, bottom-entry non-stealing while scrolling
+  down, preceding tall-file reconstruction, collapsed-file skipping and all-collapsed
+  fallback, boundary hysteresis, programmatic jump-target handoff and scroll-delta release,
+  collapse anchor decisions, and sticky header pinning/push-up transitions.
 - `fuzzy.rs` — `fuzzy_match(query, text)` → score and matched byte offsets; `rank` over
   `(label, optional detail)` items; `highlight_ranges` (offsets → byte ranges of whole chars).
 - `language.rs` — `language_override(path)`: the highlighter language for a path by file
@@ -338,6 +347,29 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   unrelated sets the button's count, taken over this review only, does not show), does not parse, does not hide its
   own path, names a path outside the review, or would hide every tracked file; a path already
   hidden reports `Hidden`; otherwise it counts the tracked files the pattern would hide.
+- Continuous diff focus (`feed::FeedFocus`): the reading probe sits at `clamp(height * 0.10, 40, 64)`
+  below the viewport top so scrolling down keeps the active file in focus until it leaves the
+  top reading edge instead of letting a file newly appearing below steal `Space`. Visible file
+  intervals are reconstructed from rendered header bounds (including the file immediately
+  preceding the topmost visible header when that header starts below `0`), and frame-to-frame
+  scroll delta is measured directly from shared visible headers so trackpad, wheel (even where
+  `ScrollBounce` stops propagation) and scrollbar drags behave consistently. Scroll-driven
+  selection skips collapsed files unless every visible file is collapsed and keeps the current
+  file within a `±16 px` boundary hysteresis band. Programmatic jumps (`pin` from tree
+  click, file step, or `Space` advance) hold a short-lived jump target that hands off to
+  normal scroll tracking once the target reaches `probe + 16 px` or after `24 px` of user
+  scroll; there is no manual click-to-select pin. When a frame transitions from visible headers
+  to an empty viewport with a known scroll direction, `sync_frame` advances to the last
+  expanded file below the previous headers or retreats to the nearest expanded file before the
+  first previous header; viewport resizes and `suppress_next_scroll` ignore single-frame header
+  shifts so layout reflows are not treated as user scroll. `plan_collapse` keeps scroll stationary when
+  the collapsed file's header has room for the following file, anchors the collapsed header at
+  the top when scrolled past or near the bottom edge, and scrolls directly to non-adjacent
+  targets. `sticky_header` pins the expanded file whose content touches the top edge of the
+  diff body (`last_headers[0].top < -0.5`, `last_headers[0].top > 0.5` selecting `index - 1`,
+  or the active expanded file when zero headers are visible, skipping collapsed files) and
+  shifts it upward smoothly by `next_header.top - sticky_height` as the following file header
+  meets it.
 - Moved-code detection (`moved::detect`): extracts non-empty whitespace-trimmed lines from removed
   and added runs of every file section using `line_map::parse_hunk_header` (capped at
   `MAX_INDEXED_LINES` = 50 000 lines, saturating line increments on malformed headers), first
