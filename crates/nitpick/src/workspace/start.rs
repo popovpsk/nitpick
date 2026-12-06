@@ -747,8 +747,8 @@ impl StartView {
         let current = self.sort;
         let choices = [RequestSort::Created, RequestSort::Updated];
         Button::new("mr-sort")
-            .outline()
-            .small()
+            .ghost()
+            .xsmall()
             .icon(Icon::new(Icons::ArrowDownUp))
             .label(sort_label(current))
             .tooltip(s.request_sort.clone())
@@ -822,7 +822,6 @@ impl StartView {
         let direct_action = self.render_direct_action(cx);
         let has_direct = direct_action.is_some();
         let show_controls = matches!(self.mr_state, MrListState::Loaded);
-        let sort_button = show_controls.then(|| self.render_sort_button());
         let theme = cx.theme();
         let body = match &self.mr_state {
             MrListState::Unconfigured(kind) => v_flex()
@@ -993,18 +992,21 @@ impl StartView {
                             .prefix(Icon::new(IconName::Search).small().text_color(muted))
                             .flex_1(),
                     )
-                    .children(sort_button)
                     .when(show_controls, |el| {
                         el.child(
-                            Button::new("mr-refresh")
-                                .small()
-                                .ghost()
-                                .icon(IconName::RefreshCw)
-                                .tooltip(s.refresh.clone())
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.load_merge_requests(true, cx)
-                                    }),
+                            h_flex()
+                                .gap_1()
+                                .items_center()
+                                .child(self.render_sort_button())
+                                .child(
+                                    Button::new("mr-refresh")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::RefreshCw)
+                                        .tooltip(s.refresh.clone())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.load_merge_requests(true, cx)
+                                        })),
                                 ),
                         )
                     }),

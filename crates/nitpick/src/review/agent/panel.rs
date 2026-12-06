@@ -83,15 +83,25 @@ pub(in crate::review) fn frame(panel: &Entity<AgentPanel>, cx: &App) -> Option<A
     let closing = state.closing;
     let toggles = state.toggles;
     let resizing = panel.clone();
+    let grip = theme.drag_border;
     let handle = div()
         .id("agent-resize")
+        .group("agent-resize")
         .absolute()
         .top_0()
-        .left(px(-2.))
+        .left(px(-3.))
         .h_full()
-        .w(px(5.))
+        .w(px(6.))
+        .flex()
+        .justify_center()
         .cursor(CursorStyle::ResizeLeftRight)
-        .hover(|el| el.bg(theme.drag_border))
+        .block_mouse_except_scroll()
+        .child(
+            div()
+                .w(px(2.))
+                .h_full()
+                .group_hover("agent-resize", move |style| style.bg(grip)),
+        )
         .on_drag(AgentResize, |drag, _, _, cx| {
             cx.stop_propagation();
             cx.new(|_| drag.clone())
@@ -101,8 +111,6 @@ pub(in crate::review) fn frame(panel: &Entity<AgentPanel>, cx: &App) -> Option<A
         .relative()
         .flex_none()
         .h_full()
-        .border_l_1()
-        .border_color(theme.border)
         .on_drag_move(move |event: &DragMoveEvent<AgentResize>, _, cx| {
             let width = event.bounds.right() - event.event.position.x;
             resizing.update(cx, |panel, cx| panel.resize(f32::from(width), cx));
@@ -111,6 +119,8 @@ pub(in crate::review) fn frame(panel: &Entity<AgentPanel>, cx: &App) -> Option<A
             div()
                 .size_full()
                 .overflow_hidden()
+                .border_l_1()
+                .border_color(theme.border)
                 .child(div().h_full().w(px(width)).child(panel.clone())),
         )
         .when(!closing, |el| el.child(handle))

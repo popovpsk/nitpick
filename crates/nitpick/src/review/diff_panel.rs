@@ -1629,6 +1629,32 @@ impl Render for TreeResize {
     }
 }
 
+fn tree_resize_handle(grip: Hsla) -> AnyElement {
+    div()
+        .id("tree-resize")
+        .group("tree-resize")
+        .absolute()
+        .top_0()
+        .left(px(-3.))
+        .h_full()
+        .w(px(6.))
+        .flex()
+        .justify_center()
+        .cursor(CursorStyle::ResizeLeftRight)
+        .block_mouse_except_scroll()
+        .child(
+            div()
+                .w(px(2.))
+                .h_full()
+                .group_hover("tree-resize", move |style| style.bg(grip)),
+        )
+        .on_drag(TreeResize, |drag, _, _, cx| {
+            cx.stop_propagation();
+            cx.new(|_| drag.clone())
+        })
+        .into_any_element()
+}
+
 impl ReviewView {
     fn render_tree_panel(
         &self,
@@ -1639,34 +1665,23 @@ impl ReviewView {
         let theme = cx.theme();
         let width = self.tree_width;
         let closing = self.tree_closing;
-        let handle = div()
-            .id("tree-resize")
-            .absolute()
-            .top_0()
-            .h_full()
-            .w(px(5.))
-            .when(side == TreeSide::Left, |el| el.right(px(-2.)))
-            .when(side == TreeSide::Right, |el| el.left(px(-2.)))
-            .cursor(CursorStyle::ResizeLeftRight)
-            .hover(|el| el.bg(theme.drag_border))
-            .on_drag(TreeResize, |drag, _, _, cx| {
-                cx.stop_propagation();
-                cx.new(|_| drag.clone())
-            });
+        let grip = theme.drag_border;
         let panel = div()
             .relative()
             .flex_none()
             .h_full()
-            .when(side == TreeSide::Left, |el| el.border_r_1())
-            .when(side == TreeSide::Right, |el| el.border_l_1())
-            .border_color(theme.border)
             .child(
                 div()
                     .size_full()
                     .overflow_hidden()
+                    .when(side == TreeSide::Left, |el| el.border_r_1())
+                    .when(side == TreeSide::Right, |el| el.border_l_1())
+                    .border_color(theme.border)
                     .child(div().h_full().w(px(width)).child(tree)),
             )
-            .when(!closing, |el| el.child(handle))
+            .when(!closing && side == TreeSide::Right, |el| {
+                el.child(tree_resize_handle(grip))
+            })
             .when(closing, |el| {
                 el.child(
                     div()
@@ -1900,7 +1915,15 @@ impl Render for ReviewView {
                     this.resize_tree(f32::from(width), cx);
                 }),
             );
-        let diff = div().flex_1().min_w_0().h_full().child(diff);
+        let left_tree_handle = (side == TreeSide::Left && self.tree_visible && !self.tree_closing)
+            .then(|| tree_resize_handle(cx.theme().drag_border));
+        let diff = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(diff)
+            .children(left_tree_handle);
         let agent_panel = agent::frame(&self.agent, cx);
         let body = match side {
             TreeSide::Left => body.children(tree_panel).child(diff).children(agent_panel),

@@ -87,7 +87,9 @@ means and keeps the attachments (selections and comment threads) of the next que
   saves it.
 - The slide copies the tree panel's: the content keeps its full width inside an
   `overflow_hidden` box and a closing frame stays drawn until `SLIDE` ends, covered so it
-  takes no clicks; the frame exists only after a toggle, so it always animates. The drag listener
+  takes no clicks; the frame exists only after a toggle, so it always animates. The frame's
+  left border lives on the inner `overflow_hidden` box so the 6 px resize handle (2 px centered
+  `drag_border` hover line) paints over both adjacent borders cleanly. The drag listener
   sits on the frame itself, so the new width is the frame's right edge minus the pointer,
   whatever else shares the row.
 - `ReviewView` observes the entity and re-renders on every `cx.notify()` of the panel; the panel

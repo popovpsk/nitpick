@@ -30,8 +30,9 @@ window options and opening windows (`main.rs`), the settings window (`settings_w
   pull requests (GitHub) of the repository's remote on a configured host: one compact
   search/filter/open input (multi-token and fuzzy matching across number, title, branches,
   author and reviewers/assignees, plus GitLab/GitHub URL and `!123`/`#123`/`123` direct open),
-  a persisted `RequestSort` dropdown (`Created` default, `Updated`) and Refresh. All start
-  screen action buttons share the neutral `outline` style. The list reloads when a forge URL
+  a persisted `RequestSort` ghost dropdown (`Created` default, `Updated`) and ghost Refresh
+  beside it, matching the comments sort control. Start screen action buttons share the neutral
+  `outline` style. The list reloads when a forge URL
   or token changes (`forge_key`, a hash, so other settings changes don't refetch), on manual
   Refresh, or silently after a sort change when the list hit the server list cap (100 on
   GitLab, 300 on GitHub); Retry sits beside a load error.

@@ -641,7 +641,10 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   slide ends, covered so it takes no clicks. The first render of a review does not animate.
   Hiding the tree while it has focus moves focus to the diff first; otherwise the focused
   element vanishes and the `Review` key bindings (⌘B included) stop reaching the review. The drag handle on its inner
-  edge resizes it within `TREE_WIDTH_RANGE`; the width is saved to settings 400 ms after the
+  edge (a 6 px hit target with a centered 2 px `drag_border` hover line, attached to the diff's
+  left edge when the tree is on the left and to the tree panel's left edge with the border on
+  its inner box when on the right, so neither sibling nor border paints over the highlight)
+  resizes it within `TREE_WIDTH_RANGE`; the width is saved to settings 400 ms after the
   last move by a detached task, so closing the review right after a drag still saves it.
 - The comment composer survives file switches and reloads; Cancel or a submit closes it.
   Cancel asks first when it holds text, and so do the
