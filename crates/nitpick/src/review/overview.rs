@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use app_db::StoredOverview;
 use gpui::{
-    AnyView, App, AppContext as _, Context, Div, ParentElement as _, SharedString, Styled as _,
-    Task, Window, div, prelude::FluentBuilder as _, rems,
+    AnyView, App, AppContext as _, Context, Div, ElementId, ParentElement as _, SharedString,
+    Styled as _, Task, Window, div, prelude::FluentBuilder as _, rems,
 };
-use gpui_component::{ActiveTheme as _, h_flex, text::TextView, tooltip::Tooltip, v_flex};
+use gpui_component::{ActiveTheme as _, StyledExt as _, text::TextView, tooltip::Tooltip, v_flex};
 use review_core::overview::{
     self, Depth, FileInput, Format, HiddenCheck, Impact, Layout, Overview, PlacedBlock, Placement,
     check_hidden,
@@ -185,8 +185,9 @@ pub(in crate::review) fn impact_tags(impacts: &[Impact], styles: &ImpactStyles) 
             ImpactTag {
                 label,
                 color,
-                evidence: (!impact.evidence.is_empty()).then(|| {
-                    SharedString::from(overview::clip(&impact.evidence, overview::EVIDENCE_CHARS).0)
+                evidence: (!impact.evidence.trim().is_empty()).then(|| {
+                    let clipped = overview::clip(&impact.evidence, overview::EVIDENCE_CHARS).0;
+                    SharedString::from(review_core::md_diff::shallow_or_code(&clipped))
                 }),
             }
         })
@@ -197,20 +198,27 @@ pub(in crate::review) fn impact_chip(tag: &ImpactTag, cx: &App) -> Div {
     label_chip(tag.label.clone(), tag.color, cx)
 }
 
-pub(in crate::review) fn impact_evidence(tag: &ImpactTag, cx: &App) -> Div {
-    h_flex()
+pub(in crate::review) fn impact_evidence(
+    id: impl Into<ElementId>,
+    tag: &ImpactTag,
+    cx: &App,
+) -> Div {
+    let id = id.into();
+    v_flex()
         .w_full()
         .items_start()
-        .gap_1p5()
+        .gap_0p5()
         .child(impact_chip(tag, cx))
         .when_some(tag.evidence.clone(), |el, evidence| {
             el.child(
                 div()
-                    .flex_1()
+                    .w_full()
                     .min_w_0()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(evidence),
+                    .child(agent::guard_links(
+                        TextView::markdown(id, evidence).selectable(false),
+                    )),
             )
         })
 }
@@ -249,22 +257,48 @@ pub(in crate::review) fn block_tooltip(
 ) -> AnyView {
     let tip = tip.clone();
     Tooltip::element(move |_, cx| {
+        let theme = cx.theme();
         v_flex()
             .py_1()
-            .gap_1()
+            .px_0p5()
+            .gap_1p5()
             .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(tip.depth.clone()),
+                v_flex()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(theme.muted_foreground)
+                            .child(tip.depth.clone()),
+                    )
+                    .when_some(tip.title.clone(), |el, title| {
+                        el.child(div().text_sm().child(agent::guard_links(
+                            TextView::markdown("block-tip-title", title).selectable(false),
+                        )))
+                    }),
             )
-            .when_some(tip.title.clone(), |el, title| {
-                el.child(TextView::markdown("block-tip-title", title).selectable(false))
-            })
             .when_some(tip.why.clone(), |el, why| {
-                el.child(TextView::markdown("block-tip-why", why).selectable(false))
+                el.child(div().text_sm().child(agent::guard_links(
+                    TextView::markdown("block-tip-why", why).selectable(false),
+                )))
             })
-            .children(tip.impacts.iter().map(|tag| impact_evidence(tag, cx)))
+            .when(!tip.impacts.is_empty(), |el| {
+                el.child(
+                    v_flex()
+                        .w_full()
+                        .pt_2()
+                        .mt_0p5()
+                        .gap_2()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .children(
+                            tip.impacts.iter().enumerate().map(|(ix, tag)| {
+                                impact_evidence(("block-tip-impact", ix), tag, cx)
+                            }),
+                        ),
+                )
+            })
     })
     .max_w(rems(TIP_WIDTH_REMS))
     .build(window, cx)
@@ -1301,17 +1335,59 @@ impl ReviewView {
         let Some(placed) = layout.blocks.iter().find(|placed| placed.block == block) else {
             return;
         };
-        if let Some(section) = self.section_index(SectionKey::Block(block)) {
+        let previous_file = self.current_file;
+        let mut switched_from_files = false;
+        if settings(cx).blocks_tab_visible() {
+            if self.file_search.is_some() {
+                self.close_file_search(window, cx);
+            }
+            if !self.tree_visible {
+                self.toggle_tree(window, cx);
+            }
+            if !settings(cx).blocks_enabled() {
+                switched_from_files = true;
+                self.set_blocks(true, cx);
+                self.rebuild_tree(cx);
+                self.rebuild_rows();
+            }
+        }
+        let key = SectionKey::Block(block);
+        if let Some(section) = self.section_index(key) {
+            if self.expand_section(key) {
+                self.rebuild_rows();
+            }
             let files = self.section_files(section);
             let file = files
                 .iter()
                 .copied()
                 .find(|&file| !self.entry_viewed(Some(section), file))
                 .or_else(|| files.first().copied());
+            if switched_from_files {
+                if let Some(left) = previous_file
+                    && Some(left) != file
+                    && settings(cx).auto_mark_viewed
+                {
+                    self.auto_mark(left, None, cx);
+                }
+                self.shown_at = None;
+                self.overview.current = Some(key);
+            }
             if let Some(file) = file {
                 self.show_entry(section, file, cx);
+            } else if switched_from_files {
+                self.sync_scope(cx);
+            }
+            if let Some(heading_row) = self
+                .rows
+                .iter()
+                .position(|r| r.section == section && r.heading.is_some())
+            {
+                self.reveal_tree_row(heading_row, gpui::ScrollStrategy::Top, cx);
             }
         } else {
+            if switched_from_files {
+                self.sync_scope(cx);
+            }
             let order = self.tree.file_order();
             let mut files: Vec<(usize, Option<usize>, bool)> = placed
                 .files

@@ -50,8 +50,8 @@ means and keeps the attachments (selections and comment threads) of the next que
   (`render_row`, the progress row).
 - `card.rs` — the pinned overview card: `CardView` and its rows built from the review's
   `OverviewCard` (`from_card`, with sizes and progress) or from the streamed parse
-  (`from_draft`), `overview_running` / `overview_checking`, `rebuild_card`, `render_card` (gist, block rows, the reason under a chevron,
-  hidden-file candidates, the ⋯ menu with "Rebuild the overview").
+  (`from_draft`), `overview_running` / `overview_checking`, `rebuild_card`, `render_card` (gist, accordion block rows with hover `ArrowUpRight` to open the group,
+  hidden-file candidates).
 - `links.rs` — everything about `diff:` links without a GPU: `classify`, `resolve_file`,
   `plan_link` (what a click does), the selection question (`selection_span`,
   `can_link_selection`, `patch_sides` / `locate_selection` for a mouse text selection,
@@ -59,10 +59,11 @@ means and keeps the attachments (selections and comment threads) of the next que
   `Pending` (either kind, with its readable marker and the agent's form), `attach`,
   `numbered`, `compose_question`, `input_with_marker`; on `AgentPanel`: `ask`.
 - `panel.rs` — `frame` (the animated, resizable frame `ReviewView` places in the body) and
-  `Render for AgentPanel` (title with the agent switcher dropdown and the "Reset conversation"
-  confirmation popover, outdated-overview banner, the card, conversation or empty state, and the
-  composer card with the textarea, inline model `Picker` (`Anchor::BottomLeft`), conditional
-  effort dropdown, and send/stop button).
+  `Render for AgentPanel` (title with the compact agent switcher dropdown and the `RotateCcw`
+  popover for "Rebuild the overview" and "Reset conversation", outdated-overview banner, the
+  card, conversation or empty state, and the composer card with the 2-to-8-row auto-growing
+  textarea, inline model `Picker` (`Anchor::BottomLeft`), conditional effort dropdown, and
+  send/stop button).
 - `live/` — local-only checks against the installed agent CLIs and a real merge request
   (`#[ignore]`, run with `cargo live`); see `live/doc.md`.
 - `tests.rs` — everything without a GPU: the program lookup against a throwaway `PATH`, phases,
@@ -107,7 +108,8 @@ means and keeps the attachments (selections and comment threads) of the next que
   `model_tooltip`, `effort_label`, `effort_choices`) are rebuilt when settings or `ModelCache`
   change, since a language change arrives as a settings change too. Rows are built by
   `render_row` for the visible items only; nothing is collected per frame.
-- Inline selectors: the title's profile name is a dropdown (`Anchor::TopLeft`) listing all
+- Inline selectors: the title's profile name is a compact dropdown (`Anchor::TopLeft`, capped at
+  11 rem inside a flex spacer so it never stretches across the header) listing all
   profiles plus `Settings…`; the composer footer holds a searchable `Picker` (`Anchor::BottomLeft`,
   with a Refresh + `Settings…` footer) for the active profile's model and a conditional effort
   dropdown (`Anchor::BottomLeft`, shown only when `ModelCache::resolve_effort` yields a non-empty
@@ -339,13 +341,14 @@ means and keeps the attachments (selections and comment threads) of the next que
 - With `auto_overview` on and a missing CLI, a review makes one start attempt per head and
   window (`auto_attempted`); a "not found" sets the lookup to missing, which blocks further
   automatic attempts until the settings change or the panel is opened (which re-checks).
-- "Reset conversation" (title row, `RotateCcw` icon opening a confirmation popover explaining
-  that messages clear and the overview card stays; hidden while empty or busy) clears the
-  window's messages and binding and deletes every
-  profile's stored session id for the review, except an id another window holds
-  (`logic::clearable` with the window's owner: its own claim, still held while the old process
-  retires, does not count), so that window's thread stays continuable after a restart; it does not start an overview by itself; it is
-  also the way out of `ContextTooLong`.
+- Title `RotateCcw` popover (shown while not busy when either an overview card can be rebuilt
+  or a conversation can be reset) offers up to two sections separated by a divider: "Rebuild the
+  overview" (re-reads the diff via a fresh `Request::Overview`, leaving the conversation intact)
+  and "Reset conversation" (clears the window's messages and binding, leaving the overview card
+  intact, and deletes every profile's stored session id for the review, except an id another
+  window holds (`logic::clearable` with the window's owner: its own claim, still held while the
+  old process retires, does not count), so that window's thread stays continuable after a restart;
+  it does not start an overview by itself; it is also the way out of `ContextTooLong`).
 - `agent::process::prewarm()`, the pruning of stale stored session ids (`prune_agent`, once at
   startup like the avatar cache's) and the scratch sweep run from `init`, called from `main`.
 
@@ -384,19 +387,21 @@ means and keeps the attachments (selections and comment threads) of the next que
   overview turn starts. The gist (200
   characters, a click shows the rest; Markdown unless the card is folded to its one line) and the
   reasons are rendered as Markdown, as the model writes code spans in them. A chevron that folds the card to the gist, block rows
-  (the number in a small badge, the title wrapped to at most two lines with the depth, title,
-  reason and impacts in the row's tooltip, `block_tooltip`, under it the impact chips
+  (left disclosure chevron matching the tree, the number in a small badge, the title wrapped to at
+  most two lines, under it the impact chips
   (`impact_chip`: the label's tag in its color, from the panel's `ImpactStyles`), the file count and the block's `+`/`−`,
-  viewed progress or a check; no depth marks, a glance block's title is muted), the reason and
-  each impact's evidence (140 characters) under each row's chevron (300 characters, a click
-  shows the rest), "Deleted files" and "Everything else" with their file counts and progress,
+  viewed progress or a check, and a hover `ArrowUpRight` button on the right to open the group; no
+  tooltip on card rows to avoid duplicating the inline disclosure; a glance block's title is muted),
+  clicking the row toggles its inline depth, reason (300 characters, a click shows the rest) and
+  impact evidence (140 characters), "Deleted files" and "Everything else" with their file counts and progress,
   the whole change's impacts under the gist (an overview without blocks writes them there),
   and the hidden-file candidates folded under their count: path, evidence,
   pattern, and "Hide N files in this repository"
   (`add_hide_pattern(HideScope::Repository)`), "Hidden" once the path is hidden, or a muted row
   when `check_hidden` refuses it. Nothing from the model is applied without that click. A stored
-  overview without blocks shows the gist, its impacts and the modules only. A click on a block row of the
-  stored summary emits `AgentEvent::OpenBlock`; the ⋯ menu's "Rebuild the overview" sends a
+  overview without blocks shows the gist, its impacts and the modules only. Clicking a stored block
+  row's hover `ArrowUpRight` button emits `AgentEvent::OpenBlock`; "Rebuild the overview" in the title's `RotateCcw`
+  popover (and in the Groups tree header) sends a
   fresh `Request::Overview` whenever a request can be sent, and is the way to get a module
   turned on after the overview was written. "Reset conversation" and another profile leave the
   stored overview and its card alone.
@@ -409,7 +414,7 @@ means and keeps the attachments (selections and comment threads) of the next que
 ### Links
 
 - `guard_links` is the one place where model-written markdown gets its link handling:
-  `agent_markdown` (messages) and the card's gist and reasons go through it.
+  `agent_markdown` (messages), the card's gist and reasons, and `impact_evidence` go through it.
   gpui-base hands the link target to `TextView::on_link_click` exactly as written (the parser
   keeps `diff:` destinations and percent escapes untouched), and without a handler it would call
   `App::open_url` for any scheme, so the handler is always set. `diff:` links are dispatched as

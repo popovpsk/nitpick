@@ -164,14 +164,14 @@ impl AgentPanel {
         if busy {
             return div()
                 .min_w_0()
-                .max_w_full()
+                .max_w(rems(11.))
                 .overflow_hidden()
                 .child(button)
                 .into_any_element();
         }
         div()
             .min_w_0()
-            .max_w_full()
+            .max_w(rems(11.))
             .overflow_hidden()
             .child(
                 button.dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, cx| {
@@ -206,8 +206,19 @@ impl AgentPanel {
         (!self.messages.is_empty() || self.resumable) && !self.is_busy()
     }
 
+    fn can_rebuild_overview(&self) -> bool {
+        self.card.is_some() && self.can_request_overview()
+    }
+
     fn render_reset_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let s = tr();
+        let can_reset = self.can_reset_conversation();
+        let can_rebuild = self.can_rebuild_overview();
+        let tooltip = match (can_rebuild, can_reset) {
+            (true, true) => s.assistant_reset_menu.clone(),
+            (true, false) => s.overview_rebuild.clone(),
+            (false, _) => s.assistant_reset_conversation.clone(),
+        };
         let panel = cx.entity();
         Popover::new("agent-reset-conversation")
             .anchor(Anchor::TopRight)
@@ -216,57 +227,130 @@ impl AgentPanel {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(Icons::RotateCcw))
-                    .tooltip(s.assistant_reset_conversation.clone()),
+                    .tooltip(tooltip),
             )
             .content(move |_, _, cx| {
                 let s = tr();
                 let theme = cx.theme();
                 let popover = cx.entity();
-                let cancel_popover = popover.clone();
-                let confirm_popover = popover.clone();
-                let confirm_panel = panel.clone();
-                v_flex()
-                    .w(px(260.))
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_medium()
-                            .child(s.assistant_reset_title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(s.assistant_reset_desc.clone()),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_end()
+                let state = panel.read(cx);
+                let show_rebuild = state.can_rebuild_overview();
+                let show_reset = state.can_reset_conversation();
+                let both = show_rebuild && show_reset;
+                let mut content = v_flex().w(px(270.)).gap_2p5();
+                if show_rebuild {
+                    let rebuild_popover = popover.clone();
+                    let rebuild_panel = panel.clone();
+                    let cancel_popover = popover.clone();
+                    content = content.child(
+                        v_flex()
                             .gap_1p5()
                             .child(
-                                Button::new("agent-reset-cancel")
-                                    .ghost()
-                                    .xsmall()
-                                    .label(s.cancel.clone())
-                                    .on_click(move |_, window, cx| {
-                                        cancel_popover
-                                            .update(cx, |state, cx| state.dismiss(window, cx));
-                                    }),
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .child(s.overview_rebuild.clone()),
                             )
                             .child(
-                                Button::new("agent-reset-confirm")
-                                    .danger()
-                                    .xsmall()
-                                    .label(s.assistant_reset_confirm.clone())
-                                    .on_click(move |_, window, cx| {
-                                        confirm_panel
-                                            .update(cx, |this, cx| this.clear_conversation(cx));
-                                        confirm_popover
-                                            .update(cx, |state, cx| state.dismiss(window, cx));
-                                    }),
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(s.overview_rebuild_desc.clone()),
+                            )
+                            .child(
+                                h_flex()
+                                    .justify_end()
+                                    .gap_1p5()
+                                    .pt_0p5()
+                                    .when(!both, |el| {
+                                        el.child(
+                                            Button::new("agent-rebuild-cancel")
+                                                .ghost()
+                                                .xsmall()
+                                                .label(s.cancel.clone())
+                                                .on_click(move |_, window, cx| {
+                                                    cancel_popover.update(cx, |state, cx| {
+                                                        state.dismiss(window, cx)
+                                                    });
+                                                }),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new("agent-rebuild-confirm")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(Icons::RotateCcw))
+                                            .label(s.overview_rebuild_confirm.clone())
+                                            .on_click(move |_, window, cx| {
+                                                rebuild_panel.update(cx, |this, cx| {
+                                                    this.rebuild_overview(cx)
+                                                });
+                                                rebuild_popover.update(cx, |state, cx| {
+                                                    state.dismiss(window, cx)
+                                                });
+                                            }),
+                                    ),
                             ),
-                    )
+                    );
+                }
+                if both {
+                    content = content.child(div().h(px(1.)).w_full().bg(theme.border));
+                }
+                if show_reset {
+                    let cancel_popover = popover.clone();
+                    let confirm_popover = popover.clone();
+                    let confirm_panel = panel.clone();
+                    content = content.child(
+                        v_flex()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .child(s.assistant_reset_conversation.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(s.assistant_reset_desc.clone()),
+                            )
+                            .child(
+                                h_flex()
+                                    .justify_end()
+                                    .gap_1p5()
+                                    .pt_0p5()
+                                    .when(!both, |el| {
+                                        el.child(
+                                            Button::new("agent-reset-cancel")
+                                                .ghost()
+                                                .xsmall()
+                                                .label(s.cancel.clone())
+                                                .on_click(move |_, window, cx| {
+                                                    cancel_popover.update(cx, |state, cx| {
+                                                        state.dismiss(window, cx)
+                                                    });
+                                                }),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new("agent-reset-confirm")
+                                            .danger()
+                                            .xsmall()
+                                            .label(s.assistant_reset_confirm.clone())
+                                            .on_click(move |_, window, cx| {
+                                                confirm_panel.update(cx, |this, cx| {
+                                                    this.clear_conversation(cx)
+                                                });
+                                                confirm_popover.update(cx, |state, cx| {
+                                                    state.dismiss(window, cx)
+                                                });
+                                            }),
+                                    ),
+                            ),
+                    );
+                }
+                content
             })
             .into_any_element()
     }
@@ -285,7 +369,7 @@ impl AgentPanel {
             .child(Icon::new(Icons::Sparkles).small().text_color(theme.primary))
             .child(div().flex_none().font_semibold().child(s.assistant.clone()))
             .child(
-                div()
+                h_flex()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
@@ -301,9 +385,10 @@ impl AgentPanel {
                         .on_click(cx.listener(|this, _, _, cx| this.request_overview(cx))),
                 )
             })
-            .when(self.can_reset_conversation(), |el| {
-                el.child(self.render_reset_button(cx))
-            })
+            .when(
+                self.can_reset_conversation() || self.can_rebuild_overview(),
+                |el| el.child(self.render_reset_button(cx)),
+            )
             .child(
                 Button::new("agent-close")
                     .ghost()
@@ -659,6 +744,7 @@ impl AgentPanel {
                     .border_1()
                     .border_color(theme.input)
                     .bg(theme.background)
+                    .pt_0p5()
                     .child(Textarea::new(&self.input).appearance(false))
                     .child(
                         h_flex()

@@ -1115,6 +1115,14 @@ impl ReviewView {
             .update(cx, |panel, cx| panel.request_overview(cx));
     }
 
+    pub(super) fn rebuild_overview(&mut self, cx: &mut Context<Self>) {
+        if !settings(cx).agent.enabled {
+            return;
+        }
+        self.agent
+            .update(cx, |panel, cx| panel.rebuild_overview(cx));
+    }
+
     pub(super) fn stop_overview(&mut self, cx: &mut Context<Self>) {
         self.agent.update(cx, |panel, cx| panel.interrupt(cx));
     }
@@ -1404,7 +1412,14 @@ impl ReviewView {
             self.tree_scroll.scroll_to_item(row, strategy);
             return;
         }
-        self.tree_list.scroll_to_reveal_item(row);
+        let apply = move |list: &gpui::ListState| match strategy {
+            gpui::ScrollStrategy::Top => list.scroll_to(gpui::ListOffset {
+                item_ix: row,
+                offset_in_item: px(0.),
+            }),
+            _ => list.scroll_to_reveal_item(row),
+        };
+        apply(&self.tree_list);
         let list = self.tree_list.clone();
         let handle = self.window_handle;
         cx.defer(move |cx| {
@@ -1412,7 +1427,7 @@ impl ReviewView {
                 window.on_next_frame(move |window, _| {
                     window.on_next_frame(move |window, _| {
                         if row < list.item_count() {
-                            list.scroll_to_reveal_item(row);
+                            apply(&list);
                             window.refresh();
                         }
                     });
@@ -1613,7 +1628,7 @@ impl ReviewView {
         cx.notify();
     }
 
-    fn auto_mark(&mut self, left: usize, from: Option<usize>, cx: &mut Context<Self>) {
+    pub(super) fn auto_mark(&mut self, left: usize, from: Option<usize>, cx: &mut Context<Self>) {
         if self.review.is_none() {
             return;
         }

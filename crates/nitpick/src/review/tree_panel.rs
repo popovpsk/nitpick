@@ -14,7 +14,6 @@ use gpui_component::{
     popover::{Popover, PopoverState},
     spinner::Spinner,
     switch::Switch,
-    tab::{Tab, TabBar},
     v_flex,
 };
 use review_core::{FileStatus, hidden};
@@ -337,6 +336,7 @@ impl ReviewView {
         let current_settings = settings(cx);
         let blocks_tab_visible = current_settings.blocks_tab_visible();
         let blocks_tab = current_settings.blocks_enabled();
+        let tree_side = current_settings.tree_side;
         let available = self.blocks_available();
         let (
             overview_running,
@@ -361,7 +361,7 @@ impl ReviewView {
             let view = cx.entity();
             let hidden = self.hidden.clone();
             Popover::new("tree-view-options")
-                .anchor(match current_settings.tree_side {
+                .anchor(match tree_side {
                     TreeSide::Left => Anchor::TopLeft,
                     TreeSide::Right => Anchor::TopRight,
                 })
@@ -383,9 +383,17 @@ impl ReviewView {
         let results = self.render_search_results(cx);
         let blocks_empty =
             results.is_none() && blocks_tab && available == BlocksAvailable::NoOverview;
+        let show_rebuild = blocks_tab
+            && matches!(available, BlocksAvailable::Yes | BlocksAvailable::OneBlock)
+            && !self.overview_outdated();
         let (viewed, total) = self.cached_progress(cx).display();
         let label_chars = digits(viewed) + digits(total) + 1;
-        let fit = ProgressFit::for_width(px(self.tree_width), window.rem_size(), label_chars);
+        let progress_width = if show_rebuild {
+            px(self.tree_width) - window.rem_size() * 1.75
+        } else {
+            px(self.tree_width)
+        };
+        let fit = ProgressFit::for_width(progress_width, window.rem_size(), label_chars);
         let progress = self.render_viewed_progress(fit, cx);
         let theme = cx.theme();
         let header = h_flex()
@@ -432,26 +440,163 @@ impl ReviewView {
                         .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))),
                 )
             })
+            .when(show_rebuild, |el| {
+                let trigger = Button::new("tree-rebuild-overview")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(Icons::RotateCcw))
+                    .disabled(!can_request || overview_busy)
+                    .tooltip(s.overview_rebuild.clone());
+                if !can_request || overview_busy {
+                    return el.child(trigger);
+                }
+                let view = cx.entity();
+                el.child(
+                    Popover::new("tree-rebuild-overview-popover")
+                        .anchor(match tree_side {
+                            TreeSide::Left => Anchor::TopLeft,
+                            TreeSide::Right => Anchor::TopRight,
+                        })
+                        .trigger(trigger)
+                        .content(move |_, _, cx| {
+                            let s = tr();
+                            let theme = cx.theme();
+                            let popover = cx.entity();
+                            let cancel_popover = popover.clone();
+                            let confirm_popover = popover.clone();
+                            let confirm_view = view.clone();
+                            v_flex()
+                                .w(px(270.))
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .child(s.overview_rebuild.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(s.overview_rebuild_desc.clone()),
+                                )
+                                .child(
+                                    h_flex()
+                                        .justify_end()
+                                        .gap_1p5()
+                                        .pt_0p5()
+                                        .child(
+                                            Button::new("tree-rebuild-cancel")
+                                                .ghost()
+                                                .xsmall()
+                                                .label(s.cancel.clone())
+                                                .on_click(move |_, window, cx| {
+                                                    cancel_popover.update(cx, |state, cx| {
+                                                        state.dismiss(window, cx)
+                                                    });
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new("tree-rebuild-confirm")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(Icons::RotateCcw))
+                                                .label(s.overview_rebuild_confirm.clone())
+                                                .on_click(move |_, window, cx| {
+                                                    confirm_view.update(cx, |this, cx| {
+                                                        this.rebuild_overview(cx)
+                                                    });
+                                                    confirm_popover.update(cx, |state, cx| {
+                                                        state.dismiss(window, cx)
+                                                    });
+                                                }),
+                                        ),
+                                )
+                        }),
+                )
+            })
             .child(view_options);
         let blocks_tabs = blocks_tab_visible.then(|| {
-            let blocks_item = Tab::new().flex_1().aria_label(s.tree_blocks.clone()).child(
-                h_flex()
-                    .gap_1p5()
-                    .items_center()
-                    .child(s.tree_blocks.clone())
-                    .when(overview_busy, |el| el.child(Spinner::new().xsmall())),
-            );
-            TabBar::new("tree-blocks-tabs")
+            let tab_bar = theme.tab_bar;
+            let sidebar = theme.sidebar;
+            let border = theme.border;
+            let fg = theme.foreground;
+            let muted = theme.muted_foreground;
+            let hover = theme.list_hover;
+            let files_active = !blocks_tab;
+            let groups_active = blocks_tab;
+            h_flex()
+                .id("tree-blocks-tabs")
+                .flex_none()
                 .w_full()
-                .px_2()
-                .underline()
-                .small()
-                .selected_index(usize::from(blocks_tab))
-                .child(Tab::new().flex_1().label(s.tree_files.clone()))
-                .child(blocks_item)
-                .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                    this.set_blocks(*ix == 1, cx);
-                }))
+                .h(rems(2.0))
+                .child(
+                    h_flex()
+                        .id("tree-tab-files")
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .px_1()
+                        .overflow_hidden()
+                        .items_center()
+                        .justify_center()
+                        .text_sm()
+                        .cursor_pointer()
+                        .border_r_1()
+                        .border_color(border)
+                        .when(files_active, |el| {
+                            el.bg(sidebar).text_color(fg).font_medium()
+                        })
+                        .when(!files_active, |el| {
+                            el.bg(tab_bar)
+                                .text_color(muted)
+                                .border_b_1()
+                                .hover(move |style| style.bg(hover).text_color(fg))
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(s.tree_files.clone()),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.set_blocks(false, cx))),
+                )
+                .child(
+                    h_flex()
+                        .id("tree-tab-groups")
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .px_1()
+                        .gap_1p5()
+                        .overflow_hidden()
+                        .items_center()
+                        .justify_center()
+                        .text_sm()
+                        .cursor_pointer()
+                        .border_color(border)
+                        .when(groups_active, |el| {
+                            el.bg(sidebar).text_color(fg).font_medium()
+                        })
+                        .when(!groups_active, |el| {
+                            el.bg(tab_bar)
+                                .text_color(muted)
+                                .border_b_1()
+                                .hover(move |style| style.bg(hover).text_color(fg))
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(s.tree_blocks.clone()),
+                        )
+                        .when(overview_busy, |el| el.child(Spinner::new().xsmall()))
+                        .on_click(cx.listener(|this, _, _, cx| this.set_blocks(true, cx))),
+                )
         });
         let search_row = search_field.map(|field| {
             div()

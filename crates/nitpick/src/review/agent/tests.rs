@@ -2063,7 +2063,7 @@ fn the_card_shows_impacts_and_lists_deleted_files_before_the_rest() {
         Some("parse() takes a mode")
     );
     assert_eq!(view.rows[0].impacts[1].evidence, None);
-    assert_eq!(view.rows[0].tip.impacts, view.rows[0].impacts);
+    assert_eq!(view.rows[0].depth.as_ref(), Some(&s.overview_careful));
     assert_eq!(view.impacts[0].label, s.overview_impact_data);
     let groups: Vec<(SharedString, Option<usize>, bool)> = view.rows[1..]
         .iter()

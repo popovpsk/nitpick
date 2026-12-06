@@ -37,6 +37,7 @@ pub(super) use links::{
     AskInputs, AskPlan, LinkPlan, Pending, PendingComment, PendingSelection, locate_selection,
     patch_sides, plan_ask, plan_link,
 };
+pub(super) use messages::guard_links;
 pub(super) use panel::frame;
 pub(super) use run::init;
 
@@ -224,7 +225,7 @@ impl AgentPanel {
         let placeholder = tr().assistant_input_placeholder.clone();
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(1, 6)
+                .auto_grow(2, 8)
                 .placeholder(placeholder)
                 .submit_on_enter(true)
         });

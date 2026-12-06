@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
     relative, rems,
 };
@@ -10,19 +10,19 @@ use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{DropdownMenu as _, PopupMenuItem},
     text::TextView,
     v_flex,
 };
 use review_core::overview::{self, Depth, HiddenCheck, Impact, Overview};
+use ui_resources::Icons;
 
 use super::AgentPanel;
 use super::messages::{Kind, guard_links};
 use crate::impact_labels::ImpactStyles;
 use crate::localization::tr;
 use crate::review::overview::{
-    BlockTip, CardRest, ImpactTag, OverviewCard, block_tip, block_title, block_tooltip,
-    changed_labels, depth_label, impact_chip, impact_evidence, impact_tags,
+    CardRest, ImpactTag, OverviewCard, block_title, changed_labels, depth_label, impact_chip,
+    impact_evidence, impact_tags,
 };
 use crate::settings_store::{HideScope, add_hide_pattern};
 
@@ -47,8 +47,8 @@ impl Clipped {
 pub(super) struct CardRow {
     pub block: Option<usize>,
     pub number: Option<SharedString>,
+    pub depth: Option<SharedString>,
     pub title: SharedString,
-    pub tip: Rc<BlockTip>,
     pub why: Option<Clipped>,
     pub impacts: Vec<ImpactTag>,
     pub files: Option<SharedString>,
@@ -98,7 +98,7 @@ fn block_row(
     CardRow {
         block: Some(block),
         number: Some(number.to_string().into()),
-        tip: block_tip(depth_label(Some(depth)), Some(&title), why, impacts.clone()),
+        depth: Some(depth_label(Some(depth))),
         title: title.into(),
         why: (!why.is_empty()).then(|| Clipped::new(why, overview::WHY_CHARS)),
         impacts,
@@ -116,7 +116,7 @@ fn group_row(title: SharedString, group: &CardRest) -> CardRow {
     CardRow {
         block: None,
         number: None,
-        tip: block_tip(title.clone(), None, "", Vec::new()),
+        depth: None,
         title,
         why: None,
         impacts: Vec::new(),
@@ -272,7 +272,6 @@ impl AgentPanel {
         let card = self.card.clone()?;
         let s = tr();
         let border = cx.theme().border;
-        let panel = cx.entity();
         let collapsed = self.card_collapsed;
         let gist = match &card.gist {
             Some(gist) if self.card_gist => gist.full.clone().unwrap_or_else(|| gist.short.clone()),
@@ -282,7 +281,6 @@ impl AgentPanel {
             None => s.overview_marker_plain.clone(),
         };
         let gist_cut = card.gist.as_ref().is_some_and(|gist| gist.full.is_some());
-        let menu_panel = panel.clone();
         let header = h_flex()
             .w_full()
             .gap_1()
@@ -333,24 +331,6 @@ impl AgentPanel {
                             cx.notify();
                         }))
                     }),
-            )
-            .child(
-                Button::new("overview-card-menu")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Ellipsis)
-                    .tooltip(s.overview_actions.clone())
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                        let panel = menu_panel.clone();
-                        let enabled = panel.read(cx).can_request_overview();
-                        menu.item(
-                            PopupMenuItem::new(tr().overview_rebuild.clone())
-                                .disabled(!enabled)
-                                .on_click(move |_, _, cx| {
-                                    panel.update(cx, |this, cx| this.rebuild_overview(cx))
-                                }),
-                        )
-                    }),
             );
         let mut body = v_flex().w_full().gap_0p5();
         if !collapsed {
@@ -358,11 +338,13 @@ impl AgentPanel {
                 body = body.child(
                     v_flex()
                         .w_full()
-                        .gap_1()
+                        .gap_1p5()
                         .pl(rems(1.75))
                         .pr_1()
                         .pb_1()
-                        .children(card.impacts.iter().map(|tag| impact_evidence(tag, cx))),
+                        .children(card.impacts.iter().enumerate().map(|(ix, tag)| {
+                            impact_evidence(("overview-card-impact", ix), tag, cx)
+                        })),
                 );
             }
             for (ix, row) in card.rows.iter().enumerate() {
@@ -403,7 +385,6 @@ impl AgentPanel {
         let full = self.card_full.contains(&ix);
         let clickable = live && row.block.is_some();
         let block = row.block;
-        let tip = row.tip.clone();
         let title_color = if row.complete || row.quiet {
             theme.muted_foreground
         } else {
@@ -411,6 +392,19 @@ impl AgentPanel {
         };
         let meta_color = theme.muted_foreground;
         let details = row.why.is_some() || row.impacts.iter().any(|tag| tag.evidence.is_some());
+        let chevron = if details {
+            div().flex_none().h(rems(1.25)).flex().items_center().child(
+                Icon::new(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .xsmall()
+                .text_color(theme.muted_foreground),
+            )
+        } else {
+            div().flex_none().w(rems(0.75))
+        };
         let badge = match &row.number {
             Some(number) => div()
                 .flex_none()
@@ -447,25 +441,48 @@ impl AgentPanel {
                 )
                 .children(row.progress.clone())
         });
+        let hover = theme.list_hover;
+        let open_button = clickable.then(|| {
+            div()
+                .flex_none()
+                .invisible()
+                .group_hover("overview-row", |style| style.visible())
+                .child(
+                    Button::new(("overview-row-open", ix))
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(Icons::ArrowUpRight))
+                        .tooltip(tr().overview_open_group.clone())
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(block) = block {
+                                cx.emit(super::AgentEvent::OpenBlock(block));
+                            }
+                        })),
+                )
+        });
         let line = h_flex()
             .id(("overview-row", ix))
+            .group("overview-row")
             .w_full()
             .items_start()
             .px_1()
             .py_1()
             .gap_1p5()
             .rounded(theme.radius)
-            .when(clickable, |el| {
-                let hover = theme.list_hover;
+            .when(details || clickable, |el| {
+                el.hover(move |style| style.bg(hover))
+            })
+            .when(details, |el| {
                 el.cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        if let Some(block) = block {
-                            cx.emit(super::AgentEvent::OpenBlock(block));
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.card_why.remove(&ix) {
+                            this.card_why.insert(ix);
                         }
+                        cx.notify();
                     }))
             })
-            .tooltip(move |window, cx| block_tooltip(&tip, window, cx))
+            .child(chevron)
             .child(badge)
             .child(
                 v_flex()
@@ -490,26 +507,7 @@ impl AgentPanel {
                     ),
                 )
             })
-            .when(details, |el| {
-                el.child(
-                    Button::new(("overview-row-why", ix))
-                        .ghost()
-                        .xsmall()
-                        .icon(if open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronLeft
-                        })
-                        .tooltip(tr().overview_why.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            if !this.card_why.remove(&ix) {
-                                this.card_why.insert(ix);
-                            }
-                            cx.notify();
-                        })),
-                )
-            });
+            .children(open_button);
         let why = row.why.as_ref().filter(|_| open).map(|why| {
             let text = if full {
                 why.full.clone().unwrap_or_else(|| why.short.clone())
@@ -536,20 +534,45 @@ impl AgentPanel {
                 })
         });
         let evidence = open && row.impacts.iter().any(|tag| tag.evidence.is_some());
-        let reason = (why.is_some() || evidence).then(|| {
+        let has_why = why.is_some();
+        let reason = (has_why || evidence).then(|| {
+            let border = theme.border;
             v_flex()
                 .w_full()
-                .gap_1()
-                .pl(rems(2.25))
+                .gap_1p5()
+                .pl(rems(3.0))
                 .pr_1()
-                .pb_1()
+                .pb_1p5()
+                .children(row.depth.clone().map(|depth| {
+                    div()
+                        .text_xs()
+                        .font_medium()
+                        .text_color(theme.muted_foreground)
+                        .child(depth)
+                }))
                 .children(why)
                 .when(evidence, |el| {
-                    el.children(
-                        row.impacts
-                            .iter()
-                            .filter(|tag| tag.evidence.is_some())
-                            .map(|tag| impact_evidence(tag, cx)),
+                    el.child(
+                        v_flex()
+                            .w_full()
+                            .gap_1p5()
+                            .when(has_why, |el| el.pt_1p5().border_t_1().border_color(border))
+                            .children(
+                                row.impacts
+                                    .iter()
+                                    .filter(|tag| tag.evidence.is_some())
+                                    .enumerate()
+                                    .map(|(tag_ix, tag)| {
+                                        impact_evidence(
+                                            ElementId::NamedInteger(
+                                                "overview-row-impact".into(),
+                                                ((ix as u64) << 32) | (tag_ix as u64),
+                                            ),
+                                            tag,
+                                            cx,
+                                        )
+                                    }),
+                            ),
                     )
                 })
         });

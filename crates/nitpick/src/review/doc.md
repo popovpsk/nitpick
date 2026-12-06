@@ -42,7 +42,7 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - `viewed.rs` — `SharedViewed`: one `ViewedStore` entity per repository for the whole app,
   filled from `app_db` in the background (`is_loaded` reports whether that load landed); each mark is written to the database at once.
 - `tree_panel.rs` — the file tree panel (precomputed `TreeRow`s in a `uniform_list`, or in a
-  `list` in block mode), the Files/Blocks underline tab bar and its empty/status states, block
+  `list` in block mode), the Files/Groups tab strip and its empty/status states, block
   headers and their menu, the view options popover, and keyboard handling.
 - `overview.rs` — the review's overview (`ReviewOverview`, owned by `ReviewView`): the stored
   one read from `app_db` (`load_overview`), a new one saved on `AgentEvent::OverviewWritten`
@@ -507,15 +507,18 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   a matcher and walks every file, and a hidden-files change lays it out again; nothing of it is
   stored.
 - Block mode: `settings.blocks_enabled()` (`agent.enabled && show_tree_blocks && tree_blocks`;
-  the Files/Blocks underline `TabBar` below the tree header's border — keeping that border flush
-  with the diff toolbar — and `ToggleBlocks` with no default key, shown only while
-  `blocks_tab_visible()`, controlled by the "Show Blocks tab" switch in the view options popover
-  while `agent.enabled`; turning either `agent.enabled` or `show_tree_blocks` off also clears
-  `tree_blocks`, and open windows leave block mode immediately; global like `tree_mode` and
-  orthogonal to tree/list) shows the tree as sections
+  a full-width two-tab strip below the tree header's border — active tab merges into `sidebar`
+  with no bottom border, inactive tab sits on `tab_bar` with a bottom border and vertical divider,
+  keeping the header border flush with the diff toolbar — and `ToggleBlocks` with no default key,
+  shown only while `blocks_tab_visible()`, controlled by the "Show Groups tab" switch in the view
+  options popover while `agent.enabled`; turning either `agent.enabled` or `show_tree_blocks` off
+  also clears `tree_blocks`, and open windows leave block mode immediately; global like `tree_mode`
+  and orthogonal to tree/list) shows the tree as sections
   when the stored overview has blocks (`blocks` stored with it), its layout has a block, and no
-  single commit is shown. The Blocks tab shows an inline spinner beside its label while an
-  overview is running or laying out; when selected without an overview it shows an in-place
+  single commit is shown. The Groups tab shows an inline spinner beside its label while an
+  overview is running or laying out; when selected with an overview (`Yes` or `OneBlock`) that
+  is not showing the outdated-overview banner, the tree header adds a `RotateCcw` "Rebuild the
+  overview" button opening a confirmation popover; when selected without an overview it shows an in-place
   "Request an overview" button (or progress with Stop, the agent's failure, or the
   missing-command hint with Open settings, running `ensure_lookup` on selection), and when an
   overview is outdated, fits in one block, or is hidden by a single-commit view it shows a slim
@@ -529,8 +532,10 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   label's tag in its color, from the `ImpactStyles` the layout was made with), the file
   count and the block's `+`/`−` in the success and danger colors, wrapping when the panel is
   narrow; the depth, title, reason and impacts with their evidence in the header's tooltip
-  (`block_tooltip`, shared with the card: at most `TIP_WIDTH_REMS` wide and wrapped, the
-  title and the reason rendered as Markdown, since the model writes code spans); a glance
+  (`block_tooltip`: at most `TIP_WIDTH_REMS` wide and wrapped, the
+  title, reason and impact evidence passed through `shallow_or_code` and rendered as Markdown,
+  since the model writes code spans; impacts are separated from the reason by a top border with
+  each tag chip stacked above its evidence); a glance
   block, the deleted files and the rest have a muted title; viewed progress at the right; a border above every
   header but the first), then the section's rows indented one level. A header's height
   depends on its title, so in block mode the tree is a `list` (`tree_list`, a `ListState`)
@@ -585,9 +590,11 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   block 2 still has to show. `collapse_viewed_folders` folds finished folders inside a block
   and the block whose entries are all viewed. An outdated overview (written for another head) keeps the mode and
   puts a quiet "overview for an older head" in the Files header.
-- A card click (`AgentEvent::OpenBlock`) opens the block's first unviewed file (in the block's
-  tree order; the first when all are viewed) on its first run and makes the block current,
-  without touching the setting. From the single-commit view it parks the block
+- A card click (`AgentEvent::OpenBlock`) closes file search if open, shows the tree sidebar if
+  hidden, switches to the Groups tab when `blocks_tab_visible()` (rebuilding sections
+  synchronously), expands the block, opens its first unviewed file (in the block's tree order;
+  the first when all are viewed) on its first run, scrolls the block header to the top, and
+  makes the block current. From the single-commit view it parks the block
   (`ReviewOverview::pending`), returns to all changes like a `diff:` link and opens it once the
   layout is in.
 - Default keys live in `keymap.rs` and can be changed in Settings; the contexts below are
@@ -820,7 +827,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   name through is another switch there (`strike_viewed`, off by default).
 - Header buttons on the right, in order: refresh, comments (merge requests only), assistant
   (`Icons::Sparkles`, every review kind, while `agent.enabled`; `ToggleAgent`).
-  The assistant button spins while a turn runs and is highlighted while a finished overview
+  The assistant button stays clickable while a turn runs (no loading spinner, since `Button::loading`
+  blocks clicks) and is highlighted while a finished overview
   waits unread behind the closed panel. The panel sits at the right edge of the body, after the
   diff and before a right-hand tree, and never covers the diff.
 - `diff:` links of the assistant go through `open_diff_link`, modeled on `reveal_discussion`:
@@ -1065,7 +1073,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   overview and draws the summary it is given.
 - Block mode is its own setting (`tree_blocks`), not a third `TreeMode`: an older binary
   reading `"tree_mode": "blocks"` would fail to parse the settings and fall back to defaults,
-  token included. A click on a block in the card never changes it.
+  token included. A click on a block in the overview card switches to it when the Groups tab is
+  enabled.
 - Opening a file from a block shows only the block's runs, with "Whole file" one click away
   (owner's call); the toggle is a window-wide view state like "Unviewed".
 - Block mode in the MVP: a split file's comment count and find tint are the file's in every

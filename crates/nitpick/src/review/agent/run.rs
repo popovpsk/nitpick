@@ -361,7 +361,7 @@ impl AgentPanel {
         self.dispatch(request, false, cx);
     }
 
-    pub(super) fn rebuild_overview(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::review) fn rebuild_overview(&mut self, cx: &mut Context<Self>) {
         if !self.can_request_overview() {
             return;
         }

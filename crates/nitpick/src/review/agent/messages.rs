@@ -101,7 +101,7 @@ pub(super) fn agent_markdown(view: &Entity<TextViewState>) -> TextView {
     guard_links(TextView::new(view).selectable(true).stream_fade(true))
 }
 
-pub(super) fn guard_links(view: TextView) -> TextView {
+pub(in crate::review) fn guard_links(view: TextView) -> TextView {
     view.link(|link, _| (classify(&link.url) != LinkKind::Ignored).then(|| link.clone()))
         .on_link_click(|url, event, window, cx| match classify(url) {
             LinkKind::Diff if event.standard_click() => {

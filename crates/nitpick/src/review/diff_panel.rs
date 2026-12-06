@@ -268,7 +268,6 @@ impl ReviewView {
                 .ghost()
                 .small()
                 .icon(Icon::new(Icons::Sparkles))
-                .loading(panel.is_busy())
                 .selected(panel.has_unread())
                 .tooltip_with_action(s.toggle_assistant.clone(), &ToggleAgent, Some("Review"))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_agent(cx)))
