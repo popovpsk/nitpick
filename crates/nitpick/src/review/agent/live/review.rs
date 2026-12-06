@@ -99,7 +99,8 @@ fn load(settings: &Settings, entry: &MrEntry) -> Result<Mr, String> {
     }
     let resolved = model::resolve_mr_refs(&repo, &refs).map_err(|err| format!("{err:#}"))?;
     let comparison = model::comparison_for_mr(&request, &resolved);
-    let review = model::build(&repo, comparison, None, false).map_err(|err| format!("{err:#}"))?;
+    let review =
+        model::build(&repo, comparison, None, false, false).map_err(|err| format!("{err:#}"))?;
     let discussions =
         block_on(client.discussions(&entry.project, entry.number)).unwrap_or_default();
     let brief = context::assemble(BriefInputs {

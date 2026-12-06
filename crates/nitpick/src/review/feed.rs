@@ -326,12 +326,14 @@ impl ReviewView {
             if let Some(file) = self.current_file {
                 self.install_content(file, cx);
                 self.rebuild_annotations();
+                self.rebuild_moved(cx);
                 self.request_blame(cx);
                 self.sync_find(cx);
                 self.request_image_preview(cx);
                 self.request_markdown(cx);
             } else {
                 self.diff.update(cx, |state, cx| state.set_files([], cx));
+                self.rebuild_moved(cx);
                 self.sync_find(cx);
             }
         }
@@ -467,6 +469,7 @@ impl ReviewView {
             self.shown_runs = self.unviewed_only.then(Vec::new);
             self.diff.update(cx, |state, cx| state.set_files([], cx));
             self.rebuild_annotations();
+            self.rebuild_moved(cx);
             self.sync_feed_find(cx);
             cx.notify();
             return;
@@ -572,6 +575,7 @@ impl ReviewView {
             }
         });
         self.rebuild_annotations();
+        self.rebuild_moved(cx);
 
         let scrolled = pending.is_some_and(|scroll| self.apply_pending_scroll(scroll, true, cx));
         if !scrolled

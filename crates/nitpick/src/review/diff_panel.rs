@@ -25,17 +25,18 @@ use gpui_component::{
     tooltip::Tooltip,
     v_flex,
 };
-use review_core::{FileStatus, FileTree};
+use review_core::{FileStatus, FileTree, MovedBlock};
 use ui_resources::Icons;
 
 use super::overview::SectionKey;
 use super::scope::ViewedState;
 use super::{
     AddComment, AskAgent, Busy, COMMENT_LANE, COMMENT_MARKER, CrossHint, FindFile, FindInFile,
-    FocusDiff, FocusTree, LoadState, LoadedReview, NextChange, NextFile, OpenDiffLink,
-    PreviousChange, PreviousFile, PullSide, Refresh, ReviewSource, ReviewView, TREE_SLIDE,
-    ToggleAgent, ToggleAllFiles, ToggleBlame, ToggleBlocks, ToggleRenderedMarkdown, ToggleTree,
-    ToggleViewed, agent, comment_list, comments, feed, file_actions,
+    FocusDiff, FocusTree, LoadState, LoadedReview, MOVED_FROM_MARKER, MOVED_TO_MARKER, NextChange,
+    NextFile, OpenDiffLink, PreviousChange, PreviousFile, PullSide, Refresh, ReviewSource,
+    ReviewView, TREE_SLIDE, ToggleAgent, ToggleAllFiles, ToggleBlame, ToggleBlocks,
+    ToggleRenderedMarkdown, ToggleTree, ToggleViewed, agent, comment_list, comments, feed,
+    file_actions,
 };
 use crate::localization::tr;
 use crate::picker::Picker;
@@ -401,7 +402,14 @@ impl ReviewView {
             .map_or(0, |review| review.commits.len());
         let has_review = self.review.is_some();
         let lang = ui_resources::i18n::active();
-        let key = (summary, commits, self.install_generation, has_review, lang);
+        let key = (
+            summary,
+            commits,
+            self.install_generation,
+            self.moved_generation,
+            has_review,
+            lang,
+        );
         if self
             .header_text
             .as_ref()
@@ -410,10 +418,19 @@ impl ReviewView {
             return;
         }
         let s = tr();
-        let moved_key = (self.install_generation, has_review, lang);
+        let moved_key = (
+            self.install_generation,
+            self.moved_generation,
+            has_review,
+            lang,
+        );
         let moved_labels = match self.header_text.as_ref() {
             Some(prev) if prev.moved_key == moved_key => prev.moved_labels.clone(),
-            _ => Rc::new(build_moved_labels(self.review.as_deref(), s)),
+            _ => Rc::new(build_moved_labels(
+                self.review.as_deref(),
+                self.moved_blocks(),
+                s,
+            )),
         };
         let commits_tooltip = match (&self.source, &self.review) {
             (ReviewSource::Branches { .. }, Some(review)) => s
@@ -1037,6 +1054,9 @@ impl ReviewView {
         let grip = theme.drag_border;
         let dragging = self.split_drag.is_some() && cx.has_active_drag();
         let blame = self.blame_marks();
+        let moved_markers = self.moved_markers().clone();
+        let moved_decorations = self.moved_decorations().clone();
+        let has_moved = !moved_decorations.is_empty();
         let find_decorations = self.find.as_ref().map(|find| find.decorations());
         let find_bar = self.render_find_bar(cx);
         let sticky_header = (all_files && placeholder.is_none())
@@ -1050,6 +1070,9 @@ impl ReviewView {
             .when(current_viewed, |el| el.bg(viewed_bg))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.note_manual_scroll(cx);
+                if this.clear_hovered_moved(cx) {
+                    cx.notify();
+                }
                 let delta_y = match event.delta {
                     ScrollDelta::Pixels(p) => -f32::from(p.y),
                     ScrollDelta::Lines(l) => -l.y * 24.0,
@@ -1057,7 +1080,7 @@ impl ReviewView {
                 this.feed_note_scroll(delta_y, cx);
             }))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if !hovered && this.leave_diff() {
+                if !hovered && this.leave_diff(cx) {
                     cx.notify();
                 }
             }))
@@ -1132,48 +1155,79 @@ impl ReviewView {
                             diff.on_line_hover(move |position, _, cx| {
                                 hover_view.update(cx, |this, cx| {
                                     this.feed_note_hover(position, cx);
-                                    if this.set_hovered_line(position) {
+                                    if this.set_hovered_line(position, cx) {
                                         cx.notify();
                                     }
                                 })
                             })
                         })
-                        .when_some(find_decorations, |diff, decorations| {
-                            diff.decorations(decorations.iter().cloned())
-                        })
-                        .when(blame.is_some() || comment_lane.is_some(), |diff| {
-                            let shown_blame = blame.clone();
-                            let blame_markers = blame
-                                .as_ref()
-                                .map(|marks| marks.markers(split_mode))
-                                .unwrap_or_default();
-                            diff.gutter_markers(
-                                blame_markers
+                        .when(has_moved || find_decorations.is_some(), |diff| {
+                            diff.decorations(
+                                moved_decorations
                                     .iter()
                                     .cloned()
-                                    .chain(comment_marker)
-                                    .chain(comment_lane),
+                                    .chain(find_decorations.iter().flat_map(|d| d.iter().cloned())),
                             )
-                            .render_gutter_marker(
-                                move |marker, window, cx| match (&shown_blame, marker.id()) {
-                                    (_, ElementId::Name(name))
-                                        if name.as_ref() == COMMENT_MARKER =>
-                                    {
-                                        let (hot, lane) =
-                                            comment_hot_zone(marker, split_mode, window, cx);
-                                        comments::render_comment_marker(
-                                            &marker_view,
-                                            marker,
-                                            hot,
-                                            lane,
-                                            cx,
-                                        )
-                                    }
-                                    (Some(marks), _) => marks.render_chip(marker, window, cx),
-                                    (None, _) => Empty.into_any_element(),
-                                },
-                            )
-                        }),
+                        })
+                        .when(
+                            blame.is_some() || comment_lane.is_some() || !moved_markers.is_empty(),
+                            |diff| {
+                                let shown_blame = blame.clone();
+                                let blame_markers = blame
+                                    .as_ref()
+                                    .map(|marks| marks.markers(split_mode))
+                                    .unwrap_or_default();
+                                diff.gutter_markers(
+                                    blame_markers
+                                        .iter()
+                                        .cloned()
+                                        .chain(moved_markers.iter().cloned())
+                                        .chain(comment_marker)
+                                        .chain(comment_lane),
+                                )
+                                .render_gutter_marker(
+                                    move |marker, window, cx| match (&shown_blame, marker.id()) {
+                                        (_, ElementId::Name(name))
+                                            if name.as_ref() == COMMENT_MARKER =>
+                                        {
+                                            let (hot, lane) =
+                                                comment_hot_zone(marker, split_mode, window, cx);
+                                            comments::render_comment_marker(
+                                                &marker_view,
+                                                marker,
+                                                hot,
+                                                lane,
+                                                cx,
+                                            )
+                                        }
+                                        (_, ElementId::NamedInteger(name, ix))
+                                            if name.as_ref() == MOVED_FROM_MARKER =>
+                                        {
+                                            comments::render_moved_marker(
+                                                &marker_view,
+                                                *ix as usize,
+                                                true,
+                                                window,
+                                                cx,
+                                            )
+                                        }
+                                        (_, ElementId::NamedInteger(name, ix))
+                                            if name.as_ref() == MOVED_TO_MARKER =>
+                                        {
+                                            comments::render_moved_marker(
+                                                &marker_view,
+                                                *ix as usize,
+                                                false,
+                                                window,
+                                                cx,
+                                            )
+                                        }
+                                        (Some(marks), _) => marks.render_chip(marker, window, cx),
+                                        (None, _) => Empty.into_any_element(),
+                                    },
+                                )
+                            },
+                        ),
                 ),
             })
             .child(
@@ -1344,13 +1398,13 @@ impl ProgressSummary {
 
 fn build_moved_labels(
     review: Option<&LoadedReview>,
+    blocks: &[MovedBlock],
     s: &ui_resources::i18n::Strings,
 ) -> Vec<(SharedString, SharedString)> {
     let Some(review) = review else {
         return Vec::new();
     };
-    review
-        .moved
+    blocks
         .iter()
         .map(|block| {
             let same_file = block.from.file == block.to.file;
@@ -1386,8 +1440,15 @@ fn build_moved_labels(
 }
 
 pub(super) struct HeaderText {
-    key: (ProgressSummary, usize, u64, bool, ui_resources::i18n::Lang),
-    moved_key: (u64, bool, ui_resources::i18n::Lang),
+    key: (
+        ProgressSummary,
+        usize,
+        u64,
+        u64,
+        bool,
+        ui_resources::i18n::Lang,
+    ),
+    moved_key: (u64, u64, bool, ui_resources::i18n::Lang),
     moved_labels: Rc<Vec<(SharedString, SharedString)>>,
     progress: SharedString,
     progress_tooltip: SharedString,

@@ -40,7 +40,7 @@ packaging (`Cargo.toml` `[package.metadata.packager]`).
   `tree_blocks` and `show_tree_blocks` (default true; the tree's block mode and Files/Blocks tab
   bar, beside `tree_mode`, gated through `blocks_tab_visible()` and `blocks_enabled()` while
   `agent.enabled` is on); diff display (`DiffViewMode`, `collapse_viewed_files`, `show_whole_file`,
-  `WrapLines`, `markdown_rendered`); the comments sheet's order (`CommentSort`, newest first by default); the start screen's request list order (`request_sort: forge::RequestSort`, created first by default); the diff's `split_ratio` and
+  `show_moved_code` (default true), `WrapLines`, `markdown_rendered`); the comments sheet's order (`CommentSort`, newest first by default); the start screen's request list order (`request_sort: forge::RequestSort`, created first by default); the diff's `split_ratio` and
   `fit_split_ratio` (each column at least `SPLIT_MIN_COLUMN`, 50/50 when the area is
   narrower); `AgentSettings` (the assistant: `enabled`, `auto_overview`, `active`, per-profile
   `commands`, `models` and `efforts`, `custom` agents, `instructions` (the user's own text for every

@@ -43,16 +43,16 @@ use gpui::{
 use gpui_component::{
     ActiveTheme as _, Theme, WindowExt as _,
     diff::{
-        DiffAnnotation, DiffEvent, DiffFile, DiffGutterMarker, DiffLinePosition, DiffLineRange,
-        DiffMode, DiffSide, DiffState,
+        DiffAnnotation, DiffDecoration, DiffEvent, DiffFile, DiffGutterMarker, DiffLinePosition,
+        DiffLineRange, DiffMode, DiffSide, DiffState,
     },
     highlighter::HighlightTheme,
     input::{InputEvent, TextareaState},
     notification::Notification,
 };
 use review_core::{
-    DiffLink, FileStatus, FileTree, HideRules, LineKind, Progress, SectionRow, Side, TreeShape,
-    diff_link,
+    DiffLink, FileStatus, FileTree, HideRules, LineKind, MovedBlock, Progress, SectionRow, Side,
+    TreeShape, diff_link,
 };
 
 use crate::localization::tr;
@@ -110,6 +110,8 @@ pub struct OpenDiffLink {
 
 pub(super) const COMMENT_MARKER: &str = "comment-line";
 pub(super) const COMMENT_LANE: &str = "comment-lane";
+pub(super) const MOVED_FROM_MARKER: &str = "moved-from";
+pub(super) const MOVED_TO_MARKER: &str = "moved-to";
 const HOVER_SWAP_WINDOW: Duration = Duration::from_millis(2);
 const TREE_SLIDE: Duration = Duration::from_millis(200);
 const TREE_WIDTH_SAVE_DELAY: Duration = Duration::from_millis(400);
@@ -389,6 +391,13 @@ pub struct ReviewView {
     selected_row: Option<usize>,
     current_file: Option<usize>,
     annotations: Rc<Vec<DiffAnnotation>>,
+    moved_enabled: bool,
+    moved_blocks: Option<Rc<Vec<MovedBlock>>>,
+    moved_generation: u64,
+    moved_markers: Rc<Vec<DiffGutterMarker>>,
+    moved_decorations: Rc<Vec<DiffDecoration>>,
+    hovered_moved: Option<usize>,
+    moved_task: Option<Task<()>>,
     diff: Entity<DiffState>,
     tree_focus: FocusHandle,
     tree_scroll: UniformListScrollHandle,
@@ -492,6 +501,7 @@ impl ReviewView {
         let theme_sync = cx.observe_global::<Theme>(|this, cx| {
             this.sync_diff_highlighter(cx);
             this.restyle_markdown(cx);
+            this.rebuild_moved_decorations(cx);
         });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -570,6 +580,13 @@ impl ReviewView {
             selected_row: None,
             current_file: None,
             annotations: Rc::default(),
+            moved_enabled: settings(cx).show_moved_code,
+            moved_blocks: None,
+            moved_generation: 0,
+            moved_markers: Rc::default(),
+            moved_decorations: Rc::default(),
+            hovered_moved: None,
+            moved_task: None,
             diff,
             tree_focus: cx.focus_handle(),
             tree_scroll: UniformListScrollHandle::new(),
@@ -867,12 +884,22 @@ impl ReviewView {
             _ => None,
         };
         let ignore_whitespace = settings(cx).ignore_whitespace;
+        let detect_moved = settings(cx).show_moved_code;
         self.loaded_whitespace = ignore_whitespace;
         if self.review.is_none() {
             self.load_state = LoadState::Loading;
         }
         self._load = cx.spawn(async move |this, cx| {
-            let result = load_review(repo, source, commit, client, ignore_whitespace, cx).await;
+            let result = load_review(
+                repo,
+                source,
+                commit,
+                client,
+                ignore_whitespace,
+                detect_moved,
+                cx,
+            )
+            .await;
             let _ = this.update(cx, |this, cx| this.install(result, ignore_whitespace, cx));
         });
         cx.notify();
@@ -919,6 +946,16 @@ impl ReviewView {
                             })
                     });
                 if unchanged {
+                    if self.moved_enabled && self.moved_blocks.is_none() {
+                        if let Some(blocks) = review.moved {
+                            self.moved_task = None;
+                            self.moved_blocks = Some(Rc::new(blocks));
+                            self.moved_generation += 1;
+                            self.rebuild_moved(cx);
+                        } else {
+                            self.request_moved(cx);
+                        }
+                    }
                     self.retry_failed_blame(cx);
                     self.resume_pending_link(cx);
                     cx.notify();
@@ -942,6 +979,10 @@ impl ReviewView {
                 let review = Rc::new(review);
                 let old_review = self.review.replace(review.clone());
                 self.install_generation += 1;
+                self.moved_task = None;
+                self.hovered_moved = None;
+                self.moved_blocks = review.moved.clone().map(Rc::new);
+                self.moved_generation += 1;
                 self.overview.layout = match (self.overview.layout.take(), old_review) {
                     (Some(layout), Some(old)) if review.commit.is_none() => Some(Rc::new(
                         overview::remap_layout(&layout, &old.files, &review.files),
@@ -967,7 +1008,7 @@ impl ReviewView {
                     })
                     .unwrap_or_default();
                 self.mr = mr;
-                self.leave_diff();
+                self.leave_diff(cx);
                 self.note_request_loaded();
                 self.refresh_web(cx);
                 self.load_state = LoadState::Ready;
@@ -1005,6 +1046,7 @@ impl ReviewView {
                         self.install_feed(Some(feed::PendingScroll::File(ix)), true, cx);
                     } else {
                         self.diff.update(cx, |state, cx| state.set_files([], cx));
+                        self.rebuild_moved(cx);
                     }
                 } else if let Some(ix) = same_file {
                     self.current_file = Some(ix);
@@ -1022,6 +1064,7 @@ impl ReviewView {
                     };
                     self.sync_scope(cx);
                     self.rebuild_annotations();
+                    self.rebuild_moved(cx);
                 } else {
                     let target = kept_path
                         .and_then(|path| review.file_index(&path))
@@ -1030,8 +1073,14 @@ impl ReviewView {
                         .or_else(|| self.nav_order.first().map(|&ix| (None, ix)));
                     match target {
                         Some((section, ix)) => self.open_entry(section, ix, cx),
-                        None => self.diff.update(cx, |state, cx| state.set_files([], cx)),
+                        None => {
+                            self.diff.update(cx, |state, cx| state.set_files([], cx));
+                            self.rebuild_moved(cx);
+                        }
                     }
+                }
+                if self.moved_enabled && self.moved_blocks.is_none() {
+                    self.request_moved(cx);
                 }
                 if self.mr.is_some() {
                     self.load_discussions(cx);
@@ -1091,7 +1140,7 @@ impl ReviewView {
     }
 
     pub(super) fn set_blocks(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if !settings(cx).blocks_tab_visible() {
+        if !settings(cx).agent.enabled {
             return;
         }
         if enabled {
@@ -1193,6 +1242,22 @@ impl ReviewView {
 
     fn apply_settings(&mut self, cx: &mut Context<Self>) {
         let whitespace = settings(cx).ignore_whitespace;
+        let show_moved = settings(cx).show_moved_code;
+        if show_moved != self.moved_enabled {
+            self.moved_enabled = show_moved;
+            self.hovered_moved = None;
+            self.moved_generation += 1;
+            if show_moved {
+                if self.moved_blocks.is_none() && self.review.is_some() {
+                    self.request_moved(cx);
+                }
+                self.rebuild_moved(cx);
+            } else {
+                self.moved_task = None;
+                self.moved_markers = Rc::default();
+                self.moved_decorations = Rc::default();
+            }
+        }
         self.sync_markdown_setting(cx);
         self.sync_diff_view_mode(cx);
         self.feed.sync_viewed_labels(
@@ -1263,7 +1328,10 @@ impl ReviewView {
                 self.current_file = None;
                 match next {
                     Some((section, ix)) => self.open_entry(section, ix, cx),
-                    None => self.diff.update(cx, |state, cx| state.set_files([], cx)),
+                    None => {
+                        self.diff.update(cx, |state, cx| state.set_files([], cx));
+                        self.rebuild_moved(cx);
+                    }
                 }
             }
             cx.emit(ReviewEvent::Changed);
@@ -1624,6 +1692,7 @@ impl ReviewView {
             self.reveal_tree_row(row, gpui::ScrollStrategy::Center, cx);
         }
         self.rebuild_annotations();
+        self.rebuild_moved(cx);
         cx.emit(ReviewEvent::Changed);
         cx.notify();
     }
@@ -2419,12 +2488,12 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(review) = self.review.as_ref() else {
+        let Some(&block) = self.moved_blocks().get(ix) else {
             return;
         };
-        let Some(&block) = review.moved.get(ix) else {
-            return;
-        };
+        if self.hovered_moved.take().is_some() {
+            self.rebuild_moved_decorations(cx);
+        }
         let (span, side) = if to_destination {
             (block.to, Side::New)
         } else {
@@ -2699,23 +2768,231 @@ impl ReviewView {
         cx.notify();
     }
 
+    fn visible_diff_files(&self) -> Vec<usize> {
+        if self.feed_mode_active {
+            self.feed_annotation_files()
+        } else {
+            self.current_file.into_iter().collect()
+        }
+    }
+
+    fn visible_file_paths(&self, review: &LoadedReview) -> HashMap<usize, SharedString> {
+        let files = self.visible_diff_files();
+        let mut file_paths = HashMap::with_capacity(files.len());
+        for file in files {
+            if let Some(shown) = review.files.get(file) {
+                file_paths.insert(file, shown.path.clone());
+            }
+        }
+        file_paths
+    }
+
+    pub(super) fn moved_blocks(&self) -> &[MovedBlock] {
+        if !self.moved_enabled {
+            return &[];
+        }
+        self.moved_blocks.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    pub(super) fn hovered_moved(&self) -> Option<usize> {
+        self.hovered_moved
+    }
+
+    pub(super) fn moved_markers(&self) -> &Rc<Vec<DiffGutterMarker>> {
+        &self.moved_markers
+    }
+
+    pub(super) fn moved_decorations(&self) -> &Rc<Vec<DiffDecoration>> {
+        &self.moved_decorations
+    }
+
+    fn request_moved(&mut self, cx: &mut Context<Self>) {
+        if !self.moved_enabled || self.moved_blocks.is_some() || self.moved_task.is_some() {
+            return;
+        }
+        let Some(review) = self.review.as_ref() else {
+            return;
+        };
+        let generation = self.install_generation;
+        let patch = review.patch.clone();
+        let ranges: Vec<(std::ops::Range<usize>, bool)> = review
+            .files
+            .iter()
+            .map(|file| (file.patch.clone(), file.binary))
+            .collect();
+        self.moved_task = Some(cx.spawn(async move |this, cx| {
+            let blocks = cx
+                .background_spawn(async move { model::detect_moved(&patch, &ranges) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.install_generation != generation {
+                    return;
+                }
+                this.moved_task = None;
+                if !this.moved_enabled {
+                    return;
+                }
+                this.moved_blocks = Some(Rc::new(blocks));
+                this.moved_generation += 1;
+                this.rebuild_moved(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn rebuild_moved(&mut self, cx: &App) {
+        self.hovered_moved = None;
+        if !self.moved_enabled {
+            self.moved_markers = Rc::default();
+            self.moved_decorations = Rc::default();
+            return;
+        }
+        let Some(review) = self.review.as_ref() else {
+            self.moved_markers = Rc::default();
+            self.moved_decorations = Rc::default();
+            return;
+        };
+        let blocks = self.moved_blocks();
+        if blocks.is_empty() {
+            self.moved_markers = Rc::default();
+            self.moved_decorations = Rc::default();
+            return;
+        }
+        let file_paths = self.visible_file_paths(review);
+        let diff = self.diff.read(cx);
+        let mut markers = Vec::new();
+        for (ix, block) in blocks.iter().enumerate() {
+            if let Some(path) = file_paths.get(&block.from.file) {
+                let pos = DiffLinePosition::new(
+                    path.clone(),
+                    DiffSide::Original,
+                    block.from.start as usize,
+                );
+                if diff.has_line(&pos) {
+                    markers.push(DiffGutterMarker::new((MOVED_FROM_MARKER, ix), pos));
+                }
+            }
+            if let Some(path) = file_paths.get(&block.to.file) {
+                let pos = DiffLinePosition::new(
+                    path.clone(),
+                    DiffSide::Modified,
+                    block.to.start as usize,
+                );
+                if diff.has_line(&pos) {
+                    markers.push(DiffGutterMarker::new((MOVED_TO_MARKER, ix), pos));
+                }
+            }
+        }
+        self.moved_markers = Rc::new(markers);
+        self.rebuild_moved_decorations(cx);
+    }
+
+    fn rebuild_moved_decorations(&mut self, cx: &App) {
+        if !self.moved_enabled {
+            self.moved_decorations = Rc::default();
+            return;
+        }
+        let Some(review) = self.review.as_ref() else {
+            self.moved_decorations = Rc::default();
+            return;
+        };
+        let blocks = self.moved_blocks();
+        if blocks.is_empty() {
+            self.moved_decorations = Rc::default();
+            return;
+        }
+        let file_paths = self.visible_file_paths(review);
+        if file_paths.is_empty() {
+            self.moved_decorations = Rc::default();
+            return;
+        }
+        let diff = self.diff.read(cx);
+        let theme = cx.theme();
+        let base = theme.blue.opacity(0.14);
+        let hover = theme.blue.opacity(0.24);
+        let mut decorations = Vec::new();
+        for (ix, block) in blocks.iter().enumerate() {
+            let color = if self.hovered_moved == Some(ix) {
+                hover
+            } else {
+                base
+            };
+            if let Some(path) = file_paths.get(&block.from.file) {
+                let pos = DiffLinePosition::new(
+                    path.clone(),
+                    DiffSide::Original,
+                    block.from.start as usize,
+                );
+                if diff.has_line(&pos) {
+                    decorations.push(
+                        DiffDecoration::new(DiffLineRange::new(
+                            path.clone(),
+                            DiffSide::Original,
+                            block.from.start as usize,
+                            block.from.end as usize,
+                        ))
+                        .with_background(color),
+                    );
+                }
+            }
+            if let Some(path) = file_paths.get(&block.to.file) {
+                let pos = DiffLinePosition::new(
+                    path.clone(),
+                    DiffSide::Modified,
+                    block.to.start as usize,
+                );
+                if diff.has_line(&pos) {
+                    decorations.push(
+                        DiffDecoration::new(DiffLineRange::new(
+                            path.clone(),
+                            DiffSide::Modified,
+                            block.to.start as usize,
+                            block.to.end as usize,
+                        ))
+                        .with_background(color),
+                    );
+                }
+            }
+        }
+        self.moved_decorations = Rc::new(decorations);
+    }
+
+    pub(super) fn clear_hovered_moved(&mut self, cx: &App) -> bool {
+        if self.hovered_moved.take().is_some() {
+            self.rebuild_moved_decorations(cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn set_hovered_moved(&mut self, ix: usize, hovered: bool, cx: &App) -> bool {
+        let next = if hovered {
+            Some(ix)
+        } else if self.hovered_moved == Some(ix) {
+            None
+        } else {
+            return false;
+        };
+        if next == self.hovered_moved {
+            return false;
+        }
+        self.hovered_moved = next;
+        self.rebuild_moved_decorations(cx);
+        true
+    }
+
     fn rebuild_annotations(&mut self) {
         let mut placed: Vec<(ElementId, DiffLinePosition)> = Vec::new();
         if let Some(review) = self.review.as_ref() {
-            let files: Vec<usize> = if self.feed_mode_active {
-                self.feed_annotation_files()
-            } else {
-                self.current_file.into_iter().collect()
-            };
+            let files = self.visible_diff_files();
             let mut paths: HashSet<SharedString> = HashSet::with_capacity(files.len());
-            let mut file_paths: HashMap<usize, SharedString> = HashMap::with_capacity(files.len());
             for &file in &files {
                 let Some(shown) = review.files.get(file) else {
                     continue;
                 };
                 let path = shown.path.clone();
                 paths.insert(path.clone());
-                file_paths.insert(file, path.clone());
                 if let Some(list) = self.by_file.get(&path) {
                     for &ix in list {
                         let Some(pos) = self.discussions[ix].position.as_ref() else {
@@ -2743,28 +3020,6 @@ impl ReviewView {
                             placed.push((ElementId::from(("pending-draft", ix)), position));
                         }
                     }
-                }
-            }
-            for (ix, block) in review.moved.iter().enumerate() {
-                if let Some(path) = file_paths.get(&block.from.file) {
-                    placed.push((
-                        ElementId::from(("moved-from", ix)),
-                        DiffLinePosition::new(
-                            path.clone(),
-                            DiffSide::Original,
-                            block.from.end as usize,
-                        ),
-                    ));
-                }
-                if let Some(path) = file_paths.get(&block.to.file) {
-                    placed.push((
-                        ElementId::from(("moved-to", ix)),
-                        DiffLinePosition::new(
-                            path.clone(),
-                            DiffSide::Modified,
-                            block.to.end as usize,
-                        ),
-                    ));
                 }
             }
             if review.commit.is_none() {
@@ -2809,12 +3064,16 @@ impl ReviewView {
         self.comment_marker.as_ref()
     }
 
-    pub(super) fn set_hovered_line(&mut self, position: Option<&DiffLinePosition>) -> bool {
+    pub(super) fn set_hovered_line(
+        &mut self,
+        position: Option<&DiffLinePosition>,
+        cx: &App,
+    ) -> bool {
         let Some(position) = position else {
             let entered_just_now = self
                 .line_entered_at
                 .is_some_and(|at| at.elapsed() < HOVER_SWAP_WINDOW);
-            return !entered_just_now && self.leave_diff();
+            return !entered_just_now && self.leave_diff(cx);
         };
         self.line_entered_at = Some(Instant::now());
         if self.hovered_line.as_ref() == Some(position) {
@@ -2828,9 +3087,14 @@ impl ReviewView {
         can_comment
     }
 
-    pub(super) fn leave_diff(&mut self) -> bool {
+    pub(super) fn leave_diff(&mut self, cx: &App) -> bool {
         self.hovered_line = None;
-        self.comment_marker.take().is_some()
+        let comment_cleared = self.comment_marker.take().is_some();
+        let moved_cleared = self.hovered_moved.take().is_some();
+        if moved_cleared {
+            self.rebuild_moved_decorations(cx);
+        }
+        comment_cleared || moved_cleared
     }
 
     pub(super) fn comment_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3239,6 +3503,7 @@ async fn load_review(
     commit: Option<String>,
     client: Option<forge::Client>,
     ignore_whitespace: bool,
+    detect_moved: bool,
     cx: &mut AsyncApp,
 ) -> anyhow::Result<(LoadedReview, Option<MrContext>)> {
     match source {
@@ -3246,7 +3511,13 @@ async fn load_review(
             let review = cx
                 .background_spawn(async move {
                     let comparison = repo.compare(&target, &source)?;
-                    model::build(&repo, comparison, commit.as_deref(), ignore_whitespace)
+                    model::build(
+                        &repo,
+                        comparison,
+                        commit.as_deref(),
+                        ignore_whitespace,
+                        detect_moved,
+                    )
                 })
                 .await?;
             Ok((review, None))
@@ -3269,7 +3540,7 @@ async fn load_review(
                         }
                         None => repo,
                     };
-                    model::build_working_tree(&wt_repo, ignore_whitespace)
+                    model::build_working_tree(&wt_repo, ignore_whitespace, detect_moved)
                 })
                 .await?;
             Ok((review, None))
@@ -3325,8 +3596,13 @@ async fn load_review(
                 cx.background_spawn(async move {
                     let refs = model::resolve_mr_refs(&repo, &diff_refs)?;
                     let comparison = model::comparison_for_mr(&request, &refs);
-                    let review =
-                        model::build(&repo, comparison, commit.as_deref(), ignore_whitespace)?;
+                    let review = model::build(
+                        &repo,
+                        comparison,
+                        commit.as_deref(),
+                        ignore_whitespace,
+                        detect_moved,
+                    )?;
                     anyhow::Ok((review, refs))
                 })
                 .await?

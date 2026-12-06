@@ -8,7 +8,9 @@ use gpui_component::highlighter::{HighlightTheme, SyntaxHighlighter};
 use review_core::{Change, FileStatus, LineKind, Side, Span};
 use rstest::rstest;
 
-use super::{ForgeRemote, MrRefs, build, build_working_tree, forge_remote, resolve_mr_refs};
+use super::{
+    ForgeRemote, MrRefs, build, build_working_tree, detect_moved, forge_remote, resolve_mr_refs,
+};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -90,7 +92,7 @@ fn fixture() -> (tempfile::TempDir, Repo) {
 fn review_shows_only_what_the_source_brings() {
     let (dir, repo) = fixture();
     let comparison = repo.compare("main", "feature").unwrap();
-    let review = build(&repo, comparison, None, false).unwrap();
+    let review = build(&repo, comparison, None, false, true).unwrap();
     let mut paths: Vec<&str> = review.files.iter().map(|f| f.path.as_ref()).collect();
     paths.sort();
     assert_eq!(paths, vec!["old.go", "src/a.rs", "web/new.ts"]);
@@ -156,7 +158,7 @@ fn one_commit_shows_only_that_commit_and_keeps_the_range() {
     let range = repo.compare("main", "feature").unwrap();
     let merge_base = range.base_sha.clone();
 
-    let review = build(&repo, range.clone(), Some(&second), false).unwrap();
+    let review = build(&repo, range.clone(), Some(&second), false, true).unwrap();
     let paths: Vec<&str> = review.files.iter().map(|f| f.path.as_ref()).collect();
     assert_eq!(paths, vec!["src/a.rs"]);
     assert_eq!(review.base_sha, first);
@@ -175,7 +177,7 @@ fn one_commit_shows_only_that_commit_and_keeps_the_range() {
         Some(LineKind::Added { new: 41 })
     );
 
-    let all = build(&repo, range.clone(), None, false).unwrap();
+    let all = build(&repo, range.clone(), None, false, true).unwrap();
     assert_eq!(all.files.len(), 4);
     assert_eq!(all.commit, None);
     assert_eq!(all.base_sha, merge_base);
@@ -185,7 +187,7 @@ fn one_commit_shows_only_that_commit_and_keeps_the_range() {
         a.fingerprint
     );
 
-    let gone = build(&repo, range, Some("0123456789abcdef"), false).unwrap();
+    let gone = build(&repo, range, Some("0123456789abcdef"), false, true).unwrap();
     assert_eq!(gone.commit, None);
     assert_eq!(gone.files.len(), 4);
 }
@@ -193,11 +195,25 @@ fn one_commit_shows_only_that_commit_and_keeps_the_range() {
 #[test]
 fn fingerprint_changes_when_the_source_changes_the_file_again() {
     let (dir, repo) = fixture();
-    let first = build(&repo, repo.compare("main", "feature").unwrap(), None, false).unwrap();
+    let first = build(
+        &repo,
+        repo.compare("main", "feature").unwrap(),
+        None,
+        false,
+        true,
+    )
+    .unwrap();
     git(dir.path(), &["checkout", "-q", "feature"]);
     write(dir.path(), "src/a.rs", &numbered(41, Some(20)));
     git(dir.path(), &["commit", "-qam", "more"]);
-    let second = build(&repo, repo.compare("main", "feature").unwrap(), None, false).unwrap();
+    let second = build(
+        &repo,
+        repo.compare("main", "feature").unwrap(),
+        None,
+        false,
+        true,
+    )
+    .unwrap();
     let fp =
         |r: &super::LoadedReview, p: &str| r.files[r.file_index(p).unwrap()].fingerprint.clone();
     assert_ne!(fp(&first, "src/a.rs"), fp(&second, "src/a.rs"));
@@ -345,7 +361,14 @@ fn ignoring_whitespace_keeps_exact_comment_positions() {
     text = text.replace("line 5\n", "line   5\n");
     write(dir.path(), "src/a.rs", &text);
     git(dir.path(), &["commit", "-qam", "indent"]);
-    let review = build(&repo, repo.compare("main", "feature").unwrap(), None, true).unwrap();
+    let review = build(
+        &repo,
+        repo.compare("main", "feature").unwrap(),
+        None,
+        true,
+        true,
+    )
+    .unwrap();
     let a = &review.files[review.file_index("src/a.rs").unwrap()];
     assert_eq!((a.additions, a.deletions), (1, 1));
     assert_eq!(
@@ -375,7 +398,7 @@ fn working_tree_review_shows_uncommitted_and_untracked_files() {
     let root = dir.path();
     write(root, "main_only.txt", "edited but not committed\n");
     write(root, "notes/todo.md", "# todo\n- review\n");
-    let review = build_working_tree(&repo, false).unwrap();
+    let review = build_working_tree(&repo, false, true).unwrap();
     let mut seen: Vec<(&str, FileStatus)> = review
         .files
         .iter()
@@ -396,7 +419,7 @@ fn working_tree_review_shows_uncommitted_and_untracked_files() {
     assert_files_parse_on_demand(&review);
     let first = todo.fingerprint.clone();
     write(root, "notes/todo.md", "# todo\n- review\n- ship\n");
-    let again = build_working_tree(&repo, false).unwrap();
+    let again = build_working_tree(&repo, false, true).unwrap();
     let todo = &again.files[again.file_index("notes/todo.md").unwrap()];
     assert_ne!(todo.fingerprint, first);
 }
@@ -415,7 +438,14 @@ fn language_overrides_apply_to_parsed_files() {
     git(root, &["add", "-A"]);
     git(root, &["commit", "-qm", "feature"]);
     let repo = Repo::open(root).unwrap();
-    let review = build(&repo, repo.compare("main", "feature").unwrap(), None, false).unwrap();
+    let review = build(
+        &repo,
+        repo.compare("main", "feature").unwrap(),
+        None,
+        false,
+        true,
+    )
+    .unwrap();
     let language = |path: &str| {
         let ix = review.file_index(path).unwrap();
         review.diff_file(ix).unwrap().language().to_string()
@@ -493,7 +523,14 @@ fn vue_blocks_highlight_their_language(#[case] source: &str, #[case] word: &str)
 #[test]
 fn a_push_keeps_the_keys_of_runs_it_did_not_touch() {
     let (dir, repo) = fixture();
-    let first = build(&repo, repo.compare("main", "feature").unwrap(), None, false).unwrap();
+    let first = build(
+        &repo,
+        repo.compare("main", "feature").unwrap(),
+        None,
+        false,
+        true,
+    )
+    .unwrap();
     let before = first.files[first.file_index("src/a.rs").unwrap()]
         .run_keys
         .clone();
@@ -502,7 +539,14 @@ fn a_push_keeps_the_keys_of_runs_it_did_not_touch() {
     text = text.replace("line 35\n", "line 35 again\n");
     write(dir.path(), "src/a.rs", &text);
     git(dir.path(), &["commit", "-qam", "more"]);
-    let second = build(&repo, repo.compare("main", "feature").unwrap(), None, false).unwrap();
+    let second = build(
+        &repo,
+        repo.compare("main", "feature").unwrap(),
+        None,
+        false,
+        true,
+    )
+    .unwrap();
     let ix = second.file_index("src/a.rs").unwrap();
     let after = &second.files[ix];
     assert_eq!(after.run_keys.len(), after.changes.len());
@@ -539,7 +583,14 @@ fn ignoring_whitespace_keeps_both_sections_of_a_type_change() {
     std::os::unix::fs::symlink("../src/a.rs", root.join("web/new.ts")).unwrap();
     git(root, &["add", "-A"]);
     git(root, &["commit", "-qm", "link"]);
-    let review = build(&repo, repo.compare("main", "link").unwrap(), None, true).unwrap();
+    let review = build(
+        &repo,
+        repo.compare("main", "link").unwrap(),
+        None,
+        true,
+        true,
+    )
+    .unwrap();
     let sections: Vec<&super::ReviewFile> = review
         .files
         .iter()
@@ -555,4 +606,49 @@ fn ignoring_whitespace_keeps_both_sections_of_a_type_change() {
         Some(LineKind::Added { new: 1 })
     );
     assert_files_parse_on_demand(&review);
+}
+
+#[test]
+fn detect_moved_setting_skips_during_build_and_computes_on_demand() {
+    let (dir, repo) = fixture();
+    let root = dir.path();
+    let moved_fn = "\
+fn render_document_summary(columns: &[&str], keep_empty: bool) -> String {
+    let mut out = String::new();
+    for column in columns {
+        if keep_empty || !column.is_empty() {
+            out.push_str(column);
+        }
+    }
+    out
+}
+";
+    write(root, "src/from.rs", moved_fn);
+    write(root, "src/to.rs", "fn existing() {}\n");
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "seed files for move"]);
+    git(root, &["checkout", "-qb", "move-block"]);
+    write(root, "src/from.rs", "fn left_behind() {}\n");
+    write(
+        root,
+        "src/to.rs",
+        &format!("fn existing() {{}}\n\n{moved_fn}"),
+    );
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "move function"]);
+
+    let comparison = repo.compare("main", "move-block").unwrap();
+    let skipped = build(&repo, comparison.clone(), None, false, false).unwrap();
+    assert!(skipped.moved.is_none());
+
+    let detected = build(&repo, comparison, None, false, true).unwrap();
+    let expected = detected.moved.as_deref().unwrap();
+    assert_eq!(expected.len(), 1);
+
+    let ranges: Vec<_> = skipped
+        .files
+        .iter()
+        .map(|file| (file.patch.clone(), file.binary))
+        .collect();
+    assert_eq!(detect_moved(&skipped.patch, &ranges), expected);
 }

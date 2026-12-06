@@ -48,6 +48,7 @@ fn view_options_panel(
     let strike = current.strike_viewed;
     let agent_enabled = current.agent.enabled;
     let show_blocks = current.show_tree_blocks;
+    let blocks = current.blocks_enabled();
     let theme = cx.theme();
     let popover = cx.entity();
     let rows = hidden.len();
@@ -147,15 +148,34 @@ fn view_options_panel(
                     .checked(show_blocks)
                     .on_click(|checked, _, cx| {
                         let checked = *checked;
-                        update_settings(cx, move |s| {
-                            s.show_tree_blocks = checked;
-                            if !checked {
-                                s.tree_blocks = false;
-                            }
-                        })
+                        update_settings(cx, move |s| s.show_tree_blocks = checked)
                     })
                     .into_any_element(),
             ))
+            .when(!show_blocks, |el| {
+                let blocks_view = view.clone();
+                el.child(option(
+                    s.tree_blocks_label.clone(),
+                    ButtonGroup::new("tree-blocks-mode")
+                        .small()
+                        .outline()
+                        .child(
+                            Button::new("tree-blocks-files")
+                                .label(s.tree_files.clone())
+                                .selected(!blocks),
+                        )
+                        .child(
+                            Button::new("tree-blocks-groups")
+                                .label(s.tree_blocks.clone())
+                                .selected(blocks),
+                        )
+                        .on_click(move |clicks: &Vec<usize>, _, cx| {
+                            let enabled = clicks.first() == Some(&1);
+                            blocks_view.update(cx, |this, cx| this.set_blocks(enabled, cx));
+                        })
+                        .into_any_element(),
+                ))
+            })
         })
         .when(rows > 0 && !show_hidden, |el| {
             el.child(div().h(px(1.)).w_full().bg(theme.border)).child(
@@ -517,7 +537,6 @@ impl ReviewView {
             })
             .child(view_options);
         let blocks_tabs = blocks_tab_visible.then(|| {
-            let tab_bar = theme.tab_bar;
             let sidebar = theme.sidebar;
             let border = theme.border;
             let fg = theme.foreground;
@@ -542,14 +561,12 @@ impl ReviewView {
                         .justify_center()
                         .text_sm()
                         .cursor_pointer()
+                        .bg(sidebar)
                         .border_r_1()
                         .border_color(border)
-                        .when(files_active, |el| {
-                            el.bg(sidebar).text_color(fg).font_medium()
-                        })
+                        .when(files_active, |el| el.text_color(fg).font_medium())
                         .when(!files_active, |el| {
-                            el.bg(tab_bar)
-                                .text_color(muted)
+                            el.text_color(muted)
                                 .border_b_1()
                                 .hover(move |style| style.bg(hover).text_color(fg))
                         })
@@ -576,13 +593,11 @@ impl ReviewView {
                         .justify_center()
                         .text_sm()
                         .cursor_pointer()
+                        .bg(sidebar)
                         .border_color(border)
-                        .when(groups_active, |el| {
-                            el.bg(sidebar).text_color(fg).font_medium()
-                        })
+                        .when(groups_active, |el| el.text_color(fg).font_medium())
                         .when(!groups_active, |el| {
-                            el.bg(tab_bar)
-                                .text_color(muted)
+                            el.text_color(muted)
                                 .border_b_1()
                                 .hover(move |style| style.bg(hover).text_color(fg))
                         })

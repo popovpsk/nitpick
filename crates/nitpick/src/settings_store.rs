@@ -171,6 +171,8 @@ pub struct Settings {
     pub markdown_rendered: bool,
     #[serde(default)]
     pub show_whole_file: bool,
+    #[serde(default = "default_true")]
+    pub show_moved_code: bool,
     #[serde(default)]
     pub wrap_lines: WrapLines,
     #[serde(default)]
@@ -355,6 +357,7 @@ impl Default for Settings {
             show_blame: false,
             markdown_rendered: false,
             show_whole_file: false,
+            show_moved_code: true,
             wrap_lines: WrapLines::default(),
             comment_sort: CommentSort::default(),
             request_sort: RequestSort::default(),
@@ -392,7 +395,7 @@ impl Settings {
     }
 
     pub fn blocks_enabled(&self) -> bool {
-        self.blocks_tab_visible() && self.tree_blocks
+        self.agent.enabled && self.tree_blocks
     }
 
     pub fn repo_hidden(&self, root: &Path) -> &[String] {

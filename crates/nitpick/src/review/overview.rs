@@ -800,7 +800,7 @@ impl ReviewView {
             }
             return (total > 0).then_some((viewed, total));
         }
-        if !settings(cx).blocks_tab_visible() || self.blocks_available() != BlocksAvailable::Yes {
+        if !settings(cx).agent.enabled || self.blocks_available() != BlocksAvailable::Yes {
             return None;
         }
         let layout = self.overview.layout.as_ref()?;
@@ -1337,7 +1337,7 @@ impl ReviewView {
         };
         let previous_file = self.current_file;
         let mut switched_from_files = false;
-        if settings(cx).blocks_tab_visible() {
+        if settings(cx).agent.enabled {
             if self.file_search.is_some() {
                 self.close_file_search(window, cx);
             }

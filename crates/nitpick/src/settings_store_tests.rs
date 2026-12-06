@@ -13,6 +13,7 @@ fn settings_without_syntax_colors_still_load() {
     assert_eq!(settings.syntax_colors, SyntaxPalettes::default());
     assert!(!settings.show_blame);
     assert!(!settings.show_whole_file);
+    assert!(settings.show_moved_code);
     assert_eq!(settings.wrap_lines, WrapLines::SplitOnly);
     assert!(settings.editor_command.is_empty());
     assert!(settings.auto_update);
@@ -147,7 +148,7 @@ fn settings_without_the_overview_fields_turn_everything_on_and_blocks_off() {
         ..back.clone()
     };
     assert!(!hidden.blocks_tab_visible());
-    assert!(!hidden.blocks_enabled());
+    assert!(hidden.blocks_enabled());
     let disabled = Settings {
         agent: super::AgentSettings {
             enabled: false,

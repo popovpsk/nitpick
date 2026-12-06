@@ -416,6 +416,7 @@ impl ReviewView {
         self.change_scrolled = false;
         self.install_content(file, cx);
         self.rebuild_annotations();
+        self.rebuild_moved(cx);
         self.request_blame(cx);
         self.sync_find(cx);
         true

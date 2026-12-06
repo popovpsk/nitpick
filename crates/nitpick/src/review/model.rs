@@ -156,7 +156,7 @@ pub struct LoadedReview {
     pub commit: Option<git_repo::Commit>,
     pub merge_base_sha: String,
     pub patch: Arc<String>,
-    pub moved: Vec<MovedBlock>,
+    pub moved: Option<Vec<MovedBlock>>,
     parsed: RefCell<Option<(usize, DiffFile)>>,
     parsed_runs: RefCell<Option<PartCache>>,
 }
@@ -214,6 +214,7 @@ pub fn build(
     comparison: Comparison,
     commit: Option<&str>,
     ignore_whitespace: bool,
+    detect_moved: bool,
 ) -> anyhow::Result<LoadedReview> {
     let (base, head) = (&comparison.base_sha, &comparison.head_sha);
     let commits = repo.commits(base, head).unwrap_or_else(|err| {
@@ -250,10 +251,15 @@ pub fn build(
         Head::Commit(&head),
         range,
         ignore_whitespace,
+        detect_moved,
     )
 }
 
-pub fn build_working_tree(repo: &Repo, ignore_whitespace: bool) -> anyhow::Result<LoadedReview> {
+pub fn build_working_tree(
+    repo: &Repo,
+    ignore_whitespace: bool,
+    detect_moved: bool,
+) -> anyhow::Result<LoadedReview> {
     let base = repo.head_or_empty_tree().context("resolving HEAD")?;
     let branch = repo
         .current_branch()
@@ -279,6 +285,7 @@ pub fn build_working_tree(repo: &Repo, ignore_whitespace: bool) -> anyhow::Resul
         Head::WorkingTree,
         range,
         ignore_whitespace,
+        detect_moved,
     )
 }
 
@@ -288,6 +295,7 @@ fn build_range(
     range_head: Head<'_>,
     range: ReviewRange,
     ignore_whitespace: bool,
+    detect_moved: bool,
 ) -> anyhow::Result<LoadedReview> {
     let base = comparison.base_sha.clone();
     let head = comparison.head_sha.clone();
@@ -355,17 +363,19 @@ fn build_range(
         }
         aligned
     };
-    let sections: Vec<&str> = files
-        .iter()
-        .map(|file| {
-            if file.binary {
-                ""
-            } else {
-                patch.get(file.patch.clone()).unwrap_or("")
-            }
-        })
-        .collect();
-    let moved = review_core::moved::detect(&sections);
+    let moved = detect_moved.then(|| {
+        let sections: Vec<&str> = files
+            .iter()
+            .map(|file| {
+                if file.binary {
+                    ""
+                } else {
+                    patch.get(file.patch.clone()).unwrap_or("")
+                }
+            })
+            .collect();
+        review_core::moved::detect(&sections)
+    });
     let tree = Arc::new(FileTree::build(&tree_files(&files)));
     Ok(LoadedReview {
         base_sha: base,
@@ -385,6 +395,20 @@ fn build_range(
         parsed: RefCell::new(None),
         parsed_runs: RefCell::new(None),
     })
+}
+
+pub fn detect_moved(patch: &str, files: &[(Range<usize>, bool)]) -> Vec<MovedBlock> {
+    let sections: Vec<&str> = files
+        .iter()
+        .map(|(range, binary)| {
+            if *binary {
+                ""
+            } else {
+                patch.get(range.clone()).unwrap_or("")
+            }
+        })
+        .collect();
+    review_core::moved::detect(&sections)
 }
 
 fn parse(patch: &str) -> anyhow::Result<Vec<DiffFile>> {

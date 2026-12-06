@@ -2346,6 +2346,16 @@ impl Render for SettingsView {
                     )
                     .description(s.ignore_whitespace_desc.clone()),
                 )
+                .item(
+                    SettingItem::new(
+                        s.show_moved_code.clone(),
+                        SettingField::switch(
+                            |cx| settings(cx).show_moved_code,
+                            |value, cx| update_settings(cx, |s| s.show_moved_code = value),
+                        ),
+                    )
+                    .description(s.show_moved_code_desc.clone()),
+                )
                 .item(SettingItem::new(
                     s.diff_view_mode.clone(),
                     SettingField::render(|_, _, cx| {

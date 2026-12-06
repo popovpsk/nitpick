@@ -96,8 +96,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   once per 100 ms batch. A picture that failed for a temporary reason is tried again the
   next time discussions load; any other failure (401 from a sign-in-only GitLab, not a
   picture) stays initials until the next launch, logged once.
-- `comments.rs` — discussion cards, moved-code jump hints (`render_moved_hint`, `moved_hint_label`)
-  and the composer as `Diff` annotations, also used on the sheet; `format_thread_for_copy` formats
+- `comments.rs` — discussion cards and the composer as `Diff` annotations (also used on the sheet),
+  plus the comment and moved-code gutter markers (`render_comment_marker`, `render_moved_marker`,
+  `moved_hint_label`); `format_thread_for_copy` formats
   a discussion thread with its file, line, commit (flagging outdated heads) and notes for clipboard
   copy. Remote markdown (notes, the description) goes through `remote_markdown`: a text that
   is not `review_core::md_diff::is_shallow` is replaced by a short notice (gpui-base parses
@@ -341,12 +342,16 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   list blocks (when a block layout exists), files and changes (when runs differ from file count);
   after confirmation reset unmarks every viewed tracked file and forgets it as "kept unviewed",
   so auto-mark works on them again.
-- Moved-code hints (`LoadedReview::moved`, computed off the UI thread by `review_core::moved::detect`
-  over non-binary sections of the displayed patch): attached as `DiffAnnotation::line` entries
-  (`moved-from` on `Original` at `from.end`, `moved-to` on `Modified` at `to.end`) so each hint sits
-  under the moved block on its own side without splitting the code or altering the patch. Clicking
-  a hint jumps straight to the counterpart via `jump_to_moved` → `open_target` (widening a scoped
-  view when needed and staying inside a single-commit view).
+- Moved-code highlights (`show_moved_code`, default on): when enabled, `LoadedReview::moved` is
+  computed off the UI thread by `review_core::moved::detect` over non-binary sections of the
+  displayed patch; when disabled, detection is skipped (`None`) and turning the setting back on
+  computes it on demand via `model::detect_moved` without reloading the review. Each moved span is
+  tinted in place with a `DiffDecoration` (painted before Find decorations so search hits stay on
+  top) and gets a clickable `DiffGutterMarker` on its first line (`MOVED_FROM_MARKER` on `Original`
+  at `from.start`, `MOVED_TO_MARKER` on `Modified` at `to.start`) so the code never splits
+  vertically. Hovering a moved-code marker brightens both sides of the pair when visible;
+  clicking a marker jumps straight to the counterpart via `jump_to_moved` → `open_target`
+  (widening a scoped view when needed and staying inside a single-commit view).
 - What a branch review shows is `git_repo::Repo::compare`: the merge base of the source with
   the target and the target's upstream, so commits the target gained since never show up.
   A merge request shows the host's diff refs: GitLab reports the merge base (`base_sha`), so
@@ -506,14 +511,15 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   results are computed with the layout off the UI thread (`hidden_checks`), since each compiles
   a matcher and walks every file, and a hidden-files change lays it out again; nothing of it is
   stored.
-- Block mode: `settings.blocks_enabled()` (`agent.enabled && show_tree_blocks && tree_blocks`;
-  a full-width two-tab strip below the tree header's border — active tab merges into `sidebar`
-  with no bottom border, inactive tab sits on `tab_bar` with a bottom border and vertical divider,
-  keeping the header border flush with the diff toolbar — and `ToggleBlocks` with no default key,
-  shown only while `blocks_tab_visible()`, controlled by the "Show Groups tab" switch in the view
-  options popover while `agent.enabled`; turning either `agent.enabled` or `show_tree_blocks` off
-  also clears `tree_blocks`, and open windows leave block mode immediately; global like `tree_mode`
-  and orthogonal to tree/list) shows the tree as sections
+- Block mode: `settings.blocks_enabled()` (`agent.enabled && tree_blocks`;
+  a full-width two-tab strip below the tree header's border while `blocks_tab_visible()` — both
+  tabs sit on `sidebar`, the active tab has no bottom border and the inactive tab has muted text,
+  a bottom border and a vertical divider, keeping the header border flush with the diff toolbar —
+  plus `ToggleBlocks` with no default key; the "Show Groups tab" switch (default on) in the view
+  options popover controls the tab strip while `agent.enabled` without clearing `tree_blocks`, and
+  when off it reveals a `Files` / `Groups` `ButtonGroup` below it in the popover; turning
+  `agent.enabled` off clears `tree_blocks`, and open windows leave block mode immediately; global
+  like `tree_mode` and orthogonal to tree/list) shows the tree as sections
   when the stored overview has blocks (`blocks` stored with it), its layout has a block, and no
   single commit is shown. The Groups tab shows an inline spinner beside its label while an
   overview is running or laying out; when selected with an overview (`Yes` or `OneBlock`) that
@@ -591,7 +597,7 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   and the block whose entries are all viewed. An outdated overview (written for another head) keeps the mode and
   puts a quiet "overview for an older head" in the Files header.
 - A card click (`AgentEvent::OpenBlock`) closes file search if open, shows the tree sidebar if
-  hidden, switches to the Groups tab when `blocks_tab_visible()` (rebuilding sections
+  hidden, switches to Groups mode when `agent.enabled` (rebuilding sections
   synchronously), expands the block, opens its first unviewed file (in the block's tree order;
   the first when all are viewed) on its first run, scrolls the block header to the top, and
   makes the block current. From the single-commit view it parks the block
@@ -741,7 +747,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   itself stays on the hovered line, so the lane is never empty when the icon is wanted. Not a marker per line: the component rebuilds
   its marker map from the list on every frame. A `COMMENT_LANE` marker at line 0 (no such
   row) keeps the lane while nothing is hovered, so the code does not shift under the
-  pointer. Blame markers go first, so a line with a blame chip shows the chip. Lines GitHub
+  pointer. Gutter markers order as blame, then moved-code jump markers, then the hover comment
+  icon, so blame chips win when enabled and moved markers stay clickable on each block's first line.
+  Lines GitHub
   would reject (`line_commentable`) get no icon, and a click on their number explains the
   3-line rule in an info notice.
   A line-number gesture opens the composer when the mouse is released: `SelectionStarted`
@@ -1073,8 +1081,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   overview and draws the summary it is given.
 - Block mode is its own setting (`tree_blocks`), not a third `TreeMode`: an older binary
   reading `"tree_mode": "blocks"` would fail to parse the settings and fall back to defaults,
-  token included. A click on a block in the overview card switches to it when the Groups tab is
-  enabled.
+  token included. Opening a group from the overview card switches to Groups mode whenever the
+  assistant is enabled, even with the Groups tab hidden.
 - Opening a file from a block shows only the block's runs, with "Whole file" one click away
   (owner's call); the toggle is a window-wide view state like "Unviewed".
 - Block mode in the MVP: a split file's comment count and find tint are the file's in every

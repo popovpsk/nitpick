@@ -58,12 +58,6 @@ pub fn render_annotation(
             .py_1p5()
             .child(render_composer(view, cx))
             .into_any_element(),
-        ElementId::NamedInteger(name, ix) if name.as_ref() == "moved-from" => {
-            render_moved_hint(view, *ix as usize, true, cx)
-        }
-        ElementId::NamedInteger(name, ix) if name.as_ref() == "moved-to" => {
-            render_moved_hint(view, *ix as usize, false, cx)
-        }
         _ => div().into_any_element(),
     }
 }
@@ -691,87 +685,86 @@ pub(super) fn moved_hint_label(
     }
 }
 
-fn render_moved_hint(
+pub(super) fn render_moved_marker(
     view: &Entity<ReviewView>,
     ix: usize,
     to_destination: bool,
+    window: &Window,
     cx: &App,
 ) -> AnyElement {
     let this = view.read(cx);
-    let Some(review) = this.review.as_ref() else {
-        return div().into_any_element();
-    };
-    let Some(&block) = review.moved.get(ix) else {
+    let Some(&block) = this.moved_blocks().get(ix) else {
         return div().into_any_element();
     };
     let Some(label) = this.moved_label(ix, to_destination) else {
         return div().into_any_element();
     };
+    let hovered = this.hovered_moved() == Some(ix);
     let s = tr();
     let theme = cx.theme();
+    let row = window.rem_size() * (f32::from(theme.mono_font_size) / 16.) * 1.6;
+    let size = row * 0.78;
+    let icon_size = row * 0.52;
     let jump_view = view.clone();
+    let hover_view = view.clone();
     let tip = label.clone();
+    let edited = block.edited.then(|| s.moved_edited.clone());
     let id = if to_destination {
         ElementId::NamedInteger("moved-jump-to".into(), ix as u64)
     } else {
         ElementId::NamedInteger("moved-jump-from".into(), ix as u64)
     };
-    h_flex()
-        .w_full()
-        .min_w_0()
-        .overflow_hidden()
+    let bg = theme.blue.opacity(if hovered { 0.30 } else { 0.16 });
+    let hover_bg = theme.blue.opacity(0.32);
+    div()
+        .id(id)
+        .size(size)
+        .flex()
         .items_center()
-        .gap_1p5()
-        .child(
-            h_flex()
-                .id(id)
-                .min_w_0()
-                .max_w_full()
-                .overflow_hidden()
-                .items_center()
-                .gap_1()
-                .px_1p5()
-                .py_0p5()
-                .rounded(theme.radius)
-                .cursor_pointer()
-                .text_xs()
-                .text_color(theme.foreground)
-                .hover(|style| style.bg(theme.secondary))
-                .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        .justify_center()
+        .rounded(theme.radius)
+        .bg(bg)
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover_bg))
+        .on_hover(move |hovered, _, cx| {
+            hover_view.update(cx, |this, cx| {
+                if this.set_hovered_moved(ix, *hovered, cx) {
+                    cx.notify();
+                }
+            });
+        })
+        .tooltip(move |window, cx| match edited.clone() {
+            Some(edited) => {
+                let tip = tip.clone();
+                gpui_component::tooltip::Tooltip::element(move |_, cx| {
+                    h_flex()
+                        .gap_1p5()
+                        .items_center()
+                        .child(tip.clone())
+                        .child(
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("\u{00b7} {edited}")),
+                        )
+                        .into_any_element()
                 })
-                .child(
-                    Icon::new(if to_destination {
-                        Icons::ArrowRight
-                    } else {
-                        Icons::ArrowLeft
-                    })
-                    .xsmall()
-                    .flex_none()
-                    .text_color(theme.muted_foreground),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(label),
-                )
-                .on_click(move |_, window, cx| {
-                    jump_view.update(cx, |this, cx| {
-                        this.jump_to_moved(ix, to_destination, window, cx)
-                    });
-                }),
+                .build(window, cx)
+            }
+            None => gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx),
+        })
+        .child(
+            Icon::new(if to_destination {
+                Icons::ArrowRight
+            } else {
+                Icons::ArrowLeft
+            })
+            .size(icon_size)
+            .text_color(theme.blue),
         )
-        .when(block.edited, |el| {
-            el.child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(s.moved_edited.clone()),
-            )
+        .on_click(move |_, window, cx| {
+            jump_view.update(cx, |this, cx| {
+                this.jump_to_moved(ix, to_destination, window, cx)
+            });
         })
         .into_any_element()
 }
