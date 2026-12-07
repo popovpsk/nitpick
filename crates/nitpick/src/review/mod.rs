@@ -37,7 +37,7 @@ use forge::ForgeKind;
 use git_repo::{PullOutcome, Repo};
 use gpui::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, ClipboardItem, Context, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, ListAlignment, ListState, Pixels, SharedString,
+    EventEmitter, FocusHandle, Focusable, Hsla, ListAlignment, ListState, Pixels, SharedString,
     Subscription, Task, UniformListScrollHandle, Window, actions, px,
 };
 use gpui_component::{
@@ -51,7 +51,8 @@ use review_core::{
 };
 use ui_components::diff::{
     DiffAnnotation, DiffAnnotations, DiffDecoration, DiffDecorations, DiffEvent, DiffGutterMarker,
-    DiffGutterMarkers, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState,
+    DiffGutterMarkers, DiffLinePosition, DiffLineRange, DiffMode, DiffOverviewLane,
+    DiffOverviewMarker, DiffOverviewMarkers, DiffSide, DiffState,
 };
 
 use crate::localization::tr;
@@ -342,6 +343,217 @@ struct GutterMarkersCache {
     comment_lane: Option<SharedString>,
 }
 
+struct OverviewMarkersCache {
+    markers: DiffOverviewMarkers,
+    dirty: bool,
+    all_files: bool,
+    feed_loading: bool,
+    current_file: Option<usize>,
+}
+
+impl Default for OverviewMarkersCache {
+    fn default() -> Self {
+        Self {
+            markers: DiffOverviewMarkers::default(),
+            dirty: true,
+            all_files: false,
+            feed_loading: false,
+            current_file: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct OverviewColors {
+    divider: Hsla,
+    viewed_file: Hsla,
+    partial_file: Hsla,
+    unviewed_file: Hsla,
+    failed_outbox: Hsla,
+    open_composer: Hsla,
+    pending_draft: Hsla,
+    unresolved_discussion: Hsla,
+    resolved_discussion: Hsla,
+}
+
+impl OverviewColors {
+    fn from_theme(theme: &Theme) -> Self {
+        Self {
+            divider: theme.border.opacity(0.75),
+            viewed_file: theme.success.opacity(0.32),
+            partial_file: theme.blue.opacity(0.50),
+            unviewed_file: theme.muted_foreground.opacity(0.18),
+            failed_outbox: theme.danger,
+            open_composer: theme.primary,
+            pending_draft: theme.cyan.opacity(0.90),
+            unresolved_discussion: theme.blue.opacity(0.85),
+            resolved_discussion: theme.muted_foreground.opacity(0.35),
+        }
+    }
+}
+
+struct OverviewFile<'a> {
+    path: &'a SharedString,
+    viewed: Option<scope::ViewedState>,
+}
+
+struct OverviewContext<'a> {
+    discussions: &'a [DiscussionView],
+    by_file: &'a HashMap<SharedString, Vec<usize>>,
+    drafts: &'a pending::Drafts,
+    composer: Option<&'a ComposerTarget>,
+    find_markers: &'a [DiffOverviewMarker],
+    single_commit: bool,
+    colors: &'a OverviewColors,
+}
+
+fn discussion_line_position(
+    path: &SharedString,
+    discussion: &DiscussionView,
+) -> Option<DiffLinePosition> {
+    let pos = discussion.position.as_ref()?;
+    match (pos.new_line, pos.old_line) {
+        (Some(line), _) => Some(DiffLinePosition::new(
+            path.clone(),
+            DiffSide::Modified,
+            line as usize,
+        )),
+        (None, Some(line)) => Some(DiffLinePosition::new(
+            path.clone(),
+            DiffSide::Original,
+            line as usize,
+        )),
+        (None, None) => None,
+    }
+}
+
+fn resolve_overview_target(
+    target: &ComposerTarget,
+    visible_paths: &HashSet<&SharedString>,
+    discussion_positions: &HashMap<&str, DiffLinePosition>,
+) -> Option<DiffLinePosition> {
+    match target {
+        ComposerTarget::Line(position) => visible_paths
+            .contains(position.path())
+            .then(|| position.clone()),
+        ComposerTarget::Reply(discussion_id) => {
+            discussion_positions.get(discussion_id.as_str()).cloned()
+        }
+        ComposerTarget::General => None,
+    }
+}
+
+fn build_overview_markers<'a>(
+    ctx: &OverviewContext<'a>,
+    files: impl IntoIterator<Item = OverviewFile<'a>>,
+    outbox: impl IntoIterator<Item = (&'a ComposerTarget, bool)>,
+) -> DiffOverviewMarkers {
+    let mut markers = Vec::new();
+    let mut visible_paths: HashSet<&SharedString> = HashSet::new();
+    let mut discussion_positions: HashMap<&str, DiffLinePosition> = HashMap::new();
+
+    for (ix, file) in files.into_iter().enumerate() {
+        visible_paths.insert(file.path);
+        if let Some(state) = file.viewed {
+            if ix > 0 {
+                markers.push(DiffOverviewMarker::file_header(
+                    file.path.clone(),
+                    ctx.colors.divider,
+                ));
+            }
+            let bg_color = match state {
+                scope::ViewedState::Viewed => ctx.colors.viewed_file,
+                scope::ViewedState::Partial => ctx.colors.partial_file,
+                scope::ViewedState::Unviewed => ctx.colors.unviewed_file,
+            };
+            markers.push(DiffOverviewMarker::file(file.path.clone(), bg_color));
+        }
+
+        if let Some(list) = ctx.by_file.get(file.path) {
+            for &disc_ix in list {
+                let Some(discussion) = ctx.discussions.get(disc_ix) else {
+                    continue;
+                };
+                let Some(position) = discussion_line_position(file.path, discussion) else {
+                    continue;
+                };
+                discussion_positions.insert(discussion.id.as_str(), position.clone());
+                let (color, priority, min_height) = if discussion.resolved {
+                    (ctx.colors.resolved_discussion, 20, 2.0)
+                } else {
+                    (ctx.colors.unresolved_discussion, 50, 3.0)
+                };
+                markers.push(
+                    DiffOverviewMarker::line(position.clone(), color)
+                        .with_lane(DiffOverviewLane::Foreground)
+                        .with_priority(priority)
+                        .with_min_height(min_height),
+                );
+                if !ctx.drafts.replies_to(&discussion.id).is_empty() {
+                    markers.push(
+                        DiffOverviewMarker::line(position, ctx.colors.pending_draft)
+                            .with_lane(DiffOverviewLane::Foreground)
+                            .with_priority(70)
+                            .with_min_height(3.0),
+                    );
+                }
+            }
+        }
+
+        if let Some(list) = ctx.drafts.by_file.get(file.path) {
+            for &draft_ix in list {
+                if let Some(position) = ctx
+                    .drafts
+                    .list
+                    .get(draft_ix)
+                    .and_then(|draft| draft.placed.clone())
+                {
+                    markers.push(
+                        DiffOverviewMarker::line(position, ctx.colors.pending_draft)
+                            .with_lane(DiffOverviewLane::Foreground)
+                            .with_priority(70)
+                            .with_min_height(3.0),
+                    );
+                }
+            }
+        }
+    }
+
+    if !ctx.single_commit {
+        for (target, failed) in outbox {
+            if let Some(position) =
+                resolve_overview_target(target, &visible_paths, &discussion_positions)
+            {
+                let (color, priority) = if failed {
+                    (ctx.colors.failed_outbox, 90)
+                } else {
+                    (ctx.colors.pending_draft, 70)
+                };
+                markers.push(
+                    DiffOverviewMarker::line(position, color)
+                        .with_lane(DiffOverviewLane::Foreground)
+                        .with_priority(priority)
+                        .with_min_height(3.0),
+                );
+            }
+        }
+        if let Some(target) = ctx.composer
+            && let Some(position) =
+                resolve_overview_target(target, &visible_paths, &discussion_positions)
+        {
+            markers.push(
+                DiffOverviewMarker::line(position, ctx.colors.open_composer)
+                    .with_lane(DiffOverviewLane::Foreground)
+                    .with_priority(80)
+                    .with_min_height(3.0),
+            );
+        }
+    }
+
+    markers.extend(ctx.find_markers.iter().cloned());
+    DiffOverviewMarkers::new(markers)
+}
+
 pub enum ReviewEvent {
     Changed,
     Open(ReviewSource),
@@ -401,6 +613,7 @@ pub struct ReviewView {
     annotations: DiffAnnotations,
     diff_decorations: DiffDecorations,
     gutter_cache: GutterMarkersCache,
+    overview_cache: OverviewMarkersCache,
     moved_enabled: bool,
     moved_blocks: Option<Rc<Vec<MovedBlock>>>,
     moved_generation: u64,
@@ -509,6 +722,7 @@ impl ReviewView {
             this.restyle_markdown(cx);
             this.rebuild_moved_decorations(cx);
             this.refresh_find_view(cx);
+            this.invalidate_overview_markers();
         });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -589,6 +803,7 @@ impl ReviewView {
             annotations: DiffAnnotations::default(),
             diff_decorations: DiffDecorations::default(),
             gutter_cache: GutterMarkersCache::default(),
+            overview_cache: OverviewMarkersCache::default(),
             moved_enabled: settings(cx).show_moved_code,
             moved_blocks: None,
             moved_generation: 0,
@@ -984,6 +1199,7 @@ impl ReviewView {
                 self.commit_picker.set_review(&review);
                 let review = Rc::new(review);
                 let old_review = self.review.replace(review.clone());
+                self.invalidate_overview_markers();
                 self.install_generation += 1;
                 self.moved_task = None;
                 self.hovered_moved = None;
@@ -2391,21 +2607,9 @@ impl ReviewView {
         let position = thread
             .placed
             .then(|| {
-                let pos = self.discussions.get(ix)?.position.as_ref()?;
-                let path = self.review.as_ref()?.files.get(file)?.path.clone();
-                match (pos.new_line, pos.old_line) {
-                    (Some(line), _) => Some(DiffLinePosition::new(
-                        path,
-                        DiffSide::Modified,
-                        line as usize,
-                    )),
-                    (None, Some(line)) => Some(DiffLinePosition::new(
-                        path,
-                        DiffSide::Original,
-                        line as usize,
-                    )),
-                    (None, None) => None,
-                }
+                let discussion = self.discussions.get(ix)?;
+                let path = &self.review.as_ref()?.files.get(file)?.path;
+                discussion_line_position(path, discussion)
             })
             .flatten();
         match position {
@@ -2846,6 +3050,65 @@ impl ReviewView {
         self.gutter_cache.comment_lane = comment_lane;
     }
 
+    pub(super) fn invalidate_overview_markers(&mut self) {
+        self.overview_cache.dirty = true;
+    }
+
+    pub(super) fn sync_overview_markers(&mut self, cx: &App) {
+        let all_files = self.all_files_mode(cx);
+        let feed_loading = all_files && self.feed.is_loading();
+        let current_file = (!all_files).then_some(self.current_file).flatten();
+        if !self.overview_cache.dirty
+            && self.overview_cache.all_files == all_files
+            && self.overview_cache.feed_loading == feed_loading
+            && self.overview_cache.current_file == current_file
+        {
+            return;
+        }
+        let markers = match self.review.as_ref() {
+            Some(review) if !(all_files && feed_loading) => {
+                let colors = OverviewColors::from_theme(cx.theme());
+                let ctx = OverviewContext {
+                    discussions: &self.discussions,
+                    by_file: &self.by_file,
+                    drafts: &self.drafts,
+                    composer: self.composer.as_ref().map(|c| &c.target),
+                    find_markers: self
+                        .find
+                        .as_ref()
+                        .map_or(&[][..], find_bar::FindBar::overview_markers),
+                    single_commit: review.commit.is_some(),
+                    colors: &colors,
+                };
+                if all_files {
+                    build_overview_markers(
+                        &ctx,
+                        self.feed.entries().iter().map(|entry| OverviewFile {
+                            path: &entry.path,
+                            viewed: Some(self.scope_state(entry.file, entry.scope_runs())),
+                        }),
+                        self.outbox.overview_entries(),
+                    )
+                } else {
+                    let file = self
+                        .current_file
+                        .and_then(|ix| review.files.get(ix))
+                        .map(|file| OverviewFile {
+                            path: &file.path,
+                            viewed: None,
+                        });
+                    build_overview_markers(&ctx, file, self.outbox.overview_entries())
+                }
+            }
+            _ => DiffOverviewMarkers::default(),
+        };
+        self.overview_cache.markers = markers;
+        self.overview_cache.dirty = false;
+        self.overview_cache.all_files = all_files;
+        self.overview_cache.feed_loading = feed_loading;
+        self.overview_cache.current_file = current_file;
+    }
+
     fn request_moved(&mut self, cx: &mut Context<Self>) {
         if !self.moved_enabled || self.moved_blocks.is_some() || self.moved_task.is_some() {
             return;
@@ -3041,23 +3304,11 @@ impl ReviewView {
                 paths.insert(path.clone());
                 if let Some(list) = self.by_file.get(&path) {
                     for &ix in list {
-                        let Some(pos) = self.discussions[ix].position.as_ref() else {
-                            continue;
-                        };
-                        let position = match (pos.new_line, pos.old_line) {
-                            (Some(line), _) => DiffLinePosition::new(
-                                path.clone(),
-                                DiffSide::Modified,
-                                line as usize,
-                            ),
-                            (None, Some(line)) => DiffLinePosition::new(
-                                path.clone(),
-                                DiffSide::Original,
-                                line as usize,
-                            ),
-                            (None, None) => continue,
-                        };
-                        placed.push((ElementId::from(("discussion", ix)), position));
+                        if let Some(position) =
+                            discussion_line_position(&path, &self.discussions[ix])
+                        {
+                            placed.push((ElementId::from(("discussion", ix)), position));
+                        }
                     }
                 }
                 if let Some(list) = self.drafts.by_file.get(&path) {
@@ -3090,6 +3341,7 @@ impl ReviewView {
                 .into_iter()
                 .map(|(id, position)| DiffAnnotation::line(id, position)),
         );
+        self.invalidate_overview_markers();
     }
 
     pub(super) fn request_open(&self) -> bool {

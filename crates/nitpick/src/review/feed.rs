@@ -19,7 +19,7 @@ use review_core::{
     CollapseAnchor, FeedFocus, FeedItem, FeedViewport, FileStatus, HeaderRect, LineKind,
     StickyHeader,
 };
-use ui_components::diff::{DiffFile, DiffLinePosition, DiffSide};
+use ui_components::diff::{DiffFile, DiffLinePosition, DiffSide, SCROLLBAR_TRACK_WIDTH};
 use ui_resources::Icons;
 
 use super::diff_panel::{DIFF_BORDER, status_icon};
@@ -50,6 +50,12 @@ pub(super) struct FeedEntry {
     additions: Option<SharedString>,
     deletions: Option<SharedString>,
     renamed_from: Option<SharedString>,
+}
+
+impl FeedEntry {
+    pub(super) fn scope_runs(&self) -> Option<&[usize]> {
+        self.scope_runs.as_deref()
+    }
 }
 
 #[derive(Clone)]
@@ -1322,7 +1328,7 @@ impl ReviewView {
                 .absolute()
                 .top(px(DIFF_BORDER))
                 .left(px(DIFF_BORDER))
-                .right(px(DIFF_BORDER))
+                .right(px(DIFF_BORDER + SCROLLBAR_TRACK_WIDTH))
                 .overflow_hidden()
                 .child(
                     div()
@@ -1339,7 +1345,7 @@ impl ReviewView {
                                 .w_full()
                                 .min_w_0()
                                 .pl_1()
-                                .pr_3()
+                                .pr_0()
                                 .py_1()
                                 .gap_1()
                                 .child(

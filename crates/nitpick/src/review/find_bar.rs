@@ -14,7 +14,9 @@ use gpui_component::{
     input::{Enter, InputEvent, Textarea, TextareaState},
 };
 use review_core::{LineKind, LineMap, Side};
-use ui_components::diff::{DiffDecoration, DiffLinePosition, DiffLineRange, DiffSide};
+use ui_components::diff::{
+    DiffDecoration, DiffLinePosition, DiffLineRange, DiffOverviewLane, DiffOverviewMarker, DiffSide,
+};
 
 use super::find_match::{
     FindText, Hit, TextSource, find_hits, hit_lines, query_for, seed_query, start_hit, text_side,
@@ -68,6 +70,7 @@ pub(super) struct FindBar {
     count: SharedString,
     alert: bool,
     decorations: Vec<DiffDecoration>,
+    overview_markers: Vec<DiffOverviewMarker>,
     _subscription: Subscription,
     _load: Task<()>,
     _index: Task<()>,
@@ -86,6 +89,10 @@ pub(super) struct FoundLines {
 impl FindBar {
     pub(super) fn decorations(&self) -> &[DiffDecoration] {
         &self.decorations
+    }
+
+    pub(super) fn overview_markers(&self) -> &[DiffOverviewMarker] {
+        &self.overview_markers
     }
 
     pub(super) fn found_lines(&self) -> Option<FoundLines> {
@@ -137,15 +144,58 @@ fn position(path: &SharedString, row: LineKind) -> DiffLinePosition {
     }
 }
 
-fn push_lines(
-    out: &mut Vec<DiffDecoration>,
+#[derive(Clone, Copy)]
+pub(super) struct FindHitStyle {
+    pub(super) decoration: Hsla,
+    pub(super) marker: Hsla,
+    pub(super) lane: DiffOverviewLane,
+    pub(super) priority: u8,
+    pub(super) min_height: f32,
+}
+
+impl FindHitStyle {
+    pub(super) fn regular(warning: Hsla) -> Self {
+        Self {
+            decoration: warning.opacity(0.22),
+            marker: warning.opacity(0.75),
+            lane: DiffOverviewLane::Foreground,
+            priority: 60,
+            min_height: 2.0,
+        }
+    }
+
+    pub(super) fn current(warning: Hsla) -> Self {
+        Self {
+            decoration: warning.opacity(0.55),
+            marker: warning,
+            lane: DiffOverviewLane::Wide,
+            priority: 100,
+            min_height: 3.0,
+        }
+    }
+}
+
+pub(super) fn push_lines(
+    decorations: &mut Vec<DiffDecoration>,
+    overview_markers: &mut Vec<DiffOverviewMarker>,
     path: &SharedString,
     side: DiffSide,
     mut lines: Vec<u32>,
-    color: Hsla,
+    style: FindHitStyle,
 ) {
     lines.sort_unstable();
     lines.dedup();
+    for &line in &lines {
+        overview_markers.push(
+            DiffOverviewMarker::line(
+                DiffLinePosition::new(path.clone(), side, line as usize),
+                style.marker,
+            )
+            .with_lane(style.lane)
+            .with_priority(style.priority)
+            .with_min_height(style.min_height),
+        );
+    }
     let mut ix = 0;
     while ix < lines.len() {
         let start = lines[ix];
@@ -155,14 +205,37 @@ fn push_lines(
             end = lines[ix];
         }
         ix += 1;
-        out.push(
-            DiffDecoration::new(DiffLineRange::new(
-                path.clone(),
-                side,
-                start as usize,
-                end as usize,
-            ))
-            .with_background(color),
+        let range = DiffLineRange::new(path.clone(), side, start as usize, end as usize);
+        decorations.push(DiffDecoration::new(range).with_background(style.decoration));
+    }
+}
+
+fn push_hit_sides(
+    decorations: &mut Vec<DiffDecoration>,
+    overview_markers: &mut Vec<DiffOverviewMarker>,
+    path: &SharedString,
+    old: Vec<u32>,
+    new: Vec<u32>,
+    style: FindHitStyle,
+) {
+    if !old.is_empty() {
+        push_lines(
+            decorations,
+            overview_markers,
+            path,
+            DiffSide::Original,
+            old,
+            style,
+        );
+    }
+    if !new.is_empty() {
+        push_lines(
+            decorations,
+            overview_markers,
+            path,
+            DiffSide::Modified,
+            new,
+            style,
         );
     }
 }
@@ -284,6 +357,7 @@ impl ReviewView {
             count: SharedString::default(),
             alert: false,
             decorations: Vec::new(),
+            overview_markers: Vec::new(),
             _subscription: subscription,
             _load: Task::ready(()),
             _index: Task::ready(()),
@@ -299,6 +373,9 @@ impl ReviewView {
         if let Some(find) = self.find.take() {
             if !find.decorations.is_empty() {
                 self.rebuild_diff_decorations();
+            }
+            if !find.overview_markers.is_empty() {
+                self.invalidate_overview_markers();
             }
             self.sync_markdown_find();
             self.set_find_files(Rc::default());
@@ -886,10 +963,11 @@ impl ReviewView {
         let Some(find) = self.find.as_mut() else {
             return;
         };
-        let theme = cx.theme();
-        let hit_color = theme.warning.opacity(0.22);
-        let current_color = theme.warning.opacity(0.55);
+        let warning = cx.theme().warning;
+        let regular_style = FindHitStyle::regular(warning);
+        let current_style = FindHitStyle::current(warning);
         let mut decorations = Vec::new();
+        let mut overview_markers = Vec::new();
         if all_files {
             if let Some(index) = &find.index {
                 let active_pos = find
@@ -910,38 +988,22 @@ impl ReviewView {
                             hit_lines(text, hit, &mut old, &mut new);
                         }
                     }
-                    push_lines(
+                    push_hit_sides(
                         &mut decorations,
+                        &mut overview_markers,
                         &group.path,
-                        DiffSide::Original,
                         old,
-                        hit_color,
-                    );
-                    push_lines(
-                        &mut decorations,
-                        &group.path,
-                        DiffSide::Modified,
                         new,
-                        hit_color,
+                        regular_style,
                     );
-                    if !cur_old.is_empty() {
-                        push_lines(
-                            &mut decorations,
-                            &group.path,
-                            DiffSide::Original,
-                            cur_old,
-                            current_color,
-                        );
-                    }
-                    if !cur_new.is_empty() {
-                        push_lines(
-                            &mut decorations,
-                            &group.path,
-                            DiffSide::Modified,
-                            cur_new,
-                            current_color,
-                        );
-                    }
+                    push_hit_sides(
+                        &mut decorations,
+                        &mut overview_markers,
+                        &group.path,
+                        cur_old,
+                        cur_new,
+                        current_style,
+                    );
                 }
             }
             let pending = (find.indexing.is_some() || feed_loading) && find.feed_total == 0;
@@ -965,36 +1027,24 @@ impl ReviewView {
                         hit_lines(text, hit, &mut old, &mut new);
                     }
                 }
-                push_lines(
+                push_hit_sides(
                     &mut decorations,
+                    &mut overview_markers,
                     &text.path,
-                    DiffSide::Original,
                     old,
-                    hit_color,
-                );
-                push_lines(
-                    &mut decorations,
-                    &text.path,
-                    DiffSide::Modified,
                     new,
-                    hit_color,
+                    regular_style,
                 );
                 if let Some(hit) = find.current.and_then(|k| find.hits.get(k)) {
-                    let (mut old, mut new) = (Vec::new(), Vec::new());
-                    hit_lines(text, hit, &mut old, &mut new);
-                    push_lines(
+                    let (mut cur_old, mut cur_new) = (Vec::new(), Vec::new());
+                    hit_lines(text, hit, &mut cur_old, &mut cur_new);
+                    push_hit_sides(
                         &mut decorations,
+                        &mut overview_markers,
                         &text.path,
-                        DiffSide::Original,
-                        old,
-                        current_color,
-                    );
-                    push_lines(
-                        &mut decorations,
-                        &text.path,
-                        DiffSide::Modified,
-                        new,
-                        current_color,
+                        cur_old,
+                        cur_new,
+                        current_style,
                     );
                 }
             }
@@ -1006,10 +1056,15 @@ impl ReviewView {
                 (false, total, None) => total.to_string().into(),
             };
         }
-        let changed = !find.decorations.is_empty() || !decorations.is_empty();
+        let decorations_changed = !find.decorations.is_empty() || !decorations.is_empty();
+        let markers_changed = !find.overview_markers.is_empty() || !overview_markers.is_empty();
         find.decorations = decorations;
-        if changed {
+        find.overview_markers = overview_markers;
+        if decorations_changed {
             self.rebuild_diff_decorations();
+        }
+        if markers_changed {
+            self.invalidate_overview_markers();
         }
         self.sync_markdown_find();
     }

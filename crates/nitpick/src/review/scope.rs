@@ -176,6 +176,9 @@ impl ReviewView {
         let changed = viewed != self.viewed || runs != self.runs_viewed;
         self.viewed = viewed;
         self.runs_viewed = runs;
+        if changed {
+            self.invalidate_overview_markers();
+        }
         changed
     }
 

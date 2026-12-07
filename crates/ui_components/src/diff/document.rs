@@ -120,6 +120,7 @@ pub(crate) struct SourceLine {
     display_tabs: Vec<DisplayTab>,
     source: Range<usize>,
     content_end: usize,
+    cells: u32,
 }
 
 #[derive(Debug)]
@@ -138,6 +139,10 @@ struct DisplayTab {
 impl SourceLine {
     pub(crate) fn line_number(&self) -> usize {
         self.line_number
+    }
+
+    pub(crate) fn cells(&self) -> u32 {
+        self.cells
     }
 
     pub(crate) fn text(&self) -> &SharedString {
@@ -669,6 +674,8 @@ fn source_line(
         (None, Vec::new())
     };
     let display_ref = display.as_ref().unwrap_or(&text);
+    let cells = u32::try_from(unicode_width::UnicodeWidthStr::width(display_ref.as_str()))
+        .unwrap_or(u32::MAX);
     let chunks = if display_ref.len() > MAX_DISPLAY_CHUNK_BYTES {
         display_chunks(display_ref)
             .into_iter()
@@ -692,6 +699,7 @@ fn source_line(
         display_tabs,
         content_end: range.start + content.len(),
         source: range,
+        cells,
     }
 }
 

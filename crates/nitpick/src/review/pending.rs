@@ -107,6 +107,7 @@ impl ReviewView {
             self.drafts.edit = None;
             self.outbox.prune(super::outgoing::Reload::Pending(load));
             self.index_drafts();
+            self.rebuild_annotations();
             return;
         }
         self._pending = cx.spawn(async move |this, cx| {

@@ -16,7 +16,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 
 - `mod.rs` — `ReviewView`: loading (`load_review`), installing results, viewed marks and their
   save, tree selection and collapse state, file navigation, pull, discussions and the comment
-  composer, pre-indexed diff caches (`annotations`, `diff_decorations`, `gutter_cache`);
+  composer, pre-indexed diff caches (`annotations`, `diff_decorations`, `gutter_cache`,
+  `overview_cache` via `sync_overview_markers` and `build_overview_markers`);
   actions and key bindings.
 - `model.rs` — `ReviewSource`, `LoadedReview`, `ReviewFile` (with both blob ids), `build` (the range's commits,
   optionally narrowed to one of them; changed files + full context patch, kept as text with
@@ -54,16 +55,19 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   tree; the commits button), the viewed progress widget the tree header shows
   (`render_viewed_progress`), the file toolbar (change and file navigation, the shown file's
   label as a cached `FileLabel`, open-file, expand-all / collapse-all files in all-files mode,
-  diff view mode, viewed and layout controls) and the `Diff` element with its
+  diff view mode, viewed and layout controls) and the `Diff` element (passing
+  `overview_changes` and cached `overview_markers`) with its
   movable split divider; the sliding, resizable tree panel; the assistant panel's place in
   the body; `Render for ReviewView`.
 - `feed.rs` — continuous all-files diff mode (`FeedState`, `FeedEntry`, `PendingScroll`,
   `render_feed_header`, `render_sticky_header`): parses the active review's visible files (or
   the active block's files and runs in block mode) on GPUI's background executor into one
   multi-file `DiffState`, renders per-file headers flush inside `Diff`'s header row plus an
-  opaque pinned sticky header overlay inside `Diff`'s inner frame that slides upward when the
-  next header meets it (where clicking a header folds or unfolds the file, with the active
-  `Space` target emphasized via semibold path text and the shortcut badge), toggles
+  opaque pinned sticky header overlay inside `Diff`'s inner frame (inset on the right by
+  `SCROLLBAR_TRACK_WIDTH`, the width `Diff` pins on its scrollbar, so it lines up with
+  `render_file_header`) that slides
+  upward when the next header meets it (where clicking a header folds or unfolds the file, with
+  the active `Space` target emphasized via semibold path text and the shortcut badge), toggles
   `Viewed` (using precomputed label strings), measures visible header outer bounds into
   `review_core::FeedFocus` to keep the active file, sticky overlay, tree selection, toolbar and
   `Space` target in sync, and collapses/expands viewed files with scroll anchoring when
@@ -185,8 +189,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - `file_search.rs` — `FileSearch`: the Files header's sliding filter field, its ranked rows
   and their rendering in place of the tree.
 - `find_bar.rs` — `FindBar`: find in the review (the shown file's text and every file's text
-  read off the UI thread, the per-file counts for the tree, line hits as `Diff` decorations,
-  the overlay bar), `FindSource`.
+  read off the UI thread, the per-file counts for the tree, coalesced line hits as `Diff`
+  decorations and per-line `DiffOverviewMarker` entries, the overlay bar), `FindSource`.
 - `find_match.rs` — the pure part of find: `TextSource`, `FindText` (lines as written and
   lowercased), `Hit`, `find_hits`, `hit_lines`, `seed_query`, `query_for`, `start_hit`,
   `is_blob`.
@@ -1038,6 +1042,19 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   that, since files reach the `DiffState` only from a parsed review. The proto and GraphQL
   queries are ours, written against those grammars' node types; capture names must be
   gpui-component highlight names (a dotted name falls back to its prefix).
+- Scrollbar overview ruler (`sync_overview_markers`, `build_overview_markers`): markers are
+  rebuilt only when `overview_cache` is marked dirty or the mode, the feed's loading state or, in
+  single-file mode only, the shown file changes; in all-files mode the shown file follows the
+  scroll, so keying on it would rebuild on every header crossed. Every input that changes markers
+  must call `invalidate_overview_markers`, or the ruler shows stale marks. Find emits one marker
+  per hit line while its decorations stay coalesced ranges, because a range marker would also
+  cover the other side's removed lines between two hit lines. When markers share a pixel the more
+  urgent one wins: the active find hit, failed sends, the open composer, pending drafts and sends,
+  find hits, unresolved threads, resolved threads. Outbox and composer markers are left out in a
+  single-commit view, where line numbers belong to the commit rather than the merge request. The
+  change ruler is on only for modified files in single-file mode with `show_whole_file`, where
+  changes are spread through the whole file; all-files mode shows each file's viewed state and
+  the file boundaries instead.
 
 ## Decisions
 

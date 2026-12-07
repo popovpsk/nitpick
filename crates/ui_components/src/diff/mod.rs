@@ -1,6 +1,7 @@
 mod decoration;
 mod document;
 mod highlight;
+mod overview;
 mod parser;
 mod presentation;
 mod selection;
@@ -12,6 +13,10 @@ pub use decoration::{
 };
 pub use document::{DiffFile, DiffFileStatus, DiffLinePosition, DiffLineRange, DiffSide};
 pub use highlight::{detected_language, highlight, language_name};
+pub use overview::{
+    DiffOverviewLane, DiffOverviewMarker, DiffOverviewMarkers, DiffOverviewTarget,
+    SCROLLBAR_TRACK_WIDTH,
+};
 pub use parser::{DiffParseError, DiffParseOptions};
 pub use presentation::DiffInlineUnit;
 pub use state::{DiffEvent, DiffState};
@@ -19,13 +24,13 @@ pub use state::{DiffEvent, DiffState};
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, App, Axis, ClipboardItem, Context, ElementId, Entity, Focusable as _,
+    AnyElement, App, Axis, Bounds, ClipboardItem, Context, ElementId, Entity, Focusable as _,
     HighlightStyle, Hsla, InteractiveElement as _, IntoElement, KeyBinding, ListOffset,
     MouseButton, ParentElement as _, Pixels, RenderOnce, Rgba, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled, TextRun, Window, div, list, point,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _, px, size,
 };
-use gpui_base::ScrollBounce;
+use gpui_base::{ScrollBounce, ScrollbarHandle};
 use gpui_component::{
     ActiveTheme as _, IconName, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
@@ -146,6 +151,8 @@ pub struct Diff {
     span_highlights: DiffSpanHighlights,
     gutter_markers: DiffGutterMarkers,
     gutter_marker_content: Option<MarkerRenderer>,
+    overview_changes: bool,
+    overview_markers: DiffOverviewMarkers,
     on_line_hover: Option<HoverHandler>,
 }
 
@@ -169,6 +176,8 @@ impl Diff {
             span_highlights: DiffSpanHighlights::default(),
             gutter_markers: DiffGutterMarkers::default(),
             gutter_marker_content: None,
+            overview_changes: false,
+            overview_markers: DiffOverviewMarkers::default(),
             on_line_hover: None,
         }
     }
@@ -259,6 +268,16 @@ impl Diff {
         self
     }
 
+    pub fn overview_changes(mut self, enabled: bool) -> Self {
+        self.overview_changes = enabled;
+        self
+    }
+
+    pub fn overview_markers(mut self, markers: DiffOverviewMarkers) -> Self {
+        self.overview_markers = markers;
+        self
+    }
+
     pub fn render_header<F, E>(mut self, render: F) -> Self
     where
         F: Fn(&DiffFile, &mut Window, &mut App) -> E + 'static,
@@ -328,6 +347,22 @@ fn render_diff(
         (mode == DiffMode::Split && (soft_wrap || !props.annotations.is_empty()))
             .then_some(props.split_ratio),
     );
+    let char_width = if state.layout_changed(&layout) {
+        f32::from(measure_char_width(font_size, &font_family, window, cx))
+    } else {
+        state.wrap_layout().char_width
+    };
+    let reserved = if mode == DiffMode::Split {
+        gutter_width + lane_width + rem * 2.
+    } else {
+        gutter_width * 2. + lane_width + rem * 2.
+    };
+    state.set_wrap_layout(state::WrapLayout {
+        soft_wrap,
+        char_width,
+        reserved: f32::from(reserved),
+        split_ratio: props.split_ratio,
+    });
     if state.update_layout(layout, row_height) {
         let width = if soft_wrap {
             px(0.)
@@ -345,7 +380,7 @@ fn render_diff(
         };
         state.set_content_width(width);
     }
-    state.sync_annotations(&props.annotations);
+    state.sync_annotations(&props.annotations, props.annotation_content.is_some());
     let selected_source = selection::selected_source_range(state.selection(), cx);
     let viewport_width = state.viewport().width;
     let (content_width, column_width, modified_width, split_offset) = if mode == DiffMode::Split {
@@ -362,6 +397,16 @@ fn render_diff(
         let width = state.content_width().max(viewport_width);
         (width, width, width, None)
     };
+    let has_overview = props.overview_changes || !props.overview_markers.is_empty();
+    let clear_track = cx.theme().scrollbar.opacity(0.0);
+    let header_visible = props.header_visible;
+    let overview_changes = props.overview_changes;
+    let overview_markers = props.overview_markers;
+    let change_colors = overview_changes.then(|| overview::OverviewChangeColors {
+        added: cx.theme().success.opacity(0.65),
+        removed: cx.theme().danger.opacity(0.65),
+        modified: cx.theme().blue.opacity(0.65),
+    });
     let code = Rc::new(CodePresentation {
         files: state.files_rc(),
         presentations: state.presentations_rc(),
@@ -436,11 +481,70 @@ fn render_diff(
             )
         })
         .when(has_rows, |this| {
-            this.child(
-                div()
+            this.when(has_overview, |this| {
+                let overview_state = cx.entity();
+                let scrollbar_for_overview = scrollbar.clone();
+                this.child(
+                    gpui::canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, cx| {
+                            if bounds.size.height <= px(2.0 * overview::TRACK_PADDING_Y) {
+                                return;
+                            }
+                            let content_height =
+                                ScrollbarHandle::content_size(&scrollbar_for_overview).height;
+                            if content_height <= bounds.size.height {
+                                return;
+                            }
+                            let state = overview_state.read(cx);
+                            let mut cache = state.overview_cache().borrow_mut();
+                            cache.sync(
+                                state,
+                                header_visible,
+                                overview_changes,
+                                f32::from(bounds.size.height),
+                                change_colors,
+                                &overview_markers,
+                            );
+                            for rect in cache.rects() {
+                                window.paint_quad(gpui::fill(
+                                    Bounds::new(
+                                        point(
+                                            bounds.origin.x + px(rect.x),
+                                            bounds.origin.y
+                                                + px(overview::TRACK_PADDING_Y + rect.y),
+                                        ),
+                                        size(px(rect.width), px(rect.height)),
+                                    ),
+                                    rect.color,
+                                ));
+                            }
+                        },
+                    )
                     .absolute()
-                    .inset_0()
-                    .child(Scrollbar::vertical(&scrollbar).viewport_from_layout()),
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .w(px(SCROLLBAR_TRACK_WIDTH)),
+                )
+            })
+            .child(
+                div().absolute().inset_0().child(
+                    Scrollbar::vertical(&scrollbar)
+                        .viewport_from_layout()
+                        .styles(|styles| {
+                            styles
+                                .track(|style| style.width(px(SCROLLBAR_TRACK_WIDTH)))
+                                .when(has_overview, |styles| {
+                                    styles
+                                        .track(|style| style.bg(clear_track))
+                                        .track_hover(|style| style.bg(clear_track))
+                                        .track_active(|style| {
+                                            style.bg(clear_track).border_color(clear_track)
+                                        })
+                                })
+                        }),
+                ),
             )
             .when(!soft_wrap, |this| {
                 this.child(Scrollbar::horizontal(&horizontal))
@@ -549,13 +653,14 @@ fn render_diff(
                     move |bounds, _, cx| {
                         state.update(cx, |state, cx| {
                             let rehinted = state.keep_row_height_hint();
+                            let learned = state.record_row_heights(!rehinted);
                             let painted = if soft_wrap {
                                 px(0.)
                             } else {
                                 let painted = state.geometry().borrow().painted_width();
                                 code_width(painted, gutter_width, lane_width, rem, mode)
                             };
-                            if state.record_paint(bounds.size, painted) || rehinted {
+                            if state.record_paint(bounds.size, painted) || rehinted || learned {
                                 cx.notify();
                             }
                         });
@@ -685,6 +790,34 @@ fn code_width(
     } else {
         width + gutter_width * 2. + lane_width + rem * 2.
     }
+}
+
+fn measure_char_width(
+    font_size: Pixels,
+    family: &SharedString,
+    window: &mut Window,
+    cx: &App,
+) -> Pixels {
+    let font = gpui::Font {
+        family: family.clone(),
+        ..Default::default()
+    };
+    window
+        .text_system()
+        .shape_line(
+            SharedString::new_static("0"),
+            font_size,
+            &[TextRun {
+                len: 1,
+                font,
+                color: cx.theme().foreground,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }],
+            None,
+        )
+        .width
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -946,7 +1079,7 @@ fn render_file_header(
                 .w_full()
                 .min_w_0()
                 .pl_1()
-                .pr_3()
+                .pr(px(SCROLLBAR_TRACK_WIDTH))
                 .py_1()
                 .gap_1()
                 .child(
@@ -1759,6 +1892,8 @@ mod copy_tests;
 mod decoration_tests;
 #[cfg(test)]
 mod newline_tests;
+#[cfg(test)]
+mod overview_tests;
 #[cfg(test)]
 mod parser_tests;
 #[cfg(test)]

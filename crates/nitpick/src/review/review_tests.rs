@@ -1,15 +1,26 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::FixedOffset;
+use gpui::SharedString;
 use review_core::overview::Depth;
 use rstest::rstest;
+use ui_components::diff::{
+    DiffDecoration, DiffLinePosition, DiffLineRange, DiffOverviewLane, DiffOverviewMarker,
+    DiffOverviewTarget, DiffSide,
+};
 
 use super::comments::{format_thread_for_copy, moved_hint_label, opens_in_browser};
+use super::find_bar::{FindHitStyle, push_lines};
 use super::image_preview::first_frame_png;
 use super::overview::{
     PriorCollapse, SectionCollapseInput, SectionKey, initial_collapsed, normalized_title,
 };
-use super::{DiscussionView, NoteView, nearest_unviewed, note_time};
+use super::pending::{DraftView, Drafts};
+use super::scope::ViewedState;
+use super::{
+    ComposerTarget, DiscussionView, NoteView, OverviewColors, OverviewContext, OverviewFile,
+    build_overview_markers, nearest_unviewed, note_time,
+};
 
 #[rstest]
 #[case::gitlab_utc("2024-05-01T10:20:30.123Z", "2024-05-01 13:20")]
@@ -360,4 +371,530 @@ fn moved_hint_label_formats_cross_and_same_file_jumps(
         ),
         expected
     );
+}
+
+fn overview_colors() -> OverviewColors {
+    OverviewColors {
+        divider: gpui::white().opacity(0.75),
+        viewed_file: gpui::green().opacity(0.32),
+        partial_file: gpui::blue().opacity(0.50),
+        unviewed_file: gpui::black().opacity(0.18),
+        failed_outbox: gpui::red(),
+        open_composer: gpui::blue(),
+        pending_draft: gpui::yellow().opacity(0.90),
+        unresolved_discussion: gpui::blue().opacity(0.85),
+        resolved_discussion: gpui::white().opacity(0.35),
+    }
+}
+
+fn discussion_with_id(
+    id: &str,
+    position: Option<forge::Position>,
+    resolved: bool,
+) -> DiscussionView {
+    let mut discussion = sample_discussion(position, resolved, Vec::new());
+    discussion.id = id.to_owned();
+    discussion
+}
+
+#[test]
+fn overview_markers_prioritize_find_outbox_composer_drafts_and_threads() {
+    let path: SharedString = "src/lib.rs".into();
+    let colors = overview_colors();
+    let warning = gpui::yellow();
+
+    let mut decorations: Vec<DiffDecoration> = Vec::new();
+    let mut find_markers: Vec<DiffOverviewMarker> = Vec::new();
+    push_lines(
+        &mut decorations,
+        &mut find_markers,
+        &path,
+        DiffSide::Modified,
+        vec![8, 3, 4, 3, 5],
+        FindHitStyle::regular(warning),
+    );
+    push_lines(
+        &mut decorations,
+        &mut find_markers,
+        &path,
+        DiffSide::Modified,
+        vec![12],
+        FindHitStyle::current(warning),
+    );
+    assert_eq!(decorations.len(), 3);
+    assert_eq!(find_markers.len(), 5);
+    assert_eq!(
+        find_markers[0].target(),
+        &DiffOverviewTarget::Line(DiffLinePosition::new(path.clone(), DiffSide::Modified, 3))
+    );
+    assert_eq!(
+        find_markers[1].target(),
+        &DiffOverviewTarget::Line(DiffLinePosition::new(path.clone(), DiffSide::Modified, 4))
+    );
+    assert_eq!(
+        find_markers[2].target(),
+        &DiffOverviewTarget::Line(DiffLinePosition::new(path.clone(), DiffSide::Modified, 5))
+    );
+    assert_eq!(
+        find_markers[3].target(),
+        &DiffOverviewTarget::Line(DiffLinePosition::new(path.clone(), DiffSide::Modified, 8))
+    );
+    assert_eq!(
+        find_markers[4].target(),
+        &DiffOverviewTarget::Line(DiffLinePosition::new(path.clone(), DiffSide::Modified, 12))
+    );
+
+    let discussions = vec![
+        discussion_with_id(
+            "open",
+            Some(forge::Position {
+                new_path: Some("src/lib.rs".into()),
+                new_line: Some(15),
+                ..Default::default()
+            }),
+            false,
+        ),
+        discussion_with_id(
+            "done",
+            Some(forge::Position {
+                old_path: Some("src/lib.rs".into()),
+                old_line: Some(20),
+                ..Default::default()
+            }),
+            true,
+        ),
+    ];
+    let mut by_file = HashMap::new();
+    by_file.insert(path.clone(), vec![0, 1]);
+
+    let draft_pos = DiffLinePosition::new(path.clone(), DiffSide::Modified, 25);
+    let mut drafts_by_file = HashMap::new();
+    drafts_by_file.insert(path.clone(), vec![0]);
+    let drafts = Drafts {
+        list: std::rc::Rc::new(vec![DraftView {
+            id: "dr1".into(),
+            body: "draft".into(),
+            reply_to: None,
+            placed: Some(draft_pos.clone()),
+            path: Some(path.clone()),
+            status: None,
+            line_label: None,
+            context: None,
+            outdated: false,
+        }]),
+        by_file: drafts_by_file,
+        ..Drafts::default()
+    };
+
+    let failed_pos = DiffLinePosition::new(path.clone(), DiffSide::Modified, 30);
+    let sending_pos = DiffLinePosition::new(path.clone(), DiffSide::Modified, 31);
+    let composer_pos = DiffLinePosition::new(path.clone(), DiffSide::Modified, 35);
+    let failed_target = ComposerTarget::Line(failed_pos.clone());
+    let sending_target = ComposerTarget::Line(sending_pos.clone());
+    let composer_target = ComposerTarget::Line(composer_pos.clone());
+
+    let ctx = OverviewContext {
+        discussions: &discussions,
+        by_file: &by_file,
+        drafts: &drafts,
+        composer: Some(&composer_target),
+        find_markers: &find_markers,
+        single_commit: false,
+        colors: &colors,
+    };
+    let markers = build_overview_markers(
+        &ctx,
+        [OverviewFile {
+            path: &path,
+            viewed: None,
+        }],
+        [(&failed_target, true), (&sending_target, false)],
+    );
+
+    let active = markers
+        .items()
+        .iter()
+        .find(|m| {
+            m.target()
+                == &DiffOverviewTarget::Line(DiffLinePosition::new(
+                    path.clone(),
+                    DiffSide::Modified,
+                    12,
+                ))
+        })
+        .unwrap();
+    let failed = markers
+        .items()
+        .iter()
+        .find(|m| m.target() == &DiffOverviewTarget::Line(failed_pos.clone()))
+        .unwrap();
+    let composer = markers
+        .items()
+        .iter()
+        .find(|m| m.target() == &DiffOverviewTarget::Line(composer_pos.clone()))
+        .unwrap();
+    let draft = markers
+        .items()
+        .iter()
+        .find(|m| m.target() == &DiffOverviewTarget::Line(draft_pos.clone()))
+        .unwrap();
+    let sending = markers
+        .items()
+        .iter()
+        .find(|m| m.target() == &DiffOverviewTarget::Line(sending_pos.clone()))
+        .unwrap();
+    let regular = markers
+        .items()
+        .iter()
+        .find(|m| {
+            m.target()
+                == &DiffOverviewTarget::Line(DiffLinePosition::new(
+                    path.clone(),
+                    DiffSide::Modified,
+                    3,
+                ))
+        })
+        .unwrap();
+    let unresolved = markers
+        .items()
+        .iter()
+        .find(|m| {
+            m.target()
+                == &DiffOverviewTarget::Line(DiffLinePosition::new(
+                    path.clone(),
+                    DiffSide::Modified,
+                    15,
+                ))
+        })
+        .unwrap();
+    let resolved = markers
+        .items()
+        .iter()
+        .find(|m| {
+            m.target()
+                == &DiffOverviewTarget::Line(DiffLinePosition::new(
+                    path.clone(),
+                    DiffSide::Original,
+                    20,
+                ))
+        })
+        .unwrap();
+
+    assert_eq!(active.lane(), DiffOverviewLane::Wide);
+    assert_eq!(active.color(), warning);
+    assert_eq!(active.priority(), 100);
+    assert_eq!(active.min_height(), 3.0);
+
+    assert_eq!(failed.lane(), DiffOverviewLane::Foreground);
+    assert_eq!(failed.color(), colors.failed_outbox);
+    assert_eq!(failed.priority(), 90);
+    assert_eq!(failed.min_height(), 3.0);
+
+    assert_eq!(composer.lane(), DiffOverviewLane::Foreground);
+    assert_eq!(composer.color(), colors.open_composer);
+    assert_eq!(composer.priority(), 80);
+    assert_eq!(composer.min_height(), 3.0);
+
+    assert_eq!(draft.lane(), DiffOverviewLane::Foreground);
+    assert_eq!(draft.color(), colors.pending_draft);
+    assert_eq!(draft.priority(), 70);
+    assert_eq!(draft.min_height(), 3.0);
+
+    assert_eq!(sending.lane(), DiffOverviewLane::Foreground);
+    assert_eq!(sending.color(), colors.pending_draft);
+    assert_eq!(sending.priority(), 70);
+    assert_eq!(sending.min_height(), 3.0);
+
+    assert_eq!(regular.lane(), DiffOverviewLane::Foreground);
+    assert_eq!(regular.color(), warning.opacity(0.75));
+    assert_eq!(regular.priority(), 60);
+    assert_eq!(regular.min_height(), 2.0);
+
+    assert_eq!(unresolved.lane(), DiffOverviewLane::Foreground);
+    assert_eq!(unresolved.color(), colors.unresolved_discussion);
+    assert_eq!(unresolved.priority(), 50);
+    assert_eq!(unresolved.min_height(), 3.0);
+
+    assert_eq!(resolved.lane(), DiffOverviewLane::Foreground);
+    assert_eq!(resolved.color(), colors.resolved_discussion);
+    assert_eq!(resolved.priority(), 20);
+    assert_eq!(resolved.min_height(), 2.0);
+
+    assert!(active.priority() > failed.priority());
+    assert!(failed.priority() > composer.priority());
+    assert!(composer.priority() > draft.priority());
+    assert_eq!(draft.priority(), sending.priority());
+    assert!(sending.priority() > regular.priority());
+    assert!(regular.priority() > unresolved.priority());
+    assert!(unresolved.priority() > resolved.priority());
+}
+
+#[test]
+fn overview_markers_resolve_replies_and_ignore_general_or_offscreen_targets() {
+    let visible: SharedString = "a.rs".into();
+    let hidden: SharedString = "other.rs".into();
+    let colors = overview_colors();
+
+    let discussions = vec![
+        discussion_with_id(
+            "d_vis",
+            Some(forge::Position {
+                new_path: Some("a.rs".into()),
+                new_line: Some(10),
+                ..Default::default()
+            }),
+            false,
+        ),
+        discussion_with_id(
+            "d_hidden",
+            Some(forge::Position {
+                new_path: Some("other.rs".into()),
+                new_line: Some(4),
+                ..Default::default()
+            }),
+            false,
+        ),
+        discussion_with_id("d_general", None, false),
+    ];
+    let mut by_file = HashMap::new();
+    by_file.insert(visible.clone(), vec![0]);
+    by_file.insert(hidden.clone(), vec![1]);
+
+    let mut replies = HashMap::new();
+    replies.insert("d_vis".into(), vec![0]);
+    replies.insert("d_hidden".into(), vec![1]);
+    replies.insert("d_general".into(), vec![2]);
+    let drafts = Drafts {
+        replies,
+        ..Drafts::default()
+    };
+
+    let failed_reply = ComposerTarget::Reply("d_vis".into());
+    let sending_reply = ComposerTarget::Reply("d_vis".into());
+    let hidden_reply = ComposerTarget::Reply("d_hidden".into());
+    let hidden_line = ComposerTarget::Line(DiffLinePosition::new(hidden, DiffSide::Modified, 9));
+    let general = ComposerTarget::General;
+    let composer_reply = ComposerTarget::Reply("d_vis".into());
+
+    let ctx = OverviewContext {
+        discussions: &discussions,
+        by_file: &by_file,
+        drafts: &drafts,
+        composer: Some(&composer_reply),
+        find_markers: &[],
+        single_commit: false,
+        colors: &colors,
+    };
+    let markers = build_overview_markers(
+        &ctx,
+        [OverviewFile {
+            path: &visible,
+            viewed: None,
+        }],
+        [
+            (&failed_reply, true),
+            (&sending_reply, false),
+            (&hidden_reply, true),
+            (&hidden_line, true),
+            (&general, true),
+            (&general, false),
+        ],
+    );
+
+    let expected_pos = DiffLinePosition::new(visible, DiffSide::Modified, 10);
+    assert_eq!(markers.len(), 5);
+    for marker in markers.items() {
+        assert_eq!(
+            marker.target(),
+            &DiffOverviewTarget::Line(expected_pos.clone())
+        );
+    }
+    let priorities: Vec<u8> = markers
+        .items()
+        .iter()
+        .map(DiffOverviewMarker::priority)
+        .collect();
+    assert_eq!(priorities, vec![50, 70, 90, 70, 80]);
+
+    let general_ctx = OverviewContext {
+        discussions: &[],
+        by_file: &HashMap::new(),
+        drafts: &Drafts::default(),
+        composer: Some(&ComposerTarget::General),
+        find_markers: &[],
+        single_commit: false,
+        colors: &colors,
+    };
+    let empty_general =
+        build_overview_markers(&general_ctx, [], [(&ComposerTarget::General, true)]);
+    assert!(empty_general.is_empty());
+}
+
+#[test]
+fn overview_markers_emit_all_files_dividers_and_viewed_states() {
+    let a: SharedString = "a.rs".into();
+    let b: SharedString = "b.rs".into();
+    let c: SharedString = "c.rs".into();
+    let colors = overview_colors();
+
+    let ctx = OverviewContext {
+        discussions: &[],
+        by_file: &HashMap::new(),
+        drafts: &Drafts::default(),
+        composer: None,
+        find_markers: &[],
+        single_commit: false,
+        colors: &colors,
+    };
+    let markers = build_overview_markers(
+        &ctx,
+        [
+            OverviewFile {
+                path: &a,
+                viewed: Some(ViewedState::Viewed),
+            },
+            OverviewFile {
+                path: &b,
+                viewed: Some(ViewedState::Partial),
+            },
+            OverviewFile {
+                path: &c,
+                viewed: Some(ViewedState::Unviewed),
+            },
+        ],
+        [],
+    );
+
+    assert_eq!(markers.len(), 5);
+
+    assert_eq!(markers.items()[0].target(), &DiffOverviewTarget::File(a));
+    assert_eq!(markers.items()[0].lane(), DiffOverviewLane::Background);
+    assert_eq!(markers.items()[0].color(), colors.viewed_file);
+    assert_eq!(markers.items()[0].priority(), 10);
+    assert_eq!(markers.items()[0].min_height(), 1.0);
+
+    assert_eq!(
+        markers.items()[1].target(),
+        &DiffOverviewTarget::FileHeader(b.clone())
+    );
+    assert_eq!(markers.items()[1].lane(), DiffOverviewLane::Divider);
+    assert_eq!(markers.items()[1].color(), colors.divider);
+    assert_eq!(markers.items()[1].priority(), 10);
+    assert_eq!(markers.items()[1].min_height(), 1.0);
+
+    assert_eq!(markers.items()[2].target(), &DiffOverviewTarget::File(b));
+    assert_eq!(markers.items()[2].lane(), DiffOverviewLane::Background);
+    assert_eq!(markers.items()[2].color(), colors.partial_file);
+
+    assert_eq!(
+        markers.items()[3].target(),
+        &DiffOverviewTarget::FileHeader(c.clone())
+    );
+    assert_eq!(markers.items()[3].lane(), DiffOverviewLane::Divider);
+    assert_eq!(markers.items()[3].color(), colors.divider);
+
+    assert_eq!(markers.items()[4].target(), &DiffOverviewTarget::File(c));
+    assert_eq!(markers.items()[4].lane(), DiffOverviewLane::Background);
+    assert_eq!(markers.items()[4].color(), colors.unviewed_file);
+}
+
+#[test]
+fn overview_markers_gate_outbox_and_composer_on_single_commit() {
+    let path: SharedString = "src/lib.rs".into();
+    let colors = overview_colors();
+    let find_marker = DiffOverviewMarker::line(
+        DiffLinePosition::new(path.clone(), DiffSide::Modified, 2),
+        gpui::yellow(),
+    )
+    .with_lane(DiffOverviewLane::Wide)
+    .with_priority(100)
+    .with_min_height(3.0);
+
+    let line_target =
+        ComposerTarget::Line(DiffLinePosition::new(path.clone(), DiffSide::Modified, 7));
+    let composer_target =
+        ComposerTarget::Line(DiffLinePosition::new(path.clone(), DiffSide::Modified, 9));
+    let ctx = OverviewContext {
+        discussions: &[],
+        by_file: &HashMap::new(),
+        drafts: &Drafts::default(),
+        composer: Some(&composer_target),
+        find_markers: &[find_marker],
+        single_commit: true,
+        colors: &colors,
+    };
+    let markers = build_overview_markers(
+        &ctx,
+        [OverviewFile {
+            path: &path,
+            viewed: Some(ViewedState::Unviewed),
+        }],
+        [(&line_target, true), (&line_target, false)],
+    );
+
+    assert_eq!(markers.len(), 2);
+    assert_eq!(
+        markers.items()[0].target(),
+        &DiffOverviewTarget::File(path.clone())
+    );
+    assert_eq!(
+        markers.items()[1].target(),
+        &DiffOverviewTarget::Line(DiffLinePosition::new(path, DiffSide::Modified, 2))
+    );
+}
+
+#[test]
+fn find_push_lines_coalesces_decorations_but_emits_per_line_overview_markers() {
+    let path: SharedString = "src/lib.rs".into();
+    let warning = gpui::yellow();
+    let mut decorations = Vec::new();
+    let mut overview_markers = Vec::new();
+
+    push_lines(
+        &mut decorations,
+        &mut overview_markers,
+        &path,
+        DiffSide::Modified,
+        vec![10, 4, 5, 4, 6],
+        FindHitStyle::regular(warning),
+    );
+    push_lines(
+        &mut decorations,
+        &mut overview_markers,
+        &path,
+        DiffSide::Original,
+        vec![2, 1],
+        FindHitStyle::current(warning),
+    );
+
+    let decoration_ranges: Vec<&DiffLineRange> =
+        decorations.iter().map(DiffDecoration::range).collect();
+    assert_eq!(
+        decoration_ranges,
+        vec![
+            &DiffLineRange::new(path.clone(), DiffSide::Modified, 4, 6),
+            &DiffLineRange::new(path.clone(), DiffSide::Modified, 10, 10),
+            &DiffLineRange::new(path.clone(), DiffSide::Original, 1, 2),
+        ]
+    );
+
+    let marker_targets: Vec<&DiffOverviewTarget> = overview_markers
+        .iter()
+        .map(DiffOverviewMarker::target)
+        .collect();
+    assert_eq!(
+        marker_targets,
+        vec![
+            &DiffOverviewTarget::Line(DiffLinePosition::new(path.clone(), DiffSide::Modified, 4)),
+            &DiffOverviewTarget::Line(DiffLinePosition::new(path.clone(), DiffSide::Modified, 5)),
+            &DiffOverviewTarget::Line(DiffLinePosition::new(path.clone(), DiffSide::Modified, 6)),
+            &DiffOverviewTarget::Line(DiffLinePosition::new(path.clone(), DiffSide::Modified, 10)),
+            &DiffOverviewTarget::Line(DiffLinePosition::new(path.clone(), DiffSide::Original, 1)),
+            &DiffOverviewTarget::Line(DiffLinePosition::new(path, DiffSide::Original, 2)),
+        ]
+    );
+    assert_eq!(overview_markers[0].lane(), DiffOverviewLane::Foreground);
+    assert_eq!(overview_markers[0].priority(), 60);
+    assert_eq!(overview_markers[4].lane(), DiffOverviewLane::Wide);
+    assert_eq!(overview_markers[4].priority(), 100);
 }

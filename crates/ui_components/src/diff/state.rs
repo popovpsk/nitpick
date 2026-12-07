@@ -19,6 +19,7 @@ use tree_sitter::Parser;
 
 use super::{
     DiffAnnotations, DiffFile, DiffInlineUnit, DiffLinePosition, DiffLineRange, DiffMode, DiffSide,
+    overview::{HEIGHT_EPSILON, OverviewCache, RowHeights, inject_row_hints},
     presentation::{FilePresentation, PresentationOptions},
     selection::SelectionGeometry,
 };
@@ -143,6 +144,95 @@ pub enum DiffEvent {
     FileCollapsed(SharedString),
 }
 
+const MAX_ESTIMATED_WRAPS: u64 = 8;
+const MAX_CARD_ROWS: f32 = 6.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct WrapLayout {
+    pub(crate) soft_wrap: bool,
+    pub(crate) char_width: f32,
+    pub(crate) reserved: f32,
+    pub(crate) split_ratio: f32,
+}
+
+pub(crate) fn row_visual_lines(files: &[DiffFile], row: &DisplayRow, cols: [f32; 2]) -> u64 {
+    if !matches!(row, DisplayRow::Code { .. }) {
+        return 1;
+    }
+    let file = &files[row.file()];
+    let wraps = |side: DiffSide, ix: Option<usize>, cols: f32| -> u64 {
+        ix.and_then(|ix| file.lines(side).get(ix))
+            .map_or(1, |line| {
+                (f64::from(line.cells()) / f64::from(cols.max(1.0))).ceil() as u64
+            })
+            .clamp(1, MAX_ESTIMATED_WRAPS)
+    };
+    wraps(DiffSide::Original, row.original(), cols[0]).max(wraps(
+        DiffSide::Modified,
+        row.modified(),
+        cols[1],
+    ))
+}
+
+pub(crate) fn mean_visual_lines(files: &[DiffFile], rows: &[DisplayRow], cols: [f32; 2]) -> f32 {
+    if rows.is_empty() {
+        return 1.0;
+    }
+    let total: u64 = rows
+        .iter()
+        .map(|row| row_visual_lines(files, row, cols))
+        .sum();
+    total as f32 / rows.len() as f32
+}
+
+pub(crate) fn annotation_row_counts(
+    cards: impl IntoIterator<Item = (usize, Option<DiffSide>)>,
+    split: bool,
+) -> Vec<(usize, u32)> {
+    let mut cards: Vec<(usize, u8)> = cards
+        .into_iter()
+        .map(|(row, side)| {
+            let lane = match side {
+                Some(DiffSide::Original) => 0,
+                Some(DiffSide::Modified) => 1,
+                None => 2,
+            };
+            (row, lane)
+        })
+        .collect();
+    cards.sort_unstable();
+    let mut counts: Vec<(usize, u32)> = Vec::new();
+    let mut ix = 0;
+    while ix < cards.len() {
+        let row = cards[ix].0;
+        let mut lanes = [0u32; 3];
+        while ix < cards.len() && cards[ix].0 == row {
+            lanes[usize::from(cards[ix].1)] += 1;
+            ix += 1;
+        }
+        let sides = if split {
+            lanes[0].max(lanes[1])
+        } else {
+            lanes[0] + lanes[1]
+        };
+        counts.push((row, sides + lanes[2]));
+    }
+    counts
+}
+
+pub(crate) fn annotation_card_height(
+    measured: f32,
+    line_height: f32,
+    known: Option<f32>,
+    row_height: f32,
+) -> Option<f32> {
+    let card = measured - line_height;
+    (card >= row_height * 0.5
+        && card <= row_height * MAX_CARD_ROWS
+        && known.is_none_or(|known| card < known - HEIGHT_EPSILON))
+    .then_some(card)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LayoutKey {
     rem: Pixels,
@@ -241,6 +331,15 @@ pub struct DiffState {
     file_rows: Vec<FileRows>,
     header_rows: Vec<usize>,
     rows: Rc<Vec<DisplayRow>>,
+    rows_generation: u64,
+    row_heights: RowHeights,
+    wrap_layout: WrapLayout,
+    annotation_rows: Vec<(usize, u32)>,
+    annotations_rendered: bool,
+    annotation_hints_pending: bool,
+    card_height: Option<f32>,
+    card_font: Option<(Pixels, Pixels, SharedString)>,
+    overview_cache: Rc<RefCell<OverviewCache>>,
     change_rows: Vec<usize>,
     list: ListState,
     horizontal_scroll: ScrollHandle,
@@ -372,6 +471,15 @@ impl DiffState {
             file_rows: Vec::new(),
             header_rows: Vec::new(),
             rows: Rc::default(),
+            rows_generation: 0,
+            row_heights: RowHeights::default(),
+            wrap_layout: WrapLayout::default(),
+            annotation_rows: Vec::new(),
+            annotations_rendered: false,
+            annotation_hints_pending: false,
+            card_height: None,
+            card_font: None,
+            overview_cache: Rc::new(RefCell::new(OverviewCache::default())),
             change_rows: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(0.)),
             horizontal_scroll: ScrollHandle::new(),
@@ -560,6 +668,145 @@ impl DiffState {
 
     pub(crate) fn rows(&self) -> &Rc<Vec<DisplayRow>> {
         &self.rows
+    }
+
+    pub(crate) fn rows_generation(&self) -> u64 {
+        self.rows_generation
+    }
+
+    pub(crate) fn row_heights(&self) -> &RowHeights {
+        &self.row_heights
+    }
+
+    pub(crate) fn record_row_heights(&mut self, apply_pending: bool) -> bool {
+        let count = self.row_heights.len().min(self.list.item_count());
+        let bottom = self.list.viewport_bounds().bottom();
+        let cols = self.wrap_cols();
+        let row_height = self.row_height.map(f32::from);
+        let mut learned = false;
+        let mut ix = self.list.logical_scroll_top().item_ix;
+        while ix < count {
+            let Some(bounds) = self.list.bounds_for_item(ix) else {
+                break;
+            };
+            if bounds.top() >= bottom {
+                break;
+            }
+            let height = f32::from(bounds.size.height);
+            self.row_heights.record(ix, height);
+            if let Some(row_height) = row_height
+                && self.annotation_count(ix) == 1
+            {
+                let lines = row_visual_lines(&self.files, &self.rows[ix], cols);
+                if let Some(card) = annotation_card_height(
+                    height,
+                    row_height * lines as f32,
+                    self.card_height,
+                    row_height,
+                ) {
+                    self.card_height = Some(card);
+                    learned = true;
+                }
+            }
+            ix += 1;
+        }
+        if learned {
+            self.annotation_hints_pending = true;
+        }
+        if apply_pending && self.annotation_hints_pending {
+            self.annotation_hints_pending = false;
+            self.apply_annotation_hints(&[]);
+            return true;
+        }
+        false
+    }
+
+    fn annotation_count(&self, row: usize) -> u32 {
+        self.annotation_rows
+            .binary_search_by_key(&row, |&(row, _)| row)
+            .map_or(0, |ix| self.annotation_rows[ix].1)
+    }
+
+    fn collect_annotation_rows(&mut self) {
+        self.annotation_rows = if self.annotations_rendered {
+            let cards = self
+                .last_annotations
+                .items()
+                .iter()
+                .filter_map(|annotation| match annotation.position() {
+                    Some(position) => self
+                        .source_row(position)
+                        .filter(|&row| matches!(self.rows.get(row), Some(DisplayRow::Code { .. })))
+                        .map(|row| (row, Some(position.side()))),
+                    None => self
+                        .file_ix(annotation.path())
+                        .and_then(|file| self.header_rows.get(file).copied())
+                        .map(|row| (row, None)),
+                });
+            annotation_row_counts(cards, self.mode == DiffMode::Split)
+        } else {
+            Vec::new()
+        };
+    }
+
+    fn apply_annotation_hints(&mut self, cleared: &[usize]) {
+        let Some(row_height) = self.row_height else {
+            return;
+        };
+        if self.hinted_width != Some(self.list.viewport_bounds().size.width)
+            || self.rows.len() != self.list.item_count()
+        {
+            return;
+        }
+        let row_height = f32::from(row_height);
+        let card = self.card_height.unwrap_or(row_height * 3.0);
+        let cols = self.wrap_cols();
+        let anchor = self.list.logical_scroll_top().item_ix;
+        let mut groups: Vec<(f32, Vec<usize>)> = Vec::new();
+        let targets = self.annotation_rows.iter().copied().chain(
+            cleared
+                .iter()
+                .filter(|&&row| self.annotation_count(row) == 0)
+                .map(|&row| (row, 0)),
+        );
+        for (row, count) in targets {
+            if row == anchor || row >= self.rows.len() || self.row_heights.is_measured(row) {
+                continue;
+            }
+            let lines = row_visual_lines(&self.files, &self.rows[row], cols);
+            let hint = row_height * lines as f32 + card * count as f32;
+            if (self.row_heights.height(row) - hint).abs() < HEIGHT_EPSILON {
+                continue;
+            }
+            match groups
+                .iter_mut()
+                .find(|(value, _)| (*value - hint).abs() < HEIGHT_EPSILON)
+            {
+                Some((_, rows)) => rows.push(row),
+                None => groups.push((hint, vec![row])),
+            }
+        }
+        inject_row_hints(&self.list, &mut self.row_heights, &groups);
+    }
+
+    pub(crate) fn file_rows(&self) -> &[FileRows] {
+        &self.file_rows
+    }
+
+    pub(crate) fn header_rows(&self) -> &[usize] {
+        &self.header_rows
+    }
+
+    pub(crate) fn file_ixs(&self) -> &HashMap<SharedString, usize> {
+        &self.file_ixs
+    }
+
+    pub(crate) fn collapsed(&self) -> &HashSet<SharedString> {
+        &self.collapsed
+    }
+
+    pub(crate) fn overview_cache(&self) -> &Rc<RefCell<OverviewCache>> {
+        &self.overview_cache
     }
 
     pub(crate) fn list(&self) -> &ListState {
@@ -952,12 +1199,29 @@ impl DiffState {
         self.window = Some(window);
     }
 
+    pub(crate) fn layout_changed(&self, key: &LayoutKey) -> bool {
+        self.layout.as_ref() != Some(key)
+    }
+
+    pub(crate) fn wrap_layout(&self) -> WrapLayout {
+        self.wrap_layout
+    }
+
+    pub(crate) fn set_wrap_layout(&mut self, wrap: WrapLayout) {
+        self.wrap_layout = wrap;
+    }
+
     pub(crate) fn update_layout(&mut self, key: LayoutKey, row_height: Pixels) -> bool {
         if self.layout.as_ref() == Some(&key) {
             return false;
         }
         if self.layout.is_some() {
             self.list.remeasure();
+        }
+        let font = (key.rem, key.font_size, key.font_family.clone());
+        if self.card_font.as_ref() != Some(&font) {
+            self.card_font = Some(font);
+            self.card_height = None;
         }
         self.layout = Some(key);
         let height_changed = self
@@ -1005,7 +1269,12 @@ impl DiffState {
         self.needs_style_resolve = false;
     }
 
-    pub(crate) fn sync_annotations(&mut self, annotations: &DiffAnnotations) {
+    pub(crate) fn sync_annotations(&mut self, annotations: &DiffAnnotations, rendered: bool) {
+        if rendered != self.annotations_rendered {
+            self.annotations_rendered = rendered;
+            self.collect_annotation_rows();
+            self.apply_annotation_hints(&[]);
+        }
         if annotations.ptr_eq(&self.last_annotations) {
             return;
         }
@@ -1038,10 +1307,13 @@ impl DiffState {
             .collect();
         rows.sort_unstable();
         rows.dedup();
-        for row in rows {
+        for &row in &rows {
             self.list.remeasure_items(row..row + 1);
+            self.row_heights.unmeasure(row);
         }
         self.last_annotations = annotations.clone();
+        self.collect_annotation_rows();
+        self.apply_annotation_hints(&rows);
     }
 
     pub(crate) fn position(&self, file: usize, side: DiffSide, ix: usize) -> DiffLinePosition {
@@ -1219,20 +1491,34 @@ impl DiffState {
             .enumerate()
             .filter_map(|(ix, row)| matches!(row, DisplayRow::File(_)).then_some(ix))
             .collect();
+        let hint = self.estimated_row_height(&rows);
+        if let Some(height) = hint {
+            self.row_heights.set_hint(f32::from(height));
+        }
         if reset {
-            if let Some(height) = self.row_height {
+            if let Some(height) = hint {
                 self.list.reset_with_uniform_height(rows.len(), height);
             } else {
                 self.list.reset(rows.len());
             }
+            self.row_heights.reset(rows.len());
         } else {
             let (remove_range, new_count) = splice_bounds(&self.rows, &rows);
+            self.row_heights.splice(remove_range.clone(), new_count);
             self.list.splice(remove_range, new_count);
-            if new_count > 0 {
-                self.apply_row_height_hint();
+            if new_count > 0
+                && let Some(height) = hint
+            {
+                let _ = self.list.clone().with_uniform_item_height(height);
             }
         }
+        if self.row_heights.len() != rows.len() {
+            self.row_heights.reset(rows.len());
+        }
         self.rows = Rc::new(rows);
+        self.rows_generation = self.rows_generation.wrapping_add(1);
+        self.collect_annotation_rows();
+        self.apply_annotation_hints(&[]);
     }
 
     fn project_rows(&self) -> Vec<DisplayRow> {
@@ -1253,12 +1539,47 @@ impl DiffState {
         }
         self.hinted_width = Some(width);
         self.apply_row_height_hint();
+        self.row_heights.forget();
+        self.annotation_hints_pending = true;
         true
     }
 
-    fn apply_row_height_hint(&self) {
-        if let Some(height) = self.row_height {
-            let _ = self.list.clone().with_uniform_item_height(height);
+    fn apply_row_height_hint(&mut self) {
+        let Some(height) = self.estimated_row_height(&self.rows) else {
+            return;
+        };
+        self.row_heights.set_hint(f32::from(height));
+        let _ = self.list.clone().with_uniform_item_height(height);
+    }
+
+    fn estimated_row_height(&self, rows: &[DisplayRow]) -> Option<Pixels> {
+        let row_height = self.row_height?;
+        let cols = self.wrap_cols();
+        if cols.iter().all(|cols| cols.is_infinite()) {
+            return Some(row_height);
+        }
+        Some(row_height * mean_visual_lines(&self.files, rows, cols))
+    }
+
+    fn wrap_cols(&self) -> [f32; 2] {
+        let wrap = self.wrap_layout;
+        let width = f32::from(self.list.viewport_bounds().size.width);
+        let width = if width > 0.0 {
+            width
+        } else {
+            f32::from(self.viewport.width)
+        };
+        if !wrap.soft_wrap || wrap.char_width <= 0.0 || width <= 0.0 {
+            return [f32::INFINITY; 2];
+        }
+        let cols = |side_width: f32| ((side_width - wrap.reserved) / wrap.char_width).floor();
+        if self.mode == DiffMode::Split {
+            [
+                cols(width * wrap.split_ratio),
+                cols(width * (1.0 - wrap.split_ratio)),
+            ]
+        } else {
+            [cols(width); 2]
         }
     }
 

@@ -94,6 +94,12 @@ impl Outbox {
         })
     }
 
+    pub(super) fn overview_entries(&self) -> impl Iterator<Item = (&ComposerTarget, bool)> {
+        self.items
+            .iter()
+            .map(|item| (&item.target, matches!(item.state, State::Failed(_))))
+    }
+
     pub(super) fn replies_to<'a>(&'a self, discussion: &'a str) -> impl Iterator<Item = u64> + 'a {
         self.items
             .iter()
@@ -290,6 +296,7 @@ impl ReviewView {
             && matches!(item.state, State::Failed(_))
         {
             item.state = State::Queued;
+            self.invalidate_overview_markers();
             self.pump_outgoing(window, cx);
             cx.notify();
         }

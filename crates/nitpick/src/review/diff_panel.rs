@@ -1026,10 +1026,13 @@ impl ReviewView {
         let dragging = self.split_drag.is_some() && cx.has_active_drag();
         if placeholder.is_none() {
             self.sync_gutter_markers(cx);
+            self.sync_overview_markers(cx);
         }
         let annotations = self.annotations.clone();
         let diff_decorations = self.diff_decorations.clone();
         let gutter_markers = self.gutter_cache.markers.clone();
+        let overview_markers = self.overview_cache.markers.clone();
+        let overview_changes = settings(cx).show_whole_file && !all_files && !whole_file;
         let shown_blame = (!gutter_markers.is_empty())
             .then(|| self.blame_marks().cloned())
             .flatten();
@@ -1127,6 +1130,10 @@ impl ReviewView {
                         .change_background(!whole_file)
                         .when(whole_file, |diff| {
                             diff.change_indicator(DiffChangeIndicator::Bars)
+                        })
+                        .overview_changes(overview_changes)
+                        .when(!overview_markers.is_empty(), |diff| {
+                            diff.overview_markers(overview_markers)
                         })
                         .annotations(annotations)
                         .render_annotation(move |annotation, window, cx| {
