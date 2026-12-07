@@ -335,6 +335,7 @@ pub struct DiffState {
     row_heights: RowHeights,
     wrap_layout: WrapLayout,
     annotation_rows: Vec<(usize, u32)>,
+    visible_rows: Vec<(usize, f32)>,
     annotations_rendered: bool,
     annotation_hints_pending: bool,
     card_height: Option<f32>,
@@ -475,6 +476,7 @@ impl DiffState {
             row_heights: RowHeights::default(),
             wrap_layout: WrapLayout::default(),
             annotation_rows: Vec::new(),
+            visible_rows: Vec::new(),
             annotations_rendered: false,
             annotation_hints_pending: false,
             card_height: None,
@@ -678,12 +680,11 @@ impl DiffState {
         &self.row_heights
     }
 
-    pub(crate) fn record_row_heights(&mut self, apply_pending: bool) -> bool {
+    fn collect_visible_rows(&mut self) {
+        let mut visible = std::mem::take(&mut self.visible_rows);
+        visible.clear();
         let count = self.row_heights.len().min(self.list.item_count());
         let bottom = self.list.viewport_bounds().bottom();
-        let cols = self.wrap_cols();
-        let row_height = self.row_height.map(f32::from);
-        let mut learned = false;
         let mut ix = self.list.logical_scroll_top().item_ix;
         while ix < count {
             let Some(bounds) = self.list.bounds_for_item(ix) else {
@@ -692,7 +693,19 @@ impl DiffState {
             if bounds.top() >= bottom {
                 break;
             }
-            let height = f32::from(bounds.size.height);
+            visible.push((ix, f32::from(bounds.size.height)));
+            ix += 1;
+        }
+        self.visible_rows = visible;
+    }
+
+    pub(crate) fn record_row_heights(&mut self, apply_pending: bool) -> bool {
+        self.collect_visible_rows();
+        let visible = std::mem::take(&mut self.visible_rows);
+        let cols = self.wrap_cols();
+        let row_height = self.row_height.map(f32::from);
+        let mut learned = false;
+        for &(ix, height) in &visible {
             self.row_heights.record(ix, height);
             if let Some(row_height) = row_height
                 && self.annotation_count(ix) == 1
@@ -708,8 +721,8 @@ impl DiffState {
                     learned = true;
                 }
             }
-            ix += 1;
         }
+        self.visible_rows = visible;
         if learned {
             self.annotation_hints_pending = true;
         }
@@ -1538,8 +1551,12 @@ impl DiffState {
             return false;
         }
         self.hinted_width = Some(width);
+        self.collect_visible_rows();
         self.apply_row_height_hint();
         self.row_heights.forget();
+        for &(ix, height) in &self.visible_rows {
+            self.row_heights.record(ix, height);
+        }
         self.annotation_hints_pending = true;
         true
     }

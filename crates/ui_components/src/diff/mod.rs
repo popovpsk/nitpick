@@ -475,6 +475,24 @@ fn render_diff(
             state.selection().clone(),
             state.geometry().clone(),
         ))
+        .child(
+            gpui::canvas(
+                {
+                    let state = cx.entity();
+                    move |_, _, cx| {
+                        state.update(cx, |state, cx| {
+                            let rehinted = state.keep_row_height_hint();
+                            if state.record_row_heights(!rehinted) || rehinted {
+                                cx.notify();
+                            }
+                        });
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
         .when(has_rows && !soft_wrap, |this| {
             this.child(
                 ScrollableMask::new(Axis::Horizontal, &horizontal).id("diff-horizontal-wheel"),
@@ -652,15 +670,13 @@ fn render_diff(
                     let state = cx.entity();
                     move |bounds, _, cx| {
                         state.update(cx, |state, cx| {
-                            let rehinted = state.keep_row_height_hint();
-                            let learned = state.record_row_heights(!rehinted);
                             let painted = if soft_wrap {
                                 px(0.)
                             } else {
                                 let painted = state.geometry().borrow().painted_width();
                                 code_width(painted, gutter_width, lane_width, rem, mode)
                             };
-                            if state.record_paint(bounds.size, painted) || rehinted || learned {
+                            if state.record_paint(bounds.size, painted) {
                                 cx.notify();
                             }
                         });
