@@ -7,7 +7,7 @@ use tree_sitter::Parser;
 
 use super::{
     DiffFile, DiffSide,
-    document::SourceLine,
+    document::{LinePair, SourceLine},
     highlight::{ScopeSpan, detected_language, highlight_and_scopes_with_parser, language_name},
 };
 
@@ -168,6 +168,45 @@ impl FilePresentation {
             container.get_or_insert(scope);
         }
         container
+    }
+
+    pub(crate) fn fold_scope(
+        &self,
+        document: &DiffFile,
+        fold: Range<usize>,
+        hunk: Range<usize>,
+    ) -> Option<(DiffSide, &EnclosingScope)> {
+        if fold.end >= hunk.end {
+            return None;
+        }
+        let pairs = document.pairs();
+        let below = *pairs.get(fold.end)?;
+        let above = fold
+            .start
+            .checked_sub(1)
+            .filter(|&ix| ix >= hunk.start)
+            .and_then(|ix| pairs.get(ix).copied());
+        let line = |pair: LinePair, side: DiffSide| match side {
+            DiffSide::Original => pair.original(),
+            DiffSide::Modified => pair.modified(),
+        };
+        let sides = [DiffSide::Modified, DiffSide::Original];
+        let side = sides
+            .into_iter()
+            .find(|&side| {
+                line(below, side).is_some() && above.is_none_or(|above| line(above, side).is_some())
+            })
+            .or_else(|| sides.into_iter().find(|&side| line(below, side).is_some()))?;
+        let scope = self.enclosing_for_line(side, line(below, side)?)?;
+        let entered_above = above
+            .and_then(|above| line(above, side))
+            .is_some_and(|above| {
+                above == scope.header_line
+                    || self
+                        .enclosing_for_line(side, above)
+                        .is_some_and(|outer| std::ptr::eq(outer, scope))
+            });
+        (!entered_above).then_some((side, scope))
     }
 
     #[cfg(test)]
@@ -393,6 +432,11 @@ fn format_scope_header(raw: &str) -> Option<SharedString> {
         }
         out.push(ch);
         chars += 1;
+    }
+    if out.ends_with('(') {
+        out.push_str("…)");
+    } else if out.ends_with('[') {
+        out.push_str("…]");
     }
     (!out.is_empty()).then(|| SharedString::from(out))
 }
@@ -801,7 +845,7 @@ mod tests {
         let presentation = scoped("route.go", source, "return nil", "return resultErr");
         assert_eq!(
             enclosing(&presentation, 8),
-            Some((2, true, "func (r *RouteService) Update("))
+            Some((2, true, "func (r *RouteService) Update(…)"))
         );
         assert_eq!(enclosing(&presentation, 2), None);
     }
@@ -945,5 +989,42 @@ mod tests {
             enclosing(&presentation, 2),
             Some((0, false, "class Screen {"))
         );
+    }
+
+    #[test]
+    fn a_fold_names_a_block_only_where_the_code_below_enters_it() {
+        let source = concat!(
+            "struct S;\n",
+            "impl S {\n",
+            "    fn a(&self) {\n",
+            "        one();\n",
+            "        two();\n",
+            "        three();\n",
+            "        four();\n",
+            "    }\n",
+            "    fn b(&self) {\n",
+            "        five();\n",
+            "        six();\n",
+            "    }\n",
+            "}\n",
+        );
+        let presentation = scoped("lib.rs", source, "six();", "seven();");
+        let file = super::super::document::fixture::modified(
+            "lib.rs",
+            source,
+            &source.replace("six();", "seven();"),
+        );
+        let hunk = 0..file.pairs().len();
+        let header = |fold: Range<usize>| {
+            presentation
+                .fold_scope(&file, fold, hunk.clone())
+                .map(|(_, scope)| scope.header.as_ref())
+        };
+        assert_eq!(header(4..6), None);
+        assert_eq!(header(3..6), None);
+        assert_eq!(header(9..12), None);
+        assert_eq!(header(4..9), Some("fn b(&self) {"));
+        assert_eq!(header(0..4), Some("fn a(&self) {"));
+        assert_eq!(header(10..13), None);
     }
 }

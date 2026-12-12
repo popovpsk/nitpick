@@ -1002,21 +1002,16 @@ fn render_fold(
     } else {
         s.diff_hidden_lines(hidden_lines)
     };
-    let enclosing = (pairs.end < hunk.end)
-        .then(|| {
-            let presentation = code.presentations.get(file).and_then(Option::as_ref)?;
-            let next_pair = document.pairs().get(pairs.end)?;
-            let (side, line_ix) = match (next_pair.modified(), next_pair.original()) {
-                (Some(ix), _) => (DiffSide::Modified, ix),
-                (None, Some(ix)) => (DiffSide::Original, ix),
-                (None, None) => return None,
-            };
-            let found = presentation.enclosing_for_line(side, line_ix)?;
+    let enclosing = code
+        .presentations
+        .get(file)
+        .and_then(Option::as_ref)
+        .and_then(|presentation| {
+            let (side, found) = presentation.fold_scope(document, pairs.clone(), hunk.clone())?;
             let target_pair = document.line_pair(side, found.start_line)?;
             let line_num = document.line_number(side, found.header_line);
             Some((found.header.clone(), target_pair, line_num))
-        })
-        .flatten();
+        });
     let expand = |id: ElementId, expansion: FoldExpansion| {
         let state = code.state.clone();
         let pairs = pairs.clone();
