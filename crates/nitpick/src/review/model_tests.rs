@@ -631,13 +631,10 @@ fn a_push_keeps_the_keys_of_runs_it_did_not_touch() {
         .iter()
         .position(|key| !before.contains(key))
         .unwrap();
-    let part = second.diff_file_runs(ix, &[new_run], 3).unwrap();
-    assert_eq!(part.path().as_ref(), "src/a.rs");
-    let section = &second.patch[after.patch.clone()];
-    let cut = review_core::sub_patch(section, &[new_run], 3);
-    let map = &review_core::line_maps(&cut)[0];
-    assert_eq!(map.changes().len(), 1);
-    assert_eq!(map.changes()[0], after.changes[new_run]);
+    let diff = second.diff_file(ix).unwrap();
+    assert_eq!(diff.path().as_ref(), "src/a.rs");
+    assert_eq!(diff.change_run_count(), after.changes.len());
+    assert!(new_run < diff.change_run_count());
 }
 
 #[cfg(unix)]
@@ -725,4 +722,80 @@ fn render_document_summary(columns: &[&str], keep_empty: bool) -> String {
         .map(|file| (file.patch.clone(), file.binary))
         .collect();
     assert_eq!(detect_moved(&skipped.patch, &ranges), expected);
+}
+
+#[rstest]
+#[case::several_runs_in_one_hunk(
+    concat!(
+        "diff --git a/f.rs b/f.rs\n",
+        "--- a/f.rs\n",
+        "+++ b/f.rs\n",
+        "@@ -1,5 +1,5 @@\n",
+        " a\n",
+        "-b\n",
+        "+B\n",
+        " c\n",
+        "+d\n",
+        " e\n",
+        "-f\n",
+    ),
+    3
+)]
+#[case::no_newline_markers_inside_a_run(
+    concat!(
+        "diff --git a/e.rs b/e.rs\n",
+        "--- a/e.rs\n",
+        "+++ b/e.rs\n",
+        "@@ -1,2 +1,2 @@\n",
+        " a\n",
+        "-b\n",
+        "\\ No newline at end of file\n",
+        "+c\n",
+        "\\ No newline at end of file\n",
+    ),
+    1
+)]
+#[case::runs_in_separate_hunks(
+    concat!(
+        "diff --git a/m.rs b/m.rs\n",
+        "--- a/m.rs\n",
+        "+++ b/m.rs\n",
+        "@@ -1,3 +1,3 @@\n",
+        " a\n",
+        "-b\n",
+        "+B\n",
+        " c\n",
+        "@@ -20,2 +20,3 @@\n",
+        " t\n",
+        "+u\n",
+        " v\n",
+    ),
+    2
+)]
+#[case::hunks_that_meet_without_context(
+    concat!(
+        "diff --git a/z.rs b/z.rs\n",
+        "--- a/z.rs\n",
+        "+++ b/z.rs\n",
+        "@@ -1 +1 @@\n",
+        "-a\n",
+        "+A\n",
+        "@@ -2 +2 @@\n",
+        "-b\n",
+        "+B\n",
+    ),
+    2
+)]
+fn the_diff_file_and_the_line_map_split_a_patch_into_the_same_runs(
+    #[case] patch: &str,
+    #[case] runs: usize,
+) {
+    let diff = super::parse_file(patch).unwrap();
+    let map = &review_core::line_maps(patch)[0];
+    assert_eq!(diff.change_run_count(), runs);
+    assert_eq!(map.changes().len(), runs);
+    let added: u32 = map.changes().iter().map(|change| change.new.len).sum();
+    let removed: u32 = map.changes().iter().map(|change| change.old.len).sum();
+    assert_eq!(diff.additions(), added as usize);
+    assert_eq!(diff.deletions(), removed as usize);
 }

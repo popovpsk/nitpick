@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
@@ -8,14 +10,13 @@ use gpui_component::{
     tooltip::Tooltip,
 };
 use review_core::{Change, ViewedStore, run_fingerprint};
-use ui_components::diff::DiffLinePosition;
+use ui_components::diff::{DiffFileScope, DiffLinePosition, DiffScopeKind};
 use ui_resources::Icons;
 
 use super::ReviewView;
 use super::model::LoadedReview;
+use super::overview::section_title;
 use crate::localization::tr;
-
-pub(super) const SCOPE_CONTEXT: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ViewedState {
@@ -164,6 +165,51 @@ pub(super) fn wanted_runs(
         ),
     };
     runs.filter(|runs| count > 0 && !(runs.len() == count && (0..count).all(|r| runs.contains(&r))))
+}
+
+pub(super) fn build_file_scope(
+    total_runs: usize,
+    runs: Vec<usize>,
+    block_runs: Option<&[usize]>,
+    unviewed_filter: bool,
+    other_group_labels: &HashMap<usize, SharedString>,
+    other_group_fallback: &SharedString,
+    viewed_label: &SharedString,
+) -> DiffFileScope {
+    let kept: HashSet<usize> = runs.iter().copied().collect();
+    let block_set: Option<HashSet<usize>> = block_runs.map(|b| b.iter().copied().collect());
+    let mut run_labels = HashMap::new();
+    let mut any_other_group = false;
+    let mut any_viewed = false;
+    for run in 0..total_runs {
+        if kept.contains(&run) {
+            continue;
+        }
+        if block_set.as_ref().is_some_and(|b| !b.contains(&run)) {
+            any_other_group = true;
+            let label = other_group_labels
+                .get(&run)
+                .cloned()
+                .unwrap_or_else(|| other_group_fallback.clone());
+            run_labels.insert(run, label);
+        } else if unviewed_filter {
+            any_viewed = true;
+            run_labels.insert(run, viewed_label.clone());
+        }
+    }
+    let hidden_kind = match (any_other_group, any_viewed) {
+        (true, true) => DiffScopeKind::Mixed,
+        (true, false) => DiffScopeKind::OtherGroup,
+        (false, true) => DiffScopeKind::Viewed,
+        (false, false) => {
+            if unviewed_filter {
+                DiffScopeKind::Viewed
+            } else {
+                DiffScopeKind::OtherGroup
+            }
+        }
+    };
+    DiffFileScope::new(runs, hidden_kind).with_run_labels(run_labels)
 }
 
 impl ReviewView {
@@ -381,23 +427,80 @@ impl ReviewView {
         wanted_runs(count, block, unviewed.as_deref())
     }
 
+    pub(super) fn diff_scope_for(&self, file: usize, runs: Vec<usize>) -> DiffFileScope {
+        let count = self
+            .review
+            .as_ref()
+            .and_then(|r| r.files.get(file))
+            .map_or(0, |f| f.changes.len());
+        let current_section = self.current_section();
+        let block_runs = (!self.whole_file)
+            .then(|| self.entry_runs(current_section, file))
+            .flatten();
+        let unviewed_filter = self.unviewed_only;
+        let s = tr();
+        let mut other_group_labels = HashMap::new();
+        if block_runs.is_some() {
+            for (ix, section) in self.overview.sections.iter().enumerate() {
+                if Some(ix) == current_section {
+                    continue;
+                }
+                let Some(section_runs) = section.runs.get(&file) else {
+                    continue;
+                };
+                if section_runs.is_empty() {
+                    continue;
+                }
+                let title = section_title(section);
+                let label = SharedString::from(s.diff_muted_other_group_named(&title));
+                for &run in section_runs {
+                    other_group_labels
+                        .entry(run)
+                        .or_insert_with(|| label.clone());
+                }
+            }
+        }
+        build_file_scope(
+            count,
+            runs,
+            block_runs,
+            unviewed_filter,
+            &other_group_labels,
+            &s.diff_muted_other_group,
+            &s.diff_muted_viewed,
+        )
+    }
+
     pub(super) fn install_content(&mut self, file: usize, cx: &mut Context<Self>) {
         let Some(review) = self.review.clone() else {
             return;
         };
+        let expected_runs = review.files.get(file).map_or(0, |f| f.changes.len());
         let wanted = self.wanted_for(file);
-        let (diff_file, wanted) = match wanted {
-            None => (review.diff_file(file), None),
+        let (entry, wanted) = match wanted {
+            None => (review.diff_file(file).map(|diff| (diff, None)), None),
             Some(runs) if runs.is_empty() => (None, Some(runs)),
-            Some(runs) => match review.diff_file_runs(file, &runs, SCOPE_CONTEXT) {
-                Some(part) => (Some(part), Some(runs)),
-                None => (review.diff_file(file), None),
+            Some(runs) => match review.diff_file(file) {
+                Some(diff) if diff.change_run_count() == expected_runs => {
+                    let scope = self.diff_scope_for(file, runs.clone());
+                    (Some((diff, Some(scope))), Some(runs))
+                }
+                Some(diff) => {
+                    log::warn!(
+                        "scope run count mismatch for {}: diff has {}, review has {}",
+                        diff.path(),
+                        diff.change_run_count(),
+                        expected_runs
+                    );
+                    (Some((diff, None)), None)
+                }
+                None => (None, None),
             },
         };
         self.shown_runs = wanted;
         self.sync_diff_mode(cx);
         self.diff
-            .update(cx, |state, cx| state.set_files(diff_file, cx));
+            .update(cx, |state, cx| state.set_files_with_scopes(entry, cx));
     }
 
     pub(super) fn sync_scope(&mut self, cx: &mut Context<Self>) -> bool {
@@ -413,7 +516,13 @@ impl ReviewView {
         let Some(file) = self.current_file else {
             return false;
         };
-        if self.wanted_for(file) == self.shown_runs {
+        let wanted = self.wanted_for(file);
+        let expected_scope = wanted
+            .as_ref()
+            .filter(|runs| !runs.is_empty())
+            .map(|runs| self.diff_scope_for(file, runs.clone()));
+        if wanted == self.shown_runs && expected_scope.as_ref() == self.diff.read(cx).file_scope(0)
+        {
             return false;
         }
         self.change_cursor = None;
@@ -492,7 +601,7 @@ impl ReviewView {
 
     pub(super) fn widen_for(&mut self, position: &DiffLinePosition, cx: &mut Context<Self>) {
         let shown = |this: &Self, cx: &App| {
-            this.shown_runs.is_none() || this.diff.read(cx).has_line(position)
+            this.shown_runs.is_none() || this.diff.read(cx).is_line_in_scope(position)
         };
         if shown(self, cx) {
             return;

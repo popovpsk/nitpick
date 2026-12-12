@@ -24,7 +24,7 @@ use ui_resources::Icons;
 
 use super::diff_panel::{DIFF_BORDER, status_icon};
 use super::overview::SectionKey;
-use super::scope::{SCOPE_CONTEXT, ViewedState};
+use super::scope::ViewedState;
 use super::{ReviewEvent, ReviewView, model};
 use crate::localization::tr;
 use crate::settings_store::{DiffViewMode, settings, update_settings};
@@ -86,6 +86,7 @@ pub(super) struct FeedState {
     frame_headers: Rc<RefCell<Vec<(usize, f32, f32)>>>,
     scratch_headers: Vec<HeaderRect>,
     spec: Option<FeedSpec>,
+    files_generation: Option<u64>,
     loading: bool,
     generation: u64,
     pending_scroll: Option<PendingScroll>,
@@ -112,6 +113,7 @@ impl Default for FeedState {
             frame_headers: Rc::new(RefCell::new(Vec::new())),
             scratch_headers: Vec::new(),
             spec: None,
+            files_generation: None,
             loading: false,
             generation: 0,
             pending_scroll: None,
@@ -135,6 +137,7 @@ impl FeedState {
         self.frame_headers.borrow_mut().clear();
         self.scratch_headers.clear();
         self.spec = None;
+        self.files_generation = None;
         self.loading = false;
         self.pending_scroll = None;
         self.extra_file = None;
@@ -480,37 +483,47 @@ impl ReviewView {
             cx.notify();
             return;
         }
+        let mut parsed: HashMap<SharedString, DiffFile> =
+            if self.feed.files_generation == Some(spec.install_generation) {
+                self.diff
+                    .read(cx)
+                    .files()
+                    .iter()
+                    .map(|file| (file.path().clone(), file.clone()))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
         self.feed.loading = true;
         self.invalidate_feed_find(true, cx);
+        if jobs.iter().all(|job| parsed.contains_key(&job.entry.path)) {
+            let built = jobs
+                .into_iter()
+                .filter_map(|job| {
+                    let file = parsed.remove(&job.entry.path)?;
+                    Some((job.entry, file))
+                })
+                .collect();
+            self.feed._task = Task::ready(());
+            self.finish_feed(generation, spec, built, cx);
+            return;
+        }
         let patch = review.patch.clone();
         self.feed._task = cx.spawn(async move |this, cx| {
             let built = cx
                 .background_spawn(async move {
                     let mut out = Vec::with_capacity(jobs.len());
-                    for mut job in jobs {
+                    for job in jobs {
+                        if let Some(file) = parsed.remove(&job.entry.path) {
+                            out.push((job.entry, file));
+                            continue;
+                        }
                         let Some(section) = patch.get(job.range.clone()) else {
                             continue;
                         };
-                        let diff_file = match job.entry.runs.as_deref() {
-                            Some(runs) => {
-                                let cut = review_core::sub_patch(section, runs, SCOPE_CONTEXT);
-                                match model::parse_file(&cut) {
-                                    Ok(file) => Some(file),
-                                    Err(err) => {
-                                        log::warn!("{} (part): {err:#}", job.entry.path);
-                                        job.entry.runs = None;
-                                        model::parse_file(section)
-                                            .inspect_err(|err| {
-                                                log::warn!("{}: {err:#}", job.entry.path)
-                                            })
-                                            .ok()
-                                    }
-                                }
-                            }
-                            None => model::parse_file(section)
-                                .inspect_err(|err| log::warn!("{}: {err:#}", job.entry.path))
-                                .ok(),
-                        };
+                        let diff_file = model::parse_file(section)
+                            .inspect_err(|err| log::warn!("{}: {err:#}", job.entry.path))
+                            .ok();
                         if let Some(diff_file) = diff_file {
                             out.push((job.entry, diff_file));
                         }
@@ -534,6 +547,7 @@ impl ReviewView {
             return;
         }
         self.feed.loading = false;
+        self.feed.files_generation = Some(spec.install_generation);
         self.feed.spec = Some(spec);
         self.feed.entries.clear();
         self.feed.items.clear();
@@ -552,7 +566,7 @@ impl ReviewView {
         let mut diff_files = Vec::with_capacity(built.len());
         let mut initially_collapsed = Vec::new();
 
-        for (ix, (entry, diff_file)) in built.into_iter().enumerate() {
+        for (ix, (mut entry, diff_file)) in built.into_iter().enumerate() {
             let state = self.scope_state(entry.file, entry.scope_runs.as_deref());
             let collapsed = collapse_viewed
                 && state == ViewedState::Viewed
@@ -561,6 +575,27 @@ impl ReviewView {
                 self.feed.collapsed.insert(entry.path.clone());
                 initially_collapsed.push(entry.path.clone());
             }
+            let expected_runs = self
+                .review
+                .as_ref()
+                .and_then(|r| r.files.get(entry.file))
+                .map_or(0, |f| f.changes.len());
+            let file_scope = match entry.runs.as_ref() {
+                Some(runs) if diff_file.change_run_count() == expected_runs => {
+                    Some(self.diff_scope_for(entry.file, runs.clone()))
+                }
+                Some(_) => {
+                    log::warn!(
+                        "scope run count mismatch for {}: diff has {}, review has {}",
+                        entry.path,
+                        diff_file.change_run_count(),
+                        expected_runs
+                    );
+                    entry.runs = None;
+                    None
+                }
+                None => None,
+            };
             self.feed.by_file.insert(entry.file, ix);
             self.feed.by_path.insert(entry.path.clone(), ix);
             self.feed.items.push(FeedItem {
@@ -568,13 +603,13 @@ impl ReviewView {
                 collapsed,
             });
             self.feed.entries.push(entry);
-            diff_files.push(diff_file);
+            diff_files.push((diff_file, file_scope));
         }
 
         self.shown_runs = None;
         self.sync_diff_mode(cx);
         self.diff.update(cx, |state, cx| {
-            state.set_files(diff_files, cx);
+            state.set_files_with_scopes(diff_files, cx);
             state.set_all_files_collapsed(false, cx);
             if !initially_collapsed.is_empty() {
                 state.set_files_collapsed(initially_collapsed, true, cx);
@@ -654,7 +689,7 @@ impl ReviewView {
                     }
                     return false;
                 };
-                if !self.diff.read(cx).has_line(&position) {
+                if !self.diff.read(cx).is_line_in_scope(&position) {
                     if self.feed_widen_for_line(file, position, cx) {
                         return true;
                     }
@@ -847,7 +882,7 @@ impl ReviewView {
             self.install_feed(Some(PendingScroll::Line(file, position)), true, cx);
             return;
         }
-        if !self.diff.read(cx).has_line(&position) {
+        if !self.diff.read(cx).is_line_in_scope(&position) {
             if !self.feed_widen_for_line(file, position, cx) {
                 self.apply_pending_scroll(PendingScroll::File(file), false, cx);
                 cx.emit(ReviewEvent::Changed);

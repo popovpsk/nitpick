@@ -19,7 +19,7 @@ pub use overview::{
 };
 pub use parser::{DiffParseError, DiffParseOptions};
 pub use presentation::DiffInlineUnit;
-pub use state::{DiffEvent, DiffState};
+pub use state::{DiffEvent, DiffFileScope, DiffScopeKind, DiffState};
 
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
@@ -37,6 +37,7 @@ use gpui_component::{
     h_flex,
     input::{Copy, SelectAll},
     scroll::{ScrollableMask, Scrollbar},
+    tooltip::Tooltip,
     v_flex,
 };
 use ui_resources::i18n::{Strings, strings};
@@ -45,7 +46,10 @@ use actions::*;
 use document::has_line_ending_change;
 use presentation::FilePresentation;
 use selection::{CodeText, SelectionGeometry, SelectionLayer};
-use state::{DisplayRow, FoldExpansion, LayoutKey, ResolvedStylesList, SelectedLines};
+use state::{
+    DisplayRow, EXPAND_ALL_MAX_LINES, FoldExpansion, LayoutKey, ResolvedStylesList, RowChange,
+    SelectedLines,
+};
 
 mod actions {
     gpui::actions!(
@@ -409,6 +413,7 @@ fn render_diff(
     });
     let code = Rc::new(CodePresentation {
         files: state.files_rc(),
+        scopes: state.scopes_rc(),
         presentations: state.presentations_rc(),
         resolved_styles: state.resolved_styles_rc(),
         mode,
@@ -717,6 +722,7 @@ fn body_focused(state: &DiffState, window: &Window, cx: &mut Context<DiffState>)
 
 struct CodePresentation {
     files: Rc<Vec<DiffFile>>,
+    scopes: Rc<Vec<Option<DiffFileScope>>>,
     presentations: Rc<Vec<Option<Arc<FilePresentation>>>>,
     resolved_styles: ResolvedStylesList,
     mode: DiffMode,
@@ -906,15 +912,19 @@ fn render_row(
         DisplayRow::Hunk { file, hunk } => {
             render_hunk_separator(*file as usize, *hunk as usize, &code, cx)
         }
-        DisplayRow::Fold { .. } => {
-            render_fold(row.file(), row.fold_pairs().unwrap_or_default(), &code, cx)
-        }
-        DisplayRow::Code { changed, .. } => {
+        DisplayRow::Fold { .. } => render_fold(
+            row.file(),
+            row.fold_pairs().unwrap_or_default(),
+            row.fold_lines(),
+            &code,
+            cx,
+        ),
+        DisplayRow::Code { change, .. } => {
             let file = row.file();
             let original = row.original();
             let modified = row.modified();
             if code.mode == DiffMode::Split {
-                render_split_row(file, original, modified, *changed, &code, window, cx)
+                render_split_row(file, original, modified, *change, &code, window, cx)
             } else {
                 let (side, ix) = match (original, modified) {
                     (_, Some(modified)) => (DiffSide::Modified, modified),
@@ -926,7 +936,7 @@ fn render_row(
                     side,
                     ix,
                     (original, modified),
-                    *changed,
+                    *change,
                     &code,
                     window,
                     cx,
@@ -954,7 +964,13 @@ fn render_hunk_separator(
         .into_any_element()
 }
 
-fn render_fold(file: usize, pairs: Range<usize>, code: &CodePresentation, cx: &App) -> AnyElement {
+fn render_fold(
+    file: usize,
+    pairs: Range<usize>,
+    hidden_lines: usize,
+    code: &CodePresentation,
+    cx: &App,
+) -> AnyElement {
     let document = &code.files[file];
     let hunk = document
         .hunks()
@@ -963,7 +979,44 @@ fn render_fold(file: usize, pairs: Range<usize>, code: &CodePresentation, cx: &A
         .map_or(0..document.pairs().len(), |hunk| hunk.pairs());
     let lines = code.expansion_lines;
     let partial = pairs.len() > lines;
+    let expand_all_max = EXPAND_ALL_MAX_LINES.max(lines);
+    let allow_expand_all = pairs.len() <= expand_all_max;
+    let show_down = (partial && pairs.start > hunk.start)
+        || (!allow_expand_all && pairs.start == hunk.start && pairs.end == hunk.end);
+    let show_up = partial && pairs.end < hunk.end;
+    let scope = code.scopes.get(file).and_then(Option::as_ref);
+    let hidden_runs = scope.map_or(0, |scope| {
+        scope.count_hidden_runs_in(document, pairs.clone())
+    });
     let s = strings();
+    let count_label = if hidden_runs > 0 {
+        let base = s.diff_hidden_lines(hidden_lines);
+        let extra = match scope.map(DiffFileScope::hidden_kind) {
+            Some(DiffScopeKind::OtherGroup) => s.diff_hidden_outside_group(hidden_runs),
+            Some(DiffScopeKind::Viewed) => s.diff_hidden_viewed(hidden_runs),
+            Some(DiffScopeKind::Mixed) | None => s.diff_hidden_other_changes(hidden_runs),
+        };
+        format!("{base} · {extra}")
+    } else if allow_expand_all {
+        s.diff_unchanged_lines(pairs.len())
+    } else {
+        s.diff_hidden_lines(hidden_lines)
+    };
+    let enclosing = (pairs.end < hunk.end)
+        .then(|| {
+            let presentation = code.presentations.get(file).and_then(Option::as_ref)?;
+            let next_pair = document.pairs().get(pairs.end)?;
+            let (side, line_ix) = match (next_pair.modified(), next_pair.original()) {
+                (Some(ix), _) => (DiffSide::Modified, ix),
+                (None, Some(ix)) => (DiffSide::Original, ix),
+                (None, None) => return None,
+            };
+            let found = presentation.enclosing_for_line(side, line_ix)?;
+            let target_pair = document.line_pair(side, found.start_line)?;
+            let line_num = document.line_number(side, found.header_line);
+            Some((found.header.clone(), target_pair, line_num))
+        })
+        .flatten();
     let expand = |id: ElementId, expansion: FoldExpansion| {
         let state = code.state.clone();
         let pairs = pairs.clone();
@@ -978,40 +1031,109 @@ fn render_fold(file: usize, pairs: Range<usize>, code: &CodePresentation, cx: &A
                 })
             })
     };
-    h_flex()
+    let mut row = h_flex()
         .w_full()
         .h_6()
         .px_2()
         .gap_1()
+        .items_center()
+        .overflow_hidden()
         .bg(cx.theme().muted.opacity(0.35))
-        .when(partial && pairs.start > hunk.start, |this| {
+        .when(show_down, |this| {
+            let tip = s.diff_expand_below(lines);
             this.child(
                 expand(
                     scoped_id("expand-down", file, pairs.start),
                     FoldExpansion::Down,
                 )
                 .icon(IconName::ArrowDown)
-                .accessibility_label(s.diff_expand_below(lines)),
+                .tooltip(tip.clone())
+                .accessibility_label(tip),
             )
         })
-        .when(partial && pairs.end < hunk.end, |this| {
+        .when(show_up, |this| {
+            let tip = s.diff_expand_above(lines);
             this.child(
                 expand(scoped_id("expand-up", file, pairs.start), FoldExpansion::Up)
                     .icon(IconName::ArrowUp)
-                    .accessibility_label(s.diff_expand_above(lines)),
+                    .tooltip(tip.clone())
+                    .accessibility_label(tip),
             )
-        })
-        .child(
+        });
+    if allow_expand_all {
+        let tip = if hidden_runs > 0 {
+            s.diff_expand_hidden_lines(hidden_lines)
+        } else {
+            s.diff_expand_lines(pairs.len())
+        };
+        row = row.child(
             expand(scoped_id("expand", file, pairs.start), FoldExpansion::All)
                 .icon(if partial {
                     IconName::ChevronsUpDown
                 } else {
                     IconName::ChevronDown
                 })
-                .label(s.diff_unchanged_lines(pairs.len()))
-                .accessibility_label(s.diff_expand_lines(pairs.len())),
-        )
-        .into_any_element()
+                .label(count_label)
+                .tooltip(tip.clone())
+                .accessibility_label(tip),
+        );
+    } else {
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .px_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(count_label),
+        );
+    }
+    if let Some((header, target_pair, line_num)) = enclosing {
+        let state = code.state.clone();
+        let fold_pairs = pairs.clone();
+        let tip_text = if pairs.contains(&target_pair) {
+            s.diff_enclosing_reveal(line_num)
+        } else {
+            s.diff_enclosing_jump(line_num)
+        };
+        let tip = SharedString::from(tip_text.clone());
+        row = row
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground.opacity(0.6))
+                    .child("·"),
+            )
+            .child(
+                div().flex_1().min_w_0().flex().items_center().child(
+                    div()
+                        .id(scoped_id("fold-scope", file, pairs.start))
+                        .max_w_full()
+                        .truncate()
+                        .px_1()
+                        .cursor_pointer()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .hover(|this| this.text_color(cx.theme().foreground))
+                        .role(gpui::accesskit::Role::Button)
+                        .aria_label(format!("{header} ({tip_text})"))
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |state, cx| {
+                                state.reveal_enclosing_header(
+                                    file,
+                                    fold_pairs.clone(),
+                                    target_pair,
+                                    cx,
+                                )
+                            })
+                        })
+                        .child(header),
+                ),
+            );
+    }
+    row.into_any_element()
 }
 
 fn render_file_header(
@@ -1246,7 +1368,7 @@ fn render_split_row(
     file: usize,
     original: Option<usize>,
     modified: Option<usize>,
-    changed: bool,
+    change: RowChange,
     code: &CodePresentation,
     window: &mut Window,
     cx: &mut App,
@@ -1258,7 +1380,7 @@ fn render_split_row(
         let Some(ix) = ix else {
             return (None, &[]);
         };
-        let ending = line_ending_notice(file, side, ix, other_ix, changed, code, cx);
+        let ending = line_ending_notice(file, side, ix, other_ix, change.is_changed(), code, cx);
         let ann_ixs = if code.annotation_content.is_some() && !code.annotations.is_empty() {
             code.annotations
                 .line_indices(&code.position(file, side, ix))
@@ -1283,7 +1405,7 @@ fn render_split_row(
             file,
             DiffSide::Original,
             original,
-            changed,
+            change,
             orig_ending,
             orig_anns,
             row_has_extras,
@@ -1295,7 +1417,7 @@ fn render_split_row(
             file,
             DiffSide::Modified,
             modified,
-            changed,
+            change,
             mod_ending,
             mod_anns,
             row_has_extras,
@@ -1311,7 +1433,7 @@ fn render_cell(
     file: usize,
     side: DiffSide,
     ix: Option<usize>,
-    changed: bool,
+    change: RowChange,
     ending: Option<AnyElement>,
     ann_ixs: &[usize],
     row_has_extras: bool,
@@ -1342,7 +1464,7 @@ fn render_cell(
             file,
             side,
             ix,
-            changed,
+            change,
             code,
             gutters,
             Some((width, side == DiffSide::Original)),
@@ -1359,7 +1481,7 @@ fn render_cell(
             this.border_r_1().border_color(cx.theme().border)
         })
         .child(code_line(
-            file, side, ix, changed, code, gutters, None, window, cx,
+            file, side, ix, change, code, gutters, None, window, cx,
         ))
         .children(ending)
         .when(!ann_ixs.is_empty(), |this| {
@@ -1374,7 +1496,7 @@ fn render_unified_cell(
     side: DiffSide,
     ix: usize,
     pair: (Option<usize>, Option<usize>),
-    changed: bool,
+    change: RowChange,
     code: &CodePresentation,
     window: &mut Window,
     cx: &mut App,
@@ -1386,13 +1508,15 @@ fn render_unified_cell(
     } else {
         original
     };
-    let ending = line_ending_notice(file, side, ix, counterpart, changed, code, cx);
+    let ending = line_ending_notice(file, side, ix, counterpart, change.is_changed(), code, cx);
     let (ann_ixs, other_ann_ixs) =
         if code.annotation_content.is_some() && !code.annotations.is_empty() {
             let primary = code
                 .annotations
                 .line_indices(&code.position(file, side, ix));
-            let secondary = if !changed && let Some(other_ix) = other_ix {
+            let secondary = if !change.is_changed()
+                && let Some(other_ix) = other_ix
+            {
                 code.annotations
                     .line_indices(&code.position(file, side.other(), other_ix))
             } else {
@@ -1411,7 +1535,7 @@ fn render_unified_cell(
             file,
             side,
             ix,
-            changed,
+            change,
             code,
             gutters,
             Some((code.column_width, false)),
@@ -1424,7 +1548,7 @@ fn render_unified_cell(
         .w(code.column_width)
         .id(scoped_id(side_id(side), file, ix))
         .child(code_line(
-            file, side, ix, changed, code, gutters, None, window, cx,
+            file, side, ix, change, code, gutters, None, window, cx,
         ))
         .children(ending)
         .when(!ann_ixs.is_empty(), |this| {
@@ -1447,7 +1571,7 @@ fn line_highlights(
     file: usize,
     side: DiffSide,
     ix: usize,
-    changed: bool,
+    change: RowChange,
     selected: bool,
     selected_text_range: Option<Range<usize>>,
     status: Hsla,
@@ -1466,12 +1590,19 @@ fn line_highlights(
         _ => Vec::new(),
     };
     let mut only_syntax = true;
-    if changed && let Some(presentation) = presentation {
+    if change.is_changed()
+        && let Some(presentation) = presentation
+    {
         let mut inline = presentation.inline_changes(line, side, ix).peekable();
         if inline.peek().is_some() {
             only_syntax = false;
+            let inline_bg = if change.is_active() {
+                status.opacity(0.3)
+            } else {
+                cx.theme().muted_foreground.opacity(0.16)
+            };
             let inline_style = HighlightStyle {
-                background_color: Some(status.opacity(0.3)),
+                background_color: Some(inline_bg),
                 ..Default::default()
             };
             highlights.extend(inline.map(|range| (range, inline_style)));
@@ -1527,18 +1658,40 @@ fn line_highlights(
     (highlights, only_syntax)
 }
 
+fn muted_reason(
+    file: usize,
+    side: DiffSide,
+    ix: usize,
+    code: &CodePresentation,
+    s: &Strings,
+) -> Option<SharedString> {
+    let scope = code.scopes.get(file).and_then(Option::as_ref)?;
+    let document = &code.files[file];
+    if let Some(pair_ix) = document.line_pair(side, ix)
+        && let Some(run_ix) = document.pair_run(pair_ix)
+        && let Some(label) = scope.run_label(run_ix)
+    {
+        return Some(label.clone());
+    }
+    Some(match scope.hidden_kind() {
+        DiffScopeKind::Viewed => s.diff_muted_viewed.clone(),
+        DiffScopeKind::OtherGroup | DiffScopeKind::Mixed => s.diff_muted_other_group.clone(),
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn code_line(
     file: usize,
     side: DiffSide,
     ix: usize,
-    changed: bool,
+    change: RowChange,
     code: &CodePresentation,
     gutters: [Option<(DiffSide, Option<usize>)>; 2],
     cell_layout: Option<(Pixels, bool)>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let changed = change.is_changed();
     let document = &code.files[file];
     let line = &document.lines(side)[ix];
     let status = if side == DiffSide::Original {
@@ -1583,7 +1736,7 @@ fn code_line(
         file,
         side,
         ix,
-        changed,
+        change,
         selected,
         selected_text_range,
         status,
@@ -1651,24 +1804,44 @@ fn code_line(
                 }))
         }
     };
+    let s = strings();
+    let muted_tip = (change == RowChange::Muted)
+        .then(|| muted_reason(file, side, ix, code, s))
+        .flatten();
+    let indicator_color = match change {
+        RowChange::Changed => status,
+        RowChange::Muted => cx.theme().muted_foreground.opacity(0.75),
+        RowChange::Unchanged => cx.theme().muted_foreground,
+    };
     let indicator = match code.change_indicator {
         DiffChangeIndicator::Signs => div()
             .w_4()
             .flex_shrink_0()
-            .text_color(if changed {
-                status
-            } else {
-                cx.theme().muted_foreground
-            })
+            .text_color(indicator_color)
             .child(match (changed, side) {
                 (false, _) => " ",
                 (true, DiffSide::Original) => "−",
                 (true, DiffSide::Modified) => "+",
             }),
         DiffChangeIndicator::Bars => div().w_4().h_full().flex_shrink_0().when(changed, |this| {
-            this.child(div().w(px(3.)).h_full().bg(status))
+            this.child(div().w(px(3.)).h_full().bg(indicator_color))
         }),
         DiffChangeIndicator::None => div().w_2().flex_shrink_0(),
+    };
+    let indicator = match muted_tip {
+        Some(tip) if code.change_indicator != DiffChangeIndicator::None => indicator
+            .id(scoped_id(
+                if side == DiffSide::Original {
+                    "old-indicator"
+                } else {
+                    "new-indicator"
+                },
+                file,
+                ix,
+            ))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .into_any_element(),
+        _ => indicator.into_any_element(),
     };
     let hover_line = matches!(
         code.hover_highlight,
@@ -1694,7 +1867,11 @@ fn code_line(
     } else {
         None
     };
-    let base_bg = (changed && code.change_background).then(|| status.opacity(0.12));
+    let base_bg = match change {
+        RowChange::Changed if code.change_background => Some(status.opacity(0.12)),
+        RowChange::Muted if code.change_background => Some(cx.theme().muted.opacity(0.45)),
+        _ => None,
+    };
     let row_bg = if selected {
         Some(cx.theme().selection)
     } else {
@@ -1728,7 +1905,6 @@ fn code_line(
     } else {
         None
     };
-    let s = strings();
     let source = div()
         .id("source")
         .map(|this| {

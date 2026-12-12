@@ -24,6 +24,81 @@ use super::{
     selection::SelectionGeometry,
 };
 
+pub(crate) const EXPAND_ALL_MAX_LINES: usize = 40;
+const SCOPED_DEFAULT_CONTEXT: usize = 3;
+const ENCLOSING_WINDOW_LINES: usize = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffScopeKind {
+    OtherGroup,
+    Viewed,
+    Mixed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffFileScope {
+    runs: Vec<usize>,
+    run_labels: HashMap<usize, SharedString>,
+    hidden_kind: DiffScopeKind,
+}
+
+impl DiffFileScope {
+    pub fn new(mut runs: Vec<usize>, hidden_kind: DiffScopeKind) -> Self {
+        runs.sort_unstable();
+        runs.dedup();
+        Self {
+            runs,
+            run_labels: HashMap::new(),
+            hidden_kind,
+        }
+    }
+
+    pub fn with_run_labels(mut self, run_labels: HashMap<usize, SharedString>) -> Self {
+        self.run_labels = run_labels;
+        self
+    }
+
+    pub fn contains_run(&self, run: usize) -> bool {
+        self.runs.binary_search(&run).is_ok()
+    }
+
+    pub fn hidden_kind(&self) -> DiffScopeKind {
+        self.hidden_kind
+    }
+
+    pub fn run_label(&self, run: usize) -> Option<&SharedString> {
+        self.run_labels.get(&run)
+    }
+
+    fn in_scope_runs(&self, runs: Range<usize>) -> usize {
+        self.runs.partition_point(|&run| run < runs.end)
+            - self.runs.partition_point(|&run| run < runs.start)
+    }
+
+    pub(crate) fn count_hidden_runs_in(&self, document: &DiffFile, pairs: Range<usize>) -> usize {
+        let runs = document.change_runs_in(pairs);
+        runs.len() - self.in_scope_runs(runs)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum RowChange {
+    Unchanged,
+    Changed,
+    Muted,
+}
+
+impl RowChange {
+    pub(crate) fn is_changed(self) -> bool {
+        !matches!(self, Self::Unchanged)
+    }
+
+    pub(crate) fn is_active(self) -> bool {
+        matches!(self, Self::Changed)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DisplayRow {
     File(u32),
@@ -36,12 +111,13 @@ pub(crate) enum DisplayRow {
         file: u32,
         start: u32,
         end: u32,
+        lines: u32,
     },
     Code {
         file: u32,
         original: Option<NonZeroU32>,
         modified: Option<NonZeroU32>,
-        changed: bool,
+        change: RowChange,
     },
 }
 
@@ -74,11 +150,12 @@ impl DisplayRow {
         }
     }
 
-    pub(crate) fn fold(file: usize, pairs: Range<usize>) -> Self {
+    pub(crate) fn fold(file: usize, pairs: Range<usize>, lines: usize) -> Self {
         Self::Fold {
             file: u32::try_from(file).unwrap_or(u32::MAX),
             start: u32::try_from(pairs.start).unwrap_or(u32::MAX),
             end: u32::try_from(pairs.end).unwrap_or(u32::MAX),
+            lines: u32::try_from(lines).unwrap_or(u32::MAX),
         }
     }
 
@@ -86,13 +163,13 @@ impl DisplayRow {
         file: usize,
         original: Option<usize>,
         modified: Option<usize>,
-        changed: bool,
+        change: RowChange,
     ) -> Self {
         Self::Code {
             file: u32::try_from(file).unwrap_or(u32::MAX),
             original: encode_opt(original),
             modified: encode_opt(modified),
-            changed,
+            change,
         }
     }
 
@@ -125,6 +202,13 @@ impl DisplayRow {
             _ => None,
         }
     }
+
+    pub(crate) fn fold_lines(&self) -> usize {
+        match self {
+            Self::Fold { lines, .. } => *lines as usize,
+            _ => 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +226,7 @@ pub enum DiffEvent {
     SelectionEnded(DiffLineRange),
     FileExpanded(SharedString),
     FileCollapsed(SharedString),
+    FoldsChanged,
 }
 
 const MAX_ESTIMATED_WRAPS: u64 = 8;
@@ -320,6 +405,7 @@ pub(crate) type ResolvedStylesList = Rc<Vec<Option<ResolvedFileStyles>>>;
 
 pub struct DiffState {
     files: Rc<Vec<DiffFile>>,
+    scopes: Rc<Vec<Option<DiffFileScope>>>,
     digits: usize,
     file_ixs: HashMap<SharedString, usize>,
     mode: DiffMode,
@@ -454,6 +540,7 @@ impl DiffState {
             cx,
         );
         let files: Vec<DiffFile> = files.into_iter().collect();
+        let scopes = Rc::new(vec![None; files.len()]);
         let digits = max_line_digits(&files);
         let expanded = vec![Vec::new(); files.len()];
         let presentations = Rc::new(vec![None; files.len()]);
@@ -461,6 +548,7 @@ impl DiffState {
         let file_ixs = file_ixs(&files);
         let mut state = Self {
             files: Rc::new(files),
+            scopes,
             digits,
             file_ixs,
             mode: DiffMode::Unified,
@@ -652,12 +740,32 @@ impl DiffState {
         self.collapsed.contains(path)
     }
 
+    pub fn has_expanded_folds(&self) -> bool {
+        self.expanded.iter().any(|ranges| !ranges.is_empty())
+    }
+
+    pub fn is_line_in_scope(&self, position: &DiffLinePosition) -> bool {
+        is_line_in_scope_in_files(&self.files, &self.file_ixs, &self.scopes, position)
+    }
+
+    pub fn file_scope(&self, file: usize) -> Option<&DiffFileScope> {
+        self.scopes.get(file).and_then(Option::as_ref)
+    }
+
     pub(crate) fn digits(&self) -> usize {
         self.digits
     }
 
     pub(crate) fn files_rc(&self) -> Rc<Vec<DiffFile>> {
         self.files.clone()
+    }
+
+    pub(crate) fn scopes_rc(&self) -> Rc<Vec<Option<DiffFileScope>>> {
+        self.scopes.clone()
+    }
+
+    pub(crate) fn scopes(&self) -> &[Option<DiffFileScope>] {
+        &self.scopes
     }
 
     pub(crate) fn presentations_rc(&self) -> Rc<Vec<Option<Arc<FilePresentation>>>> {
@@ -864,19 +972,65 @@ impl DiffState {
     }
 
     pub fn set_files(&mut self, files: impl IntoIterator<Item = DiffFile>, cx: &mut Context<Self>) {
+        self.set_files_with_scopes(files.into_iter().map(|file| (file, None)), cx);
+    }
+
+    pub fn set_files_with_scopes(
+        &mut self,
+        files: impl IntoIterator<Item = (DiffFile, Option<DiffFileScope>)>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(window) = self.window
             && self.selection_is_local(cx)
         {
             TextSelection::clear_for_window(window, cx);
         }
-        let files: Vec<DiffFile> = files.into_iter().collect();
-        self.digits = max_line_digits(&files);
-        self.file_ixs = file_ixs(&files);
-        self.files = Rc::new(files);
+        let mut new_files = Vec::new();
+        let mut new_scopes = Vec::new();
+        for (file, scope) in files {
+            new_files.push(file);
+            new_scopes.push(scope);
+        }
+        let mut preserved_presentations = vec![None; new_files.len()];
+        let mut preserved_styles = vec![None; new_files.len()];
+        let mut all_presentations_ready = true;
+        for (new_ix, file) in new_files.iter().enumerate() {
+            let matched = self
+                .file_ixs
+                .get(file.path())
+                .copied()
+                .filter(|&old_ix| self.files[old_ix].ptr_eq(file));
+            if let Some(old_ix) = matched
+                && let Some(pres) = self.presentations.get(old_ix).and_then(Option::as_ref)
+            {
+                preserved_presentations[new_ix] = Some(pres.clone());
+                preserved_styles[new_ix] = self
+                    .resolved_styles
+                    .get(old_ix)
+                    .and_then(Option::as_ref)
+                    .cloned();
+            } else {
+                all_presentations_ready = false;
+            }
+        }
+        self.digits = max_line_digits(&new_files);
+        self.file_ixs = file_ixs(&new_files);
+        self.files = Rc::new(new_files);
+        self.scopes = Rc::new(new_scopes);
         self.collapsed
             .retain(|path| self.file_ixs.contains_key(path));
+        let had_expanded = self.has_expanded_folds();
         self.expanded = vec![Vec::new(); self.files.len()];
-        self.reset_presentation();
+        self.presentations = Rc::new(preserved_presentations);
+        self.resolved_styles = Rc::new(preserved_styles);
+        self.needs_style_resolve = self
+            .presentations
+            .iter()
+            .zip(self.resolved_styles.iter())
+            .any(|(pres, style)| pres.is_some() && style.is_none());
+        self.presentation_generation += 1;
+        self.preparing = None;
+        self._presentation = Task::ready(());
         self.layout = None;
         self.last_annotations = DiffAnnotations::default();
         self.selection.set_local_selection(false, cx);
@@ -888,7 +1042,12 @@ impl DiffState {
         self.geometry.borrow_mut().clear();
         self.rebuild(true);
         self.horizontal_scroll.set_offset(point(px(0.), px(0.)));
-        self.ensure_presentation(cx);
+        if !all_presentations_ready {
+            self.ensure_presentation(cx);
+        }
+        if had_expanded {
+            cx.emit(DiffEvent::FoldsChanged);
+        }
         cx.notify();
     }
 
@@ -914,24 +1073,38 @@ impl DiffState {
         if self.context_lines == lines {
             return;
         }
+        let had_expanded = self.has_expanded_folds();
         self.context_lines = lines;
         self.expanded.iter_mut().for_each(Vec::clear);
         self.rebuild_at_anchor();
+        if had_expanded {
+            cx.emit(DiffEvent::FoldsChanged);
+        }
         cx.notify();
     }
 
     pub fn expand_unchanged(&mut self, cx: &mut Context<Self>) {
+        let had_expanded = self.has_expanded_folds();
         for (expanded, file) in self.expanded.iter_mut().zip(self.files.iter()) {
             expanded.clear();
-            expanded.push(0..file.pairs().len());
+            if !file.pairs().is_empty() {
+                expanded.push(0..file.pairs().len());
+            }
         }
         self.rebuild_at_anchor();
+        if self.has_expanded_folds() != had_expanded {
+            cx.emit(DiffEvent::FoldsChanged);
+        }
         cx.notify();
     }
 
     pub fn collapse_unchanged(&mut self, cx: &mut Context<Self>) {
+        let had_expanded = self.has_expanded_folds();
         self.expanded.iter_mut().for_each(Vec::clear);
         self.rebuild_at_anchor();
+        if had_expanded {
+            cx.emit(DiffEvent::FoldsChanged);
+        }
         cx.notify();
     }
 
@@ -1036,11 +1209,18 @@ impl DiffState {
         if self.line_index(&position).is_none() {
             return;
         }
-        if self.collapsed.remove(position.path().as_str()) {
+        let uncollapsed = self.collapsed.remove(position.path().as_str());
+        if uncollapsed {
             self.rebuild_at_anchor();
         }
+        let had_expanded = self.has_expanded_folds();
         if self.expand_line(&position).is_some() {
             self.reveal_line(&position);
+            if self.has_expanded_folds() != had_expanded {
+                cx.emit(DiffEvent::FoldsChanged);
+            }
+            cx.notify();
+        } else if uncollapsed {
             cx.notify();
         }
     }
@@ -1078,11 +1258,57 @@ impl DiffState {
         expansion: FoldExpansion,
         cx: &mut Context<Self>,
     ) {
+        let had_expanded = self.has_expanded_folds();
         let revealed = expand_fold_range(pairs, expansion, self.expansion_lines);
         if let Some(expanded) = self.expanded.get_mut(file) {
             expanded.push(revealed);
             self.rebuild_at_anchor();
+            if !had_expanded {
+                cx.emit(DiffEvent::FoldsChanged);
+            }
             cx.notify();
+        }
+    }
+
+    pub(crate) fn reveal_enclosing_header(
+        &mut self,
+        file: usize,
+        pairs: Range<usize>,
+        target_pair: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.files.get(file) else {
+            return;
+        };
+        let Some(pair) = document.pairs().get(target_pair).copied() else {
+            return;
+        };
+        let target_pos = pair
+            .modified()
+            .map(|ix| self.position(file, DiffSide::Modified, ix))
+            .or_else(|| {
+                pair.original()
+                    .map(|ix| self.position(file, DiffSide::Original, ix))
+            });
+        if let Some((revealed, should_scroll)) = enclosing_reveal_range(pairs, target_pair) {
+            let had_expanded = self.has_expanded_folds();
+            if let Some(expanded) = self.expanded.get_mut(file) {
+                expanded.push(revealed);
+                self.rebuild_at_anchor();
+                if let Some(pos) = target_pos {
+                    if should_scroll {
+                        self.reveal_line(&pos);
+                    } else if let Some(row) = self.source_row(&pos) {
+                        self.list.scroll_to_reveal_item(row);
+                    }
+                }
+                if !had_expanded {
+                    cx.emit(DiffEvent::FoldsChanged);
+                }
+                cx.notify();
+            }
+        } else if let Some(pos) = target_pos {
+            self.scroll_to_line(pos, cx);
         }
     }
 
@@ -1183,8 +1409,12 @@ impl DiffState {
         window.focus(&self.focus, cx);
         let range = self.select_user_range(anchor, position.clone(), cx);
         cx.emit(DiffEvent::SelectionEnded(range));
+        let had_expanded = self.has_expanded_folds();
         if let Some(row) = self.expand_line(&position) {
             self.list.scroll_to_reveal_item(row);
+            if self.has_expanded_folds() != had_expanded {
+                cx.emit(DiffEvent::FoldsChanged);
+            }
         }
     }
 
@@ -1391,9 +1621,20 @@ impl DiffState {
 
     fn expand_line(&mut self, position: &DiffLinePosition) -> Option<usize> {
         let row = self.source_row(position)?;
-        if let Some(DisplayRow::Fold { file, start, end }) = self.rows.get(row) {
-            let (file, pairs) = (*file as usize, *start as usize..*end as usize);
-            self.expanded[file].push(pairs);
+        if let Some(DisplayRow::Fold {
+            file, start, end, ..
+        }) = self.rows.get(row)
+        {
+            let (file, start, end) = (*file as usize, *start as usize, *end as usize);
+            let revealed = if let Some(ix) = self.line_index(position)
+                && let Some(pair) = self.files[file].line_pair(position.side(), ix)
+                && (start..end).contains(&pair)
+            {
+                expand_line_range(start..end, pair, self.expansion_lines)
+            } else {
+                start..end
+            };
+            self.expanded[file].push(revealed);
             self.rebuild_at_anchor();
         }
         self.source_row(position)
@@ -1535,8 +1776,9 @@ impl DiffState {
     }
 
     fn project_rows(&self) -> Vec<DisplayRow> {
-        project_rows_for(
+        project_rows_for_scoped(
             &self.files,
+            &self.scopes,
             self.mode,
             self.context_lines,
             self.min_collapsed_lines,
@@ -1699,6 +1941,36 @@ pub(crate) fn expand_fold_range(
     }
 }
 
+pub(crate) fn expand_line_range(
+    fold: Range<usize>,
+    target_pair: usize,
+    expansion_lines: usize,
+) -> Range<usize> {
+    if fold.len() <= EXPAND_ALL_MAX_LINES.max(expansion_lines) {
+        fold
+    } else {
+        target_pair.saturating_sub(expansion_lines).max(fold.start)
+            ..(target_pair + expansion_lines + 1).min(fold.end)
+    }
+}
+
+pub(crate) fn enclosing_reveal_range(
+    fold: Range<usize>,
+    target_pair: usize,
+) -> Option<(Range<usize>, bool)> {
+    if !fold.contains(&target_pair) {
+        return None;
+    }
+    if fold.end.saturating_sub(target_pair) <= EXPAND_ALL_MAX_LINES {
+        Some((target_pair..fold.end, false))
+    } else {
+        Some((
+            target_pair..(target_pair + ENCLOSING_WINDOW_LINES).min(fold.end),
+            true,
+        ))
+    }
+}
+
 pub(crate) fn line_index_in_files(
     files: &[DiffFile],
     file_ixs: &HashMap<SharedString, usize>,
@@ -1844,8 +2116,29 @@ pub(crate) fn splice_bounds(old: &[DisplayRow], new: &[DisplayRow]) -> (Range<us
     (prefix..old.len() - suffix, new_count)
 }
 
+#[cfg(test)]
 pub(crate) fn project_rows_for(
     files: &[DiffFile],
+    mode: DiffMode,
+    context_lines: Option<usize>,
+    min_collapsed_lines: usize,
+    collapsed: &HashSet<SharedString>,
+    expanded: &[Vec<Range<usize>>],
+) -> Vec<DisplayRow> {
+    project_rows_for_scoped(
+        files,
+        &[],
+        mode,
+        context_lines,
+        min_collapsed_lines,
+        collapsed,
+        expanded,
+    )
+}
+
+pub(crate) fn project_rows_for_scoped(
+    files: &[DiffFile],
+    scopes: &[Option<DiffFileScope>],
     mode: DiffMode,
     context_lines: Option<usize>,
     min_collapsed_lines: usize,
@@ -1862,10 +2155,12 @@ pub(crate) fn project_rows_for(
             rows.push(DisplayRow::notice_row(ix));
         } else {
             let file_expanded = expanded.get(ix).map_or(&[][..], Vec::as_slice);
+            let file_scope = scopes.get(ix).and_then(Option::as_ref);
             project_file(
                 &mut rows,
                 ix,
                 file,
+                file_scope,
                 mode,
                 context_lines,
                 min_collapsed_lines,
@@ -1874,6 +2169,80 @@ pub(crate) fn project_rows_for(
         }
     }
     rows
+}
+
+fn hunk_has_in_scope_run(document: &DiffFile, scope: &DiffFileScope, pair_ix: usize) -> bool {
+    let Some(hunk) = document
+        .hunks()
+        .iter()
+        .find(|hunk| hunk.pairs().contains(&pair_ix))
+    else {
+        return true;
+    };
+    scope.in_scope_runs(document.change_runs_in(hunk.pairs())) > 0
+}
+
+pub(crate) fn is_line_in_scope_in_files(
+    files: &[DiffFile],
+    file_ixs: &HashMap<SharedString, usize>,
+    scopes: &[Option<DiffFileScope>],
+    position: &DiffLinePosition,
+) -> bool {
+    let Some(&file_ix) = file_ixs.get(position.path()) else {
+        return false;
+    };
+    let document = &files[file_ix];
+    let Some(line_ix) = document.line_index(position.side(), position.line()) else {
+        return false;
+    };
+    let Some(scope) = scopes.get(file_ix).and_then(Option::as_ref) else {
+        return true;
+    };
+    let Some(pair_ix) = document.line_pair(position.side(), line_ix) else {
+        return true;
+    };
+    if document.hunks().len() > 1 && !hunk_has_in_scope_run(document, scope, pair_ix) {
+        return false;
+    }
+    match document.pair_run(pair_ix) {
+        Some(run) => scope.contains_run(run),
+        None => true,
+    }
+}
+
+pub(crate) fn is_range_in_scope_in_files(
+    files: &[DiffFile],
+    file_ixs: &HashMap<SharedString, usize>,
+    scopes: &[Option<DiffFileScope>],
+    range: &DiffLineRange,
+) -> bool {
+    let Some(&file_ix) = file_ixs.get(range.path()) else {
+        return false;
+    };
+    let Some(scope) = scopes.get(file_ix).and_then(Option::as_ref) else {
+        return true;
+    };
+    let document = &files[file_ix];
+    let start_pair = document
+        .line_index(range.side(), range.start())
+        .and_then(|ix| document.line_pair(range.side(), ix));
+    let end_pair = document
+        .line_index(range.end_side(), range.end())
+        .and_then(|ix| document.line_pair(range.end_side(), ix));
+    let (Some(a), Some(b)) = (start_pair, end_pair) else {
+        return false;
+    };
+    let (lo, hi) = (a.min(b), a.max(b));
+    let multi_hunk = document.hunks().len() > 1;
+    (lo..=hi).any(|pair_ix| {
+        if multi_hunk && !hunk_has_in_scope_run(document, scope, pair_ix) {
+            return false;
+        }
+        match document.pair_run(pair_ix) {
+            Some(run) => scope.contains_run(run),
+            None => true,
+        }
+    })
 }
 
 pub(crate) fn max_line_digits(files: &[DiffFile]) -> usize {
@@ -1935,7 +2304,9 @@ pub(crate) fn source_rows(files: &[DiffFile], rows: &[DisplayRow]) -> Vec<FileRo
                 modified,
                 ..
             } => map(*file as usize, decode_opt(*original), decode_opt(*modified)),
-            DisplayRow::Fold { file, start, end } => {
+            DisplayRow::Fold {
+                file, start, end, ..
+            } => {
                 for pair in &files[*file as usize].pairs()[*start as usize..*end as usize] {
                     map(*file as usize, pair.original(), pair.modified());
                 }
@@ -1947,7 +2318,15 @@ pub(crate) fn source_rows(files: &[DiffFile], rows: &[DisplayRow]) -> Vec<FileRo
 }
 
 pub(crate) fn changed_groups(rows: &[DisplayRow]) -> Vec<usize> {
-    let changed = |row: &DisplayRow| matches!(row, DisplayRow::Code { changed: true, .. });
+    let changed = |row: &DisplayRow| {
+        matches!(
+            row,
+            DisplayRow::Code {
+                change: RowChange::Changed,
+                ..
+            }
+        )
+    };
     rows.iter()
         .enumerate()
         .filter_map(|(ix, row)| {
@@ -1992,8 +2371,23 @@ fn hunk_ends(document: &DiffFile) -> Vec<usize> {
     hunk_end
 }
 
+fn pair_change(document: &DiffFile, scope: Option<&DiffFileScope>, pair_ix: usize) -> RowChange {
+    if !document.pairs()[pair_ix].is_changed() {
+        return RowChange::Unchanged;
+    }
+    let Some(scope) = scope else {
+        return RowChange::Changed;
+    };
+    match document.pair_run(pair_ix) {
+        Some(run) if scope.contains_run(run) => RowChange::Changed,
+        Some(_) => RowChange::Muted,
+        None => RowChange::Changed,
+    }
+}
+
 fn visible_pairs(
     document: &DiffFile,
+    scope: Option<&DiffFileScope>,
     context: Option<usize>,
     min_collapsed_lines: usize,
     expanded: &[Range<usize>],
@@ -2007,7 +2401,12 @@ fn visible_pairs(
         hunk_end[hunk.pairs()].fill(hunk.pairs().end);
     }
     let mut boundaries = vec![0isize; pairs.len() + 1];
-    if let Some(context) = context {
+    let effective_context = if scope.is_some() {
+        Some(context.unwrap_or(SCOPED_DEFAULT_CONTEXT))
+    } else {
+        context
+    };
+    if let Some(context) = effective_context {
         let mut ix = 0;
         while ix < pairs.len() {
             if !pairs[ix].is_changed() {
@@ -2018,8 +2417,29 @@ fn visible_pairs(
             while ix < pairs.len() && ix < hunk_end[start] && pairs[ix].is_changed() {
                 ix += 1;
             }
-            boundaries[start.saturating_sub(context).max(hunk_start[start])] += 1;
-            boundaries[ix.saturating_add(context).min(hunk_end[start])] -= 1;
+            if scope.is_some() && pair_change(document, scope, start) != RowChange::Changed {
+                continue;
+            }
+            let mut ctx_start = start;
+            let mut left = context;
+            while left > 0 && ctx_start > hunk_start[start] {
+                if scope.is_some() && pairs[ctx_start - 1].is_changed() {
+                    break;
+                }
+                ctx_start -= 1;
+                left -= 1;
+            }
+            let mut ctx_end = ix;
+            let mut right = context;
+            while right > 0 && ctx_end < hunk_end[start] {
+                if scope.is_some() && pairs[ctx_end].is_changed() {
+                    break;
+                }
+                ctx_end += 1;
+                right -= 1;
+            }
+            boundaries[ctx_start] += 1;
+            boundaries[ctx_end] -= 1;
         }
     } else {
         boundaries[0] += 1;
@@ -2051,17 +2471,36 @@ fn visible_pairs(
         while ix < pairs.len() && ix < hunk_end[start] && !visible[ix] {
             ix += 1;
         }
-        if ix - start < min_collapsed_lines {
+        let has_hidden_change = scope.is_some()
+            && pairs[start..ix]
+                .iter()
+                .any(super::document::LinePair::is_changed);
+        if ix - start < min_collapsed_lines && !has_hidden_change {
             visible[start..ix].fill(true);
         }
     }
     visible
 }
 
+fn unified_lines(pairs: &[super::document::LinePair]) -> usize {
+    pairs
+        .iter()
+        .map(|pair| {
+            if pair.is_changed() && pair.original().is_some() && pair.modified().is_some() {
+                2
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn project_file(
     rows: &mut Vec<DisplayRow>,
     file: usize,
     document: &DiffFile,
+    scope: Option<&DiffFileScope>,
     mode: DiffMode,
     context: Option<usize>,
     min_collapsed_lines: usize,
@@ -2070,45 +2509,65 @@ fn project_file(
     let pairs = document.pairs();
     let hunks = document.hunks();
     let hunk_end = hunk_ends(document);
-    let visible = visible_pairs(document, context, min_collapsed_lines, expanded);
+    let visible = visible_pairs(document, scope, context, min_collapsed_lines, expanded);
+    let skip_empty_hunks = scope.is_some() && hunks.len() > 1;
     let mut hunk_ix = 0;
     let mut ix = 0;
     while ix < pairs.len() {
+        let mut skipped = false;
         while let Some(hunk) = hunks.get(hunk_ix) {
             if hunk.pairs().start != ix {
                 break;
             }
+            let hunk_range = hunk.pairs();
+            if skip_empty_hunks && !visible[hunk_range.clone()].iter().any(|&v| v) {
+                ix = hunk_range.end;
+                hunk_ix += 1;
+                skipped = true;
+                break;
+            }
             rows.push(DisplayRow::hunk(file, hunk_ix));
             hunk_ix += 1;
+        }
+        if skipped {
+            continue;
         }
         if !visible[ix] {
             let start = ix;
             while ix < pairs.len() && ix < hunk_end[start] && !visible[ix] {
                 ix += 1;
             }
-            rows.push(DisplayRow::fold(file, start..ix));
+            let lines = if scope.is_some() && mode == DiffMode::Unified {
+                unified_lines(&pairs[start..ix])
+            } else {
+                ix - start
+            };
+            rows.push(DisplayRow::fold(file, start..ix, lines));
         } else if mode == DiffMode::Unified && pairs[ix].is_changed() {
             let start = ix;
-            while ix < pairs.len() && ix < hunk_end[start] && pairs[ix].is_changed() {
+            let change = pair_change(document, scope, start);
+            while ix < pairs.len() && ix < hunk_end[start] && visible[ix] && pairs[ix].is_changed()
+            {
                 ix += 1;
             }
             for pair in &pairs[start..ix] {
                 if let Some(original) = pair.original() {
-                    rows.push(DisplayRow::code(file, Some(original), None, true));
+                    rows.push(DisplayRow::code(file, Some(original), None, change));
                 }
             }
             for pair in &pairs[start..ix] {
                 if let Some(modified) = pair.modified() {
-                    rows.push(DisplayRow::code(file, None, Some(modified), true));
+                    rows.push(DisplayRow::code(file, None, Some(modified), change));
                 }
             }
         } else {
             let pair = pairs[ix];
+            let change = pair_change(document, scope, ix);
             rows.push(DisplayRow::code(
                 file,
                 pair.original(),
                 pair.modified(),
-                pair.is_changed(),
+                change,
             ));
             ix += 1;
         }

@@ -17,5 +17,15 @@ tree-sitter = "0.26"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 
+[dev-dependencies]
+gpui-component = { workspace = true, features = [
+    "tree-sitter-go",
+    "tree-sitter-java",
+    "tree-sitter-kotlin",
+    "tree-sitter-python",
+    "tree-sitter-rust",
+    "tree-sitter-typescript",
+] }
+
 [lints]
 workspace = true

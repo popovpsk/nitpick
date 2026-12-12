@@ -354,6 +354,7 @@ struct DocumentInner {
     modified: FileSide,
     pairs: Vec<LinePair>,
     hunks: Vec<Hunk>,
+    change_runs: Vec<Range<usize>>,
     additions: usize,
     deletions: usize,
     extended_headers: Vec<SharedString>,
@@ -361,6 +362,7 @@ struct DocumentInner {
     line_number_digits: usize,
     patch_lines: Vec<PatchLine>,
     patch_ixs: [Vec<usize>; 2],
+    line_pairs: [Vec<usize>; 2],
 }
 
 #[derive(Clone)]
@@ -388,16 +390,24 @@ impl DiffFile {
         binary: bool,
     ) -> Self {
         let (mut additions, mut deletions) = (0, 0);
-        for pair in &pairs {
+        let mut line_pairs = [vec![0; original.lines.len()], vec![0; modified.lines.len()]];
+        for (pair_ix, pair) in pairs.iter().enumerate() {
             if pair.changed {
                 additions += usize::from(pair.modified.is_some());
                 deletions += usize::from(pair.original.is_some());
+            }
+            if let Some(old) = pair.original {
+                line_pairs[DiffSide::Original as usize][old] = pair_ix;
+            }
+            if let Some(new) = pair.modified {
+                line_pairs[DiffSide::Modified as usize][new] = pair_ix;
             }
             if let (Some(old), Some(new)) = (pair.original, pair.modified) {
                 original.lines[old].counterpart = Some(new);
                 modified.lines[new].counterpart = Some(old);
             }
         }
+        let change_runs = compute_change_runs(&pairs, &hunks);
         let widest = [&original, &modified]
             .iter()
             .filter_map(|side| side.lines.last())
@@ -418,6 +428,7 @@ impl DiffFile {
                 modified,
                 pairs,
                 hunks,
+                change_runs,
                 additions,
                 deletions,
                 extended_headers,
@@ -425,6 +436,7 @@ impl DiffFile {
                 line_number_digits: widest.max(1).ilog10() as usize + 1,
                 patch_lines,
                 patch_ixs,
+                line_pairs,
             }),
             language: None,
         }
@@ -515,12 +527,48 @@ impl DiffFile {
             .ok()
     }
 
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner) && self.language == other.language
+    }
+
     pub(crate) fn pairs(&self) -> &[LinePair] {
         &self.inner.pairs
     }
 
     pub(crate) fn hunks(&self) -> &[Hunk] {
         &self.inner.hunks
+    }
+
+    pub fn change_run_count(&self) -> usize {
+        self.inner.change_runs.len()
+    }
+
+    pub(crate) fn change_runs_in(&self, range: Range<usize>) -> Range<usize> {
+        let runs = &self.inner.change_runs;
+        let start = runs.partition_point(|run| run.end <= range.start);
+        let end = start + runs[start..].partition_point(|run| run.start < range.end);
+        start..end
+    }
+
+    #[cfg(test)]
+    pub(crate) fn change_runs(&self) -> &[Range<usize>] {
+        &self.inner.change_runs
+    }
+
+    pub(crate) fn pair_run(&self, pair_ix: usize) -> Option<usize> {
+        let ix = self
+            .inner
+            .change_runs
+            .partition_point(|run| run.end <= pair_ix);
+        self.inner
+            .change_runs
+            .get(ix)
+            .filter(|run| run.start <= pair_ix)
+            .map(|_| ix)
+    }
+
+    pub(crate) fn line_pair(&self, side: DiffSide, line_ix: usize) -> Option<usize> {
+        self.inner.line_pairs[side as usize].get(line_ix).copied()
     }
 
     pub(crate) fn line_number_digits(&self) -> usize {
@@ -569,6 +617,32 @@ pub(crate) fn has_line_ending_change(
             && file.source(side)[line.content_end()..line.source().end]
                 != file.source(other_side)[other.content_end()..other.source().end]
     })
+}
+
+fn compute_change_runs(pairs: &[LinePair], hunks: &[Hunk]) -> Vec<Range<usize>> {
+    let mut runs = Vec::new();
+    let mut collect = |range: Range<usize>| {
+        let mut ix = range.start;
+        while ix < range.end {
+            if !pairs[ix].changed {
+                ix += 1;
+                continue;
+            }
+            let start = ix;
+            while ix < range.end && pairs[ix].changed {
+                ix += 1;
+            }
+            runs.push(start..ix);
+        }
+    };
+    if hunks.is_empty() {
+        collect(0..pairs.len());
+    } else {
+        for hunk in hunks {
+            collect(hunk.pairs());
+        }
+    }
+    runs
 }
 
 fn patch_order_range(range: Range<usize>, pairs: &[LinePair], lines: &mut Vec<PatchLine>) {

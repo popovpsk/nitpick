@@ -443,10 +443,20 @@ fn resolve_overview_target(
     }
 }
 
+#[cfg(test)]
 fn build_overview_markers<'a>(
     ctx: &OverviewContext<'a>,
     files: impl IntoIterator<Item = OverviewFile<'a>>,
     outbox: impl IntoIterator<Item = (&'a ComposerTarget, bool)>,
+) -> DiffOverviewMarkers {
+    build_overview_markers_scoped(ctx, files, outbox, |_| true)
+}
+
+fn build_overview_markers_scoped<'a>(
+    ctx: &OverviewContext<'a>,
+    files: impl IntoIterator<Item = OverviewFile<'a>>,
+    outbox: impl IntoIterator<Item = (&'a ComposerTarget, bool)>,
+    in_scope: impl Fn(&DiffLinePosition) -> bool,
 ) -> DiffOverviewMarkers {
     let mut markers = Vec::new();
     let mut visible_paths: HashSet<&SharedString> = HashSet::new();
@@ -477,6 +487,9 @@ fn build_overview_markers<'a>(
                 let Some(position) = discussion_line_position(file.path, discussion) else {
                     continue;
                 };
+                if !in_scope(&position) {
+                    continue;
+                }
                 discussion_positions.insert(discussion.id.as_str(), position.clone());
                 let (color, priority, min_height) = if discussion.resolved {
                     (ctx.colors.resolved_discussion, 20, 2.0)
@@ -507,6 +520,7 @@ fn build_overview_markers<'a>(
                     .list
                     .get(draft_ix)
                     .and_then(|draft| draft.placed.clone())
+                    .filter(&in_scope)
                 {
                     markers.push(
                         DiffOverviewMarker::line(position, ctx.colors.pending_draft)
@@ -523,6 +537,7 @@ fn build_overview_markers<'a>(
         for (target, failed) in outbox {
             if let Some(position) =
                 resolve_overview_target(target, &visible_paths, &discussion_positions)
+                    .filter(&in_scope)
             {
                 let (color, priority) = if failed {
                     (ctx.colors.failed_outbox, 90)
@@ -540,6 +555,7 @@ fn build_overview_markers<'a>(
         if let Some(target) = ctx.composer
             && let Some(position) =
                 resolve_overview_target(target, &visible_paths, &discussion_positions)
+                    .filter(&in_scope)
         {
             markers.push(
                 DiffOverviewMarker::line(position, ctx.colors.open_composer)
@@ -711,6 +727,9 @@ impl ReviewView {
                 }
                 DiffEvent::SelectionEnded(range) if std::mem::take(&mut this.gutter_gesture) => {
                     this.open_line_composer(range, window, cx);
+                }
+                DiffEvent::FoldsChanged => {
+                    cx.notify();
                 }
                 _ => {}
             },
@@ -3080,14 +3099,17 @@ impl ReviewView {
                     single_commit: review.commit.is_some(),
                     colors: &colors,
                 };
+                let diff = self.diff.read(cx);
+                let in_scope = |pos: &DiffLinePosition| diff.is_line_in_scope(pos);
                 if all_files {
-                    build_overview_markers(
+                    build_overview_markers_scoped(
                         &ctx,
                         self.feed.entries().iter().map(|entry| OverviewFile {
                             path: &entry.path,
                             viewed: Some(self.scope_state(entry.file, entry.scope_runs())),
                         }),
                         self.outbox.overview_entries(),
+                        in_scope,
                     )
                 } else {
                     let file = self
@@ -3097,7 +3119,12 @@ impl ReviewView {
                             path: &file.path,
                             viewed: None,
                         });
-                    build_overview_markers(&ctx, file, self.outbox.overview_entries())
+                    build_overview_markers_scoped(
+                        &ctx,
+                        file,
+                        self.outbox.overview_entries(),
+                        in_scope,
+                    )
                 }
             }
             _ => DiffOverviewMarkers::default(),
@@ -3168,7 +3195,7 @@ impl ReviewView {
                     DiffSide::Original,
                     block.from.start as usize,
                 );
-                if diff.has_line(&pos) {
+                if diff.is_line_in_scope(&pos) {
                     markers.push(DiffGutterMarker::new((MOVED_FROM_MARKER, ix), pos));
                 }
             }
@@ -3178,7 +3205,7 @@ impl ReviewView {
                     DiffSide::Modified,
                     block.to.start as usize,
                 );
-                if diff.has_line(&pos) {
+                if diff.is_line_in_scope(&pos) {
                     markers.push(DiffGutterMarker::new((MOVED_TO_MARKER, ix), pos));
                 }
             }
@@ -3232,7 +3259,7 @@ impl ReviewView {
                     DiffSide::Original,
                     block.from.start as usize,
                 );
-                if diff.has_line(&pos) {
+                if diff.is_line_in_scope(&pos) {
                     decorations.push(
                         DiffDecoration::new(DiffLineRange::new(
                             path.clone(),
@@ -3250,7 +3277,7 @@ impl ReviewView {
                     DiffSide::Modified,
                     block.to.start as usize,
                 );
-                if diff.has_line(&pos) {
+                if diff.is_line_in_scope(&pos) {
                     decorations.push(
                         DiffDecoration::new(DiffLineRange::new(
                             path.clone(),

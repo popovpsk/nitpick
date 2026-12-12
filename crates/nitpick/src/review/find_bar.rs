@@ -927,9 +927,9 @@ impl ReviewView {
                 return;
             };
             let hit = position(&path, hit);
-            let target = if self.diff.read(cx).has_line(&hit) {
+            let target = if self.diff.read(cx).is_line_in_scope(&hit) {
                 let lead = position(&path, lead);
-                if self.diff.read(cx).has_line(&lead) {
+                if self.diff.read(cx).is_line_in_scope(&lead) {
                     lead
                 } else {
                     hit
@@ -947,7 +947,7 @@ impl ReviewView {
         let hit = position(&path, hit);
         self.widen_for(&hit, cx);
         let lead = position(&path, lead);
-        let target = if self.diff.read(cx).has_line(&lead) {
+        let target = if self.diff.read(cx).is_line_in_scope(&lead) {
             lead
         } else {
             hit

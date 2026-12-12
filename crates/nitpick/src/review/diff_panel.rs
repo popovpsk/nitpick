@@ -768,6 +768,23 @@ impl ReviewView {
                 el.children(self.render_markdown_toggle(cx))
             })
             .child(self.render_blame_toggle(cx))
+            .when(
+                !self.markdown_active() && self.diff.read(cx).has_expanded_folds(),
+                |el| {
+                    el.child(
+                        Button::new("collapse-expanded-context")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(Icons::ChevronsDownUp))
+                            .tooltip(s.collapse_expanded_context.clone())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.diff
+                                    .update(cx, |state, cx| state.collapse_unchanged(cx));
+                                cx.notify();
+                            })),
+                    )
+                },
+            )
             .when(all_files && !self.feed.is_empty(), |el| {
                 el.child(
                     Button::new("feed-expand-all")

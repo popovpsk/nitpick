@@ -1,9 +1,13 @@
+use std::collections::HashMap;
+
 use gpui::SharedString;
 use review_core::{ViewedStore, fingerprint, run_fingerprint};
 use rstest::rstest;
+use ui_components::diff::DiffScopeKind;
 
 use super::scope::{
-    MarkPlan, MarkedFile, ViewedState, files_viewed, kept_keys, plan_marks, state_of, wanted_runs,
+    MarkPlan, MarkedFile, ViewedState, build_file_scope, files_viewed, kept_keys, plan_marks,
+    state_of, wanted_runs,
 };
 
 fn keys() -> Vec<String> {
@@ -164,5 +168,62 @@ fn a_part_unmarked_by_hand_keeps_only_its_own_runs() {
     assert_eq!(
         kept_keys(&path, "fp", &[], Some(&[0])),
         vec![(path.clone(), "fp".to_owned())]
+    );
+}
+
+#[test]
+fn build_file_scope_classifies_hidden_kind_and_labels() {
+    let other_fallback = SharedString::from("From another group");
+    let viewed = SharedString::from("Already viewed");
+    let group_labels = HashMap::from([(0usize, SharedString::from("From group “Block 1”"))]);
+
+    let other_only = build_file_scope(
+        3,
+        vec![1, 2],
+        Some(&[1, 2]),
+        false,
+        &group_labels,
+        &other_fallback,
+        &viewed,
+    );
+    assert_eq!(other_only.hidden_kind(), DiffScopeKind::OtherGroup);
+    assert_eq!(
+        other_only.run_label(0).map(SharedString::as_ref),
+        Some("From group “Block 1”")
+    );
+    assert_eq!(other_only.run_label(1), None);
+
+    let all_in_group_unviewed = build_file_scope(
+        3,
+        vec![2],
+        Some(&[0, 1, 2]),
+        true,
+        &group_labels,
+        &other_fallback,
+        &viewed,
+    );
+    assert_eq!(all_in_group_unviewed.hidden_kind(), DiffScopeKind::Viewed);
+    assert_eq!(
+        all_in_group_unviewed.run_label(0).map(SharedString::as_ref),
+        Some("Already viewed")
+    );
+
+    let mixed = build_file_scope(
+        3,
+        vec![2],
+        Some(&[1, 2]),
+        true,
+        &group_labels,
+        &other_fallback,
+        &viewed,
+    );
+    assert_eq!(mixed.hidden_kind(), DiffScopeKind::Mixed);
+    assert_eq!(
+        mixed.run_label(0).map(SharedString::as_ref),
+        Some("From group “Block 1”")
+    );
+    assert_eq!(
+        mixed.run_label(1).map(SharedString::as_ref),
+        Some("Already viewed")
     );
 }

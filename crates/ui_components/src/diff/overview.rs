@@ -8,7 +8,10 @@ use gpui::{Hsla, ListState, SharedString, px};
 
 use super::{
     DiffFile, DiffLinePosition, DiffLineRange,
-    state::{DiffState, DisplayRow, FileRows, clip_diff_range, has_line_in_files, source_row_for},
+    state::{
+        DiffFileScope, DiffState, DisplayRow, FileRows, RowChange, clip_diff_range,
+        is_line_in_scope_in_files, is_range_in_scope_in_files, source_row_for,
+    },
 };
 
 pub const SCROLLBAR_TRACK_WIDTH: f32 = 16.0;
@@ -383,6 +386,7 @@ impl OverviewCache {
     ) {
         let input = ProjectionInput {
             files: state.files(),
+            scopes: state.scopes(),
             file_ixs: state.file_ixs(),
             file_rows: state.file_rows(),
             header_rows: state.header_rows(),
@@ -465,6 +469,7 @@ impl OverviewCache {
 
 pub(crate) struct ProjectionInput<'a> {
     pub(crate) files: &'a [DiffFile],
+    pub(crate) scopes: &'a [Option<DiffFileScope>],
     pub(crate) file_ixs: &'a HashMap<SharedString, usize>,
     pub(crate) file_rows: &'a [FileRows],
     pub(crate) header_rows: &'a [usize],
@@ -533,7 +538,7 @@ pub(crate) fn resolve_target(
             if let Some(row) = source_row_for(input.file_rows, input.files, input.file_ixs, pos) {
                 return (row >= first_row).then_some(row..row + 1);
             }
-            if has_line_in_files(input.files, input.file_ixs, pos) {
+            if is_line_in_scope_in_files(input.files, input.file_ixs, input.scopes, pos) {
                 collapsed_header_range(pos.path(), input, first_row)
             } else {
                 None
@@ -571,7 +576,17 @@ pub(crate) fn resolve_target(
                 match (start, end) {
                     (Some(a), Some(b)) => (a, b),
                     (Some(a), None) | (None, Some(a)) => (a, a),
-                    (None, None) => return collapsed_header_range(range.path(), input, first_row),
+                    (None, None) => {
+                        if is_range_in_scope_in_files(
+                            input.files,
+                            input.file_ixs,
+                            input.scopes,
+                            &clipped,
+                        ) {
+                            return collapsed_header_range(range.path(), input, first_row);
+                        }
+                        return None;
+                    }
                 }
             };
             let start = a.min(b).max(first_row);
@@ -667,7 +682,7 @@ fn resolve_targets(
             let DisplayRow::Code {
                 original,
                 modified,
-                changed: true,
+                change: RowChange::Changed,
                 ..
             } = row
             else {

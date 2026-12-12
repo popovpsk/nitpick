@@ -8,7 +8,7 @@ use tree_sitter::Parser;
 use super::{
     DiffFile, DiffSide,
     document::SourceLine,
-    highlight::{detected_language, highlight_with_parser, language_name},
+    highlight::{ScopeSpan, detected_language, highlight_and_scopes_with_parser, language_name},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -20,6 +20,17 @@ pub enum DiffInlineUnit {
 }
 
 const MIN_INLINE_SIMILARITY: f32 = 0.25;
+const MAX_SCOPE_HEADER_CHARS: usize = 120;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EnclosingScope {
+    pub(crate) start_line: usize,
+    pub(crate) end_line: usize,
+    pub(crate) header_line: usize,
+    pub(crate) header: SharedString,
+    pub(crate) callable: bool,
+    reach: usize,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PresentationOptions {
@@ -101,6 +112,7 @@ pub(crate) struct FilePresentation {
     names: Vec<SharedString>,
     syntax: [SyntaxLineSpans; 2],
     inline: [SparseInlineSpans; 2],
+    enclosing: [Vec<EnclosingScope>; 2],
 }
 
 impl FilePresentation {
@@ -118,7 +130,7 @@ impl FilePresentation {
         let mut presentation = Self::default();
         let mut name_ixs = HashMap::<SharedString, u16>::new();
         for side in [DiffSide::Original, DiffSide::Modified] {
-            presentation.syntax[side as usize] = syntax_spans(
+            let (syntax, enclosing) = syntax_spans_and_scopes(
                 file,
                 side,
                 options.syntax_max_line_length,
@@ -126,11 +138,36 @@ impl FilePresentation {
                 &mut presentation.names,
                 &mut name_ixs,
             );
+            presentation.syntax[side as usize] = syntax;
+            presentation.enclosing[side as usize] = enclosing;
         }
         if let Some(unit) = options.inline_unit {
             presentation.inline = inline_changes(file, unit, options.inline_max_line_length);
         }
         presentation
+    }
+
+    pub(crate) fn enclosing_for_line(
+        &self,
+        side: DiffSide,
+        line_ix: usize,
+    ) -> Option<&EnclosingScope> {
+        let scopes = &self.enclosing[side as usize];
+        let started = scopes.partition_point(|scope| scope.start_line < line_ix);
+        let mut container = None;
+        for scope in scopes[..started].iter().rev() {
+            if scope.reach < line_ix {
+                break;
+            }
+            if scope.end_line < line_ix || scope.header_line >= line_ix {
+                continue;
+            }
+            if scope.callable {
+                return Some(scope);
+            }
+            container.get_or_insert(scope);
+        }
+        container
     }
 
     #[cfg(test)]
@@ -202,83 +239,260 @@ impl FilePresentation {
     }
 }
 
-fn syntax_spans(
+fn syntax_spans_and_scopes(
     file: &DiffFile,
     side: DiffSide,
     max_line_length: usize,
     parser: &mut Parser,
     names: &mut Vec<SharedString>,
     name_ixs: &mut HashMap<SharedString, u16>,
-) -> SyntaxLineSpans {
+) -> (SyntaxLineSpans, Vec<EnclosingScope>) {
     let lines = file.lines(side);
     if lines.is_empty() {
-        return SyntaxLineSpans::default();
+        return (SyntaxLineSpans::default(), Vec::new());
     }
     let language = match (file.language_override(), file.side_path(side)) {
-        (Some(language), _) => language.clone(),
-        (None, Some(path)) => detected_language(path),
-        (None, None) => return SyntaxLineSpans::default(),
+        (Some(language), _) => Some(language.clone()),
+        (None, Some(path)) => Some(detected_language(path)),
+        (None, None) => None,
     };
-    if language.as_str() == "text" || language_name(&language).as_str() == "text" {
-        return SyntaxLineSpans::default();
-    }
-    let mut per_line: Vec<Vec<(Range<u32>, u16)>> = (0..lines.len()).map(|_| Vec::new()).collect();
+    let use_ts = language
+        .as_ref()
+        .is_some_and(|lang| lang.as_str() != "text" && language_name(lang).as_str() != "text");
+    let mut per_line: Vec<Vec<(Range<u32>, u16)>> = if use_ts {
+        (0..lines.len()).map(|_| Vec::new()).collect()
+    } else {
+        Vec::new()
+    };
+    let mut scopes = Vec::new();
     let source = file.source(side);
-    let mut highlight_range = |range: Range<usize>| {
+    let mut process_range = |range: Range<usize>| {
         if range.is_empty() {
             return;
         }
-        let base = lines[range.start].source().start;
-        let text = &source[base..lines[range.end - 1].source().end];
         let hunk_lines = &lines[range.clone()];
-        highlight_with_parser(parser, &language, text, |capture, name| {
-            let capture = capture.start + base..capture.end + base;
-            let first = hunk_lines.partition_point(|line| line.source().end <= capture.start);
-            let mut interned = None;
-            for (offset, line) in hunk_lines[first..].iter().enumerate() {
-                let line_start = line.source().start;
-                if line_start >= capture.end {
-                    break;
-                }
-                if line.content_end() - line_start > max_line_length {
-                    continue;
-                }
-                let start = capture.start.max(line_start);
-                let end = capture.end.min(line.content_end());
-                if start < end
-                    && let Ok(rel_start) = u32::try_from(start - line_start)
-                    && let Ok(rel_end) = u32::try_from(end - line_start)
-                {
-                    let name_ix = match interned {
-                        Some(ix) => ix,
-                        None => {
-                            let ix = if let Some(&ix) = name_ixs.get(name) {
-                                ix
-                            } else {
-                                let Ok(ix) = u16::try_from(names.len()) else {
-                                    return;
-                                };
-                                names.push(name.clone());
-                                name_ixs.insert(name.clone(), ix);
-                                ix
-                            };
-                            interned = Some(ix);
-                            ix
+        if use_ts && let Some(language) = language.as_ref() {
+            let base = lines[range.start].source().start;
+            let text = &source[base..lines[range.end - 1].source().end];
+            let mut raw_scopes = Vec::<ScopeSpan>::new();
+            let parsed = highlight_and_scopes_with_parser(
+                parser,
+                language,
+                text,
+                |capture, name| {
+                    let capture = capture.start + base..capture.end + base;
+                    let first =
+                        hunk_lines.partition_point(|line| line.source().end <= capture.start);
+                    let mut interned = None;
+                    for (offset, line) in hunk_lines[first..].iter().enumerate() {
+                        let line_start = line.source().start;
+                        if line_start >= capture.end {
+                            break;
                         }
-                    };
-                    per_line[range.start + first + offset].push((rel_start..rel_end, name_ix));
+                        if line.content_end() - line_start > max_line_length {
+                            continue;
+                        }
+                        let start = capture.start.max(line_start);
+                        let end = capture.end.min(line.content_end());
+                        if start < end
+                            && let Ok(rel_start) = u32::try_from(start - line_start)
+                            && let Ok(rel_end) = u32::try_from(end - line_start)
+                        {
+                            let name_ix = match interned {
+                                Some(ix) => ix,
+                                None => {
+                                    let ix = if let Some(&ix) = name_ixs.get(name) {
+                                        ix
+                                    } else {
+                                        let Ok(ix) = u16::try_from(names.len()) else {
+                                            return;
+                                        };
+                                        names.push(name.clone());
+                                        name_ixs.insert(name.clone(), ix);
+                                        ix
+                                    };
+                                    interned = Some(ix);
+                                    ix
+                                }
+                            };
+                            per_line[range.start + first + offset]
+                                .push((rel_start..rel_end, name_ix));
+                        }
+                    }
+                },
+                &mut raw_scopes,
+            );
+            if parsed {
+                for span in raw_scopes {
+                    let start_byte = span.range.start + base;
+                    let end_byte = span.range.end.saturating_sub(1) + base;
+                    let header_byte = span.header_byte + base;
+                    let start_offset =
+                        hunk_lines.partition_point(|line| line.source().end <= start_byte);
+                    let end_offset =
+                        hunk_lines.partition_point(|line| line.source().end <= end_byte);
+                    let header_offset =
+                        hunk_lines.partition_point(|line| line.source().end <= header_byte);
+                    let start_line = range.start + start_offset;
+                    let end_line = (range.start + end_offset).min(range.end - 1);
+                    let header_line = (range.start + header_offset).clamp(start_line, end_line);
+                    if start_line < end_line
+                        && let Some(header) = format_scope_header(lines[header_line].text())
+                    {
+                        scopes.push(EnclosingScope {
+                            start_line,
+                            end_line,
+                            header_line,
+                            header,
+                            callable: span.callable,
+                            reach: end_line,
+                        });
+                    }
                 }
+                return;
             }
-        });
+        }
+        collect_fallback_scopes(lines, range, &mut scopes);
     };
     if file.hunks().is_empty() {
-        highlight_range(0..lines.len());
+        process_range(0..lines.len());
     } else {
         for hunk in file.hunks() {
-            highlight_range(hunk.lines(side));
+            process_range(hunk.lines(side));
         }
     }
-    SyntaxLineSpans::from_lines(per_line)
+    normalize_scopes(&mut scopes);
+    (SyntaxLineSpans::from_lines(per_line), scopes)
+}
+
+fn format_scope_header(raw: &str) -> Option<SharedString> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(trimmed.len().min(MAX_SCOPE_HEADER_CHARS));
+    let mut chars = 0usize;
+    let mut prev_ws = false;
+    for ch in trimmed.chars() {
+        if ch.is_whitespace() {
+            if !prev_ws {
+                if chars >= MAX_SCOPE_HEADER_CHARS {
+                    out.push('…');
+                    break;
+                }
+                out.push(' ');
+                chars += 1;
+                prev_ws = true;
+            }
+            continue;
+        }
+        prev_ws = false;
+        if chars >= MAX_SCOPE_HEADER_CHARS {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+        chars += 1;
+    }
+    (!out.is_empty()).then(|| SharedString::from(out))
+}
+
+fn fallback_scope_kind(line: &str) -> Option<bool> {
+    if line.is_empty() || line.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let callable_prefixes = [
+        "fn ",
+        "pub fn ",
+        "pub(crate) fn ",
+        "pub(super) fn ",
+        "async fn ",
+        "pub async fn ",
+        "func ",
+        "def ",
+        "async def ",
+        "function ",
+        "async function ",
+        "export function ",
+        "export async function ",
+        "export default function ",
+        "sub ",
+        "proc ",
+    ];
+    if callable_prefixes.iter().any(|p| line.starts_with(p)) {
+        return Some(true);
+    }
+    let container_prefixes = [
+        "impl ",
+        "impl<",
+        "trait ",
+        "pub trait ",
+        "struct ",
+        "pub struct ",
+        "enum ",
+        "pub enum ",
+        "mod ",
+        "pub mod ",
+        "export class ",
+        "abstract class ",
+        "interface ",
+        "export interface ",
+        "namespace ",
+    ];
+    if container_prefixes.iter().any(|p| line.starts_with(p)) {
+        return Some(false);
+    }
+    None
+}
+
+fn collect_fallback_scopes(
+    lines: &[SourceLine],
+    range: Range<usize>,
+    out: &mut Vec<EnclosingScope>,
+) {
+    let mut markers: Vec<(usize, bool, SharedString)> = Vec::new();
+    for (offset, line) in lines[range.clone()].iter().enumerate() {
+        let text = line.text();
+        if let Some(callable) = fallback_scope_kind(text)
+            && let Some(header) = format_scope_header(text)
+        {
+            markers.push((range.start + offset, callable, header));
+        }
+    }
+    for (ix, (start_line, callable, header)) in markers.iter().enumerate() {
+        let end_line = markers
+            .get(ix + 1)
+            .map_or(range.end.saturating_sub(1), |(next, _, _)| {
+                next.saturating_sub(1)
+            });
+        if *start_line < end_line {
+            out.push(EnclosingScope {
+                start_line: *start_line,
+                end_line,
+                header_line: *start_line,
+                header: header.clone(),
+                callable: *callable,
+                reach: end_line,
+            });
+        }
+    }
+}
+
+fn normalize_scopes(scopes: &mut Vec<EnclosingScope>) {
+    scopes.sort_by(|a, b| {
+        a.start_line
+            .cmp(&b.start_line)
+            .then_with(|| b.end_line.cmp(&a.end_line))
+            .then_with(|| b.callable.cmp(&a.callable))
+    });
+    scopes.dedup_by(|later, earlier| {
+        later.start_line == earlier.start_line && later.end_line == earlier.end_line
+    });
+    let mut reach = 0;
+    for scope in scopes.iter_mut() {
+        reach = reach.max(scope.end_line);
+        scope.reach = reach;
+    }
 }
 
 fn inline_changes(
@@ -556,5 +770,180 @@ mod tests {
             .collect();
         assert!(modified_names.contains(&"property"));
         assert!(modified_names.contains(&"number"));
+    }
+
+    fn scoped(path: &str, source: &str, from: &str, to: &str) -> FilePresentation {
+        let changed = source.replace(from, to);
+        let file = super::super::document::fixture::modified(path, source, &changed);
+        FilePresentation::prepare(&file, OPTIONS)
+    }
+
+    fn enclosing(presentation: &FilePresentation, line: usize) -> Option<(usize, bool, &str)> {
+        presentation
+            .enclosing_for_line(DiffSide::Modified, line)
+            .map(|scope| (scope.start_line, scope.callable, scope.header.as_ref()))
+    }
+
+    #[test]
+    fn a_wrapped_go_signature_is_headed_by_its_first_line() {
+        let source = concat!(
+            "package service\n",
+            "\n",
+            "func (r *RouteService) Update(\n",
+            "    ctx context.Context,\n",
+            ") (resultErr error) {\n",
+            "    if err != nil {\n",
+            "        return err\n",
+            "    }\n",
+            "    return nil\n",
+            "}\n",
+        );
+        let presentation = scoped("route.go", source, "return nil", "return resultErr");
+        assert_eq!(
+            enclosing(&presentation, 8),
+            Some((2, true, "func (r *RouteService) Update("))
+        );
+        assert_eq!(enclosing(&presentation, 2), None);
+    }
+
+    #[test]
+    fn a_rust_line_is_headed_by_its_function_or_else_its_impl() {
+        let source = concat!(
+            "struct Service {\n",
+            "    id: usize,\n",
+            "}\n",
+            "impl Service {\n",
+            "    const LIMIT: usize = 10;\n",
+            "    pub fn run(&self) {\n",
+            "        let x = 1;\n",
+            "        let y = x + 1;\n",
+            "    }\n",
+            "    const AFTER: usize = 1;\n",
+            "}\n",
+        );
+        let presentation = scoped("lib.rs", source, "x + 1", "x + 2");
+        assert_eq!(
+            enclosing(&presentation, 7),
+            Some((5, true, "pub fn run(&self) {"))
+        );
+        assert_eq!(
+            enclosing(&presentation, 4),
+            Some((3, false, "impl Service {"))
+        );
+        assert_eq!(
+            enclosing(&presentation, 9),
+            Some((3, false, "impl Service {"))
+        );
+    }
+
+    #[test]
+    fn a_typescript_arrow_function_is_headed_by_its_declaration() {
+        let source = concat!(
+            "export const handleClick = (id: string) => {\n",
+            "  const value = id.trim();\n",
+            "  return value;\n",
+            "};\n",
+        );
+        let presentation = scoped(
+            "app.ts",
+            source,
+            "return value;",
+            "return value.toUpperCase();",
+        );
+        assert_eq!(
+            enclosing(&presentation, 2),
+            Some((0, true, "export const handleClick = (id: string) => {"))
+        );
+    }
+
+    #[test]
+    fn a_file_without_a_grammar_falls_back_to_declaration_keywords() {
+        let source = concat!(
+            "func topLevel(a, b)\n",
+            "    step 1\n",
+            "    step 2\n",
+            "end\n",
+        );
+        let presentation = scoped("script.custom", source, "step 2", "step 3");
+        assert_eq!(
+            enclosing(&presentation, 2),
+            Some((0, true, "func topLevel(a, b)"))
+        );
+    }
+
+    #[test]
+    fn a_comment_in_a_file_without_a_grammar_is_not_a_header() {
+        let source = concat!("# database config\n", "host=localhost\n", "port=5432\n");
+        let presentation = scoped("app.conf", source, "5432", "5433");
+        assert_eq!(enclosing(&presentation, 2), None);
+    }
+
+    #[test]
+    fn top_level_python_code_has_no_header() {
+        let source = concat!(
+            "#!/usr/bin/env python3\n",
+            "LIMIT = 10\n",
+            "class Runner:\n",
+            "    def execute(self, x):\n",
+            "        return x + 1\n",
+            "RETRIES = 3\n",
+            "print(LIMIT)\n",
+        );
+        let presentation = scoped("app.py", source, "x + 1", "x + 2");
+        assert_eq!(enclosing(&presentation, 1), None);
+        assert_eq!(enclosing(&presentation, 5), None);
+        assert_eq!(enclosing(&presentation, 6), None);
+        assert_eq!(
+            enclosing(&presentation, 4),
+            Some((3, true, "def execute(self, x):"))
+        );
+    }
+
+    #[test]
+    fn an_annotated_java_method_is_headed_by_its_signature() {
+        let source = concat!(
+            "class Worker {\n",
+            "    @Override\n",
+            "    public void run() {\n",
+            "        int count = 1;\n",
+            "        count += 1;\n",
+            "    }\n",
+            "}\n",
+        );
+        let presentation = scoped("Worker.java", source, "count += 1;", "count += 2;");
+        assert_eq!(
+            enclosing(&presentation, 4),
+            Some((1, true, "public void run() {"))
+        );
+        assert_eq!(
+            enclosing(&presentation, 2),
+            Some((0, false, "class Worker {"))
+        );
+        assert_eq!(
+            enclosing(&presentation, 1),
+            Some((0, false, "class Worker {"))
+        );
+    }
+
+    #[test]
+    fn an_annotated_kotlin_function_is_headed_by_its_signature() {
+        let source = concat!(
+            "class Screen {\n",
+            "    @Composable\n",
+            "    fun Content() {\n",
+            "        println(1)\n",
+            "        println(2)\n",
+            "    }\n",
+            "}\n",
+        );
+        let presentation = scoped("Screen.kt", source, "println(2)", "println(3)");
+        assert_eq!(
+            enclosing(&presentation, 4),
+            Some((1, true, "fun Content() {"))
+        );
+        assert_eq!(
+            enclosing(&presentation, 2),
+            Some((0, false, "class Screen {"))
+        );
     }
 }

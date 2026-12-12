@@ -19,7 +19,7 @@ use super::pending::{DraftView, Drafts};
 use super::scope::ViewedState;
 use super::{
     ComposerTarget, DiscussionView, NoteView, OverviewColors, OverviewContext, OverviewFile,
-    build_overview_markers, nearest_unviewed, note_time,
+    build_overview_markers, build_overview_markers_scoped, nearest_unviewed, note_time,
 };
 
 #[rstest]
@@ -728,6 +728,90 @@ fn overview_markers_resolve_replies_and_ignore_general_or_offscreen_targets() {
     let empty_general =
         build_overview_markers(&general_ctx, [], [(&ComposerTarget::General, true)]);
     assert!(empty_general.is_empty());
+}
+
+#[test]
+fn overview_markers_outside_the_scope_are_left_out_except_find_hits() {
+    let path: SharedString = "src/lib.rs".into();
+    let colors = overview_colors();
+    let line = |line: usize| DiffLinePosition::new(path.clone(), DiffSide::Modified, line);
+    let thread = |id: &str, line: u32| {
+        discussion_with_id(
+            id,
+            Some(forge::Position {
+                new_path: Some("src/lib.rs".into()),
+                new_line: Some(line),
+                ..Default::default()
+            }),
+            false,
+        )
+    };
+
+    let mut decorations: Vec<DiffDecoration> = Vec::new();
+    let mut find_markers: Vec<DiffOverviewMarker> = Vec::new();
+    push_lines(
+        &mut decorations,
+        &mut find_markers,
+        &path,
+        DiffSide::Modified,
+        vec![50],
+        FindHitStyle::regular(gpui::yellow()),
+    );
+
+    let discussions = vec![thread("shown", 15), thread("hidden", 40)];
+    let mut by_file = HashMap::new();
+    by_file.insert(path.clone(), vec![0, 1]);
+    let mut drafts_by_file = HashMap::new();
+    drafts_by_file.insert(path.clone(), vec![0]);
+    let drafts = Drafts {
+        list: std::rc::Rc::new(vec![DraftView {
+            id: "dr1".into(),
+            body: "draft".into(),
+            reply_to: None,
+            placed: Some(line(41)),
+            path: Some(path.clone()),
+            status: None,
+            line_label: None,
+            context: None,
+            outdated: false,
+        }]),
+        by_file: drafts_by_file,
+        ..Drafts::default()
+    };
+    let failed = ComposerTarget::Line(line(42));
+    let sending = ComposerTarget::Line(line(16));
+    let hidden_reply = ComposerTarget::Reply("hidden".into());
+    let composer = ComposerTarget::Line(line(43));
+
+    let ctx = OverviewContext {
+        discussions: &discussions,
+        by_file: &by_file,
+        drafts: &drafts,
+        composer: Some(&composer),
+        find_markers: &find_markers,
+        single_commit: false,
+        colors: &colors,
+    };
+    let markers = build_overview_markers_scoped(
+        &ctx,
+        [OverviewFile {
+            path: &path,
+            viewed: None,
+        }],
+        [(&failed, true), (&sending, false), (&hidden_reply, true)],
+        |position| position.line() < 40,
+    );
+
+    let mut lines: Vec<usize> = markers
+        .items()
+        .iter()
+        .filter_map(|marker| match marker.target() {
+            DiffOverviewTarget::Line(position) => Some(position.line()),
+            _ => None,
+        })
+        .collect();
+    lines.sort_unstable();
+    assert_eq!(lines, [15, 16, 50]);
 }
 
 #[test]

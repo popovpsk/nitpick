@@ -13,6 +13,14 @@ const MAX_INJECTION_RANGES: usize = 4096;
 const MAX_INJECTION_BYTES: usize = 512 * 1024;
 const MAX_INJECTION_LANGUAGE_BYTES: usize = 64;
 const MAX_NON_COMBINED_INJECTION_PARSES: usize = 512;
+const MAX_SCOPE_DEPTH: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ScopeSpan {
+    pub(crate) range: Range<usize>,
+    pub(crate) header_byte: usize,
+    pub(crate) callable: bool,
+}
 
 pub fn language_name(name: &str) -> SharedString {
     let name = name.to_lowercase();
@@ -206,22 +214,24 @@ pub fn highlight_with(
         return;
     };
     let mut parser = Parser::new();
-    highlight_tree(&compiled, text, None, 0, &mut parser, &mut sink);
+    highlight_tree(&compiled, text, None, 0, &mut parser, &mut sink, None);
 }
 
-pub(crate) fn highlight_with_parser(
+pub(crate) fn highlight_and_scopes_with_parser(
     parser: &mut Parser,
     language: &str,
     text: &str,
     mut sink: impl FnMut(Range<usize>, &SharedString),
-) {
+    scopes: &mut Vec<ScopeSpan>,
+) -> bool {
     if text.is_empty() {
-        return;
+        return false;
     }
     let Some(compiled) = resolve_compiled(language) else {
-        return;
+        return false;
     };
-    highlight_tree(&compiled, text, None, 0, parser, &mut sink);
+    highlight_tree(&compiled, text, None, 0, parser, &mut sink, Some(scopes));
+    true
 }
 
 fn highlight_tree(
@@ -231,6 +241,7 @@ fn highlight_tree(
     depth: u8,
     parser: &mut Parser,
     sink: &mut dyn FnMut(Range<usize>, &SharedString),
+    mut scopes: Option<&mut Vec<ScopeSpan>>,
 ) {
     if parser.set_language(&compiled.language).is_err() {
         return;
@@ -248,6 +259,12 @@ fn highlight_tree(
     let Some(tree) = parser.parse(text.as_bytes(), None) else {
         return;
     };
+
+    if let Some(scopes) = scopes.as_deref_mut()
+        && compiled.canonical_name.as_ref() != "markdown_inline"
+    {
+        collect_scopes(tree.root_node(), text.len(), scopes);
+    }
 
     if let Some(query) = &compiled.highlights_query {
         let mut cursor = QueryCursor::new();
@@ -285,7 +302,147 @@ fn highlight_tree(
     drop(tree);
 
     for (injected, ranges) in batches {
-        highlight_tree(&injected, text, Some(&ranges), depth + 1, parser, sink);
+        highlight_tree(
+            &injected,
+            text,
+            Some(&ranges),
+            depth + 1,
+            parser,
+            sink,
+            scopes.as_deref_mut(),
+        );
+    }
+}
+
+fn scope_kind(node: tree_sitter::Node<'_>) -> Option<bool> {
+    match node.kind() {
+        "function_declaration"
+        | "function_definition"
+        | "function_item"
+        | "method_declaration"
+        | "method_definition"
+        | "method_elem"
+        | "constructor_declaration"
+        | "function_signature_item"
+        | "generator_function_declaration"
+        | "func_declaration"
+        | "singleton_method"
+        | "method"
+        | "proc_declaration"
+        | "fn_decl"
+        | "init_declaration"
+        | "create_function" => Some(true),
+        "variable_declarator" | "pair" | "public_field_definition" | "field_definition" => {
+            let value = node.child_by_field_name("value").or_else(|| {
+                let last = u32::try_from(node.named_child_count().checked_sub(1)?).ok()?;
+                node.named_child(last)
+            })?;
+            matches!(
+                value.kind(),
+                "arrow_function" | "function_expression" | "function" | "generator_function"
+            )
+            .then_some(true)
+        }
+        "section" => node
+            .named_child(0)
+            .is_some_and(|child| matches!(child.kind(), "atx_heading" | "setext_heading"))
+            .then_some(false),
+        "impl_item"
+        | "trait_item"
+        | "struct_item"
+        | "enum_item"
+        | "mod_item"
+        | "class_declaration"
+        | "class_definition"
+        | "abstract_class_declaration"
+        | "interface_declaration"
+        | "type_declaration"
+        | "type_alias_declaration"
+        | "enum_declaration"
+        | "record_declaration"
+        | "struct_declaration"
+        | "object_declaration"
+        | "protocol_declaration"
+        | "extension_declaration"
+        | "trait_declaration"
+        | "struct_specifier"
+        | "class_specifier"
+        | "enum_specifier"
+        | "namespace_definition"
+        | "namespace_declaration"
+        | "class"
+        | "module"
+        | "table"
+        | "table_array_element"
+        | "create_table"
+        | "create_view"
+        | "rule_set"
+        | "media_statement"
+        | "keyframes_statement" => Some(false),
+        _ => None,
+    }
+}
+
+fn scope_header_byte(node: tree_sitter::Node<'_>) -> usize {
+    if let Some(name) = node.child_by_field_name("name") {
+        return name.start_byte();
+    }
+    if let Some(decl) = node.child_by_field_name("declarator") {
+        return decl.start_byte();
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if !matches!(
+            child.kind(),
+            "modifiers"
+                | "annotation"
+                | "marker_annotation"
+                | "decorator"
+                | "attribute_list"
+                | "attribute_item"
+                | "attribute_group"
+                | "attributes"
+                | "visibility_modifier"
+                | "comment"
+                | "line_comment"
+                | "block_comment"
+        ) {
+            return child.start_byte();
+        }
+    }
+    node.start_byte()
+}
+
+fn collect_scopes(root: tree_sitter::Node<'_>, text_len: usize, out: &mut Vec<ScopeSpan>) {
+    let mut cursor = root.walk();
+    let mut depth = 0usize;
+    loop {
+        let node = cursor.node();
+        if depth > 0
+            && node.is_named()
+            && node.start_position().row < node.end_position().row
+            && let Some(callable) = scope_kind(node)
+        {
+            let range = node.start_byte()..node.end_byte();
+            if range.start < range.end && range.end <= text_len {
+                let header_byte = scope_header_byte(node).clamp(range.start, range.end - 1);
+                out.push(ScopeSpan {
+                    range,
+                    header_byte,
+                    callable,
+                });
+            }
+        }
+        if depth < MAX_SCOPE_DEPTH && cursor.goto_first_child() {
+            depth += 1;
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if depth == 0 || !cursor.goto_parent() {
+                return;
+            }
+            depth -= 1;
+        }
     }
 }
 

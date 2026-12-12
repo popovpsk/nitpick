@@ -19,9 +19,7 @@ pub use feed::{CollapseAnchor, FeedFocus, FeedItem, FeedViewport, HeaderRect, St
 pub use fuzzy::{FuzzyMatch, Ranked, fuzzy_match, highlight_ranges, rank};
 pub use hidden::{HideRules, RuleError};
 pub use language::language_override;
-pub use line_map::{
-    Change, LineKind, LineMap, Side, Span, file_spans, line_maps, new_side_line, sub_patch,
-};
+pub use line_map::{Change, LineKind, LineMap, Side, Span, file_spans, line_maps, new_side_line};
 pub use moved::{MovedBlock, MovedSpan};
 pub use svg::{SvgError, check_svg, svg_canvas};
 pub use timestamp::parse_timestamp;

@@ -442,6 +442,15 @@ pub(super) fn remap_layout(layout: &Layout, old: &[ReviewFile], new: &[ReviewFil
     }
 }
 
+pub(super) fn section_title(section: &Section) -> String {
+    let s = tr();
+    match section.key {
+        SectionKey::Block(_) => block_title(section.number, section.title.as_deref()),
+        SectionKey::Deleted => s.overview_deleted.to_string(),
+        SectionKey::Rest => s.overview_rest.to_string(),
+    }
+}
+
 impl ReviewView {
     pub(super) fn load_overview(&mut self, cx: &mut Context<Self>) {
         let Some(db) = crate::db::db(cx) else {
@@ -1117,18 +1126,14 @@ impl ReviewView {
     pub(super) fn heading(&self, section: usize) -> Option<BlockHeading> {
         let section = self.overview.sections.get(section)?;
         let s = tr();
-        let (number, title, label) = match section.key {
+        let title = section_title(section);
+        let (number, label) = match section.key {
             SectionKey::Block(_) => (
                 Some(SharedString::from(section.number.to_string())),
-                block_title(section.number, section.title.as_deref()),
                 depth_label(section.depth),
             ),
-            SectionKey::Deleted => (
-                None,
-                s.overview_deleted.to_string(),
-                s.overview_deleted.clone(),
-            ),
-            SectionKey::Rest => (None, s.overview_rest.to_string(), s.overview_rest.clone()),
+            SectionKey::Deleted => (None, s.overview_deleted.clone()),
+            SectionKey::Rest => (None, s.overview_rest.clone()),
         };
         let (added, removed) = changed_labels(section.added, section.removed);
         let impacts = impact_tags(&section.impacts, &self.overview.styles);

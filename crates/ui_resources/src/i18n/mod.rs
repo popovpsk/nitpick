@@ -607,6 +607,17 @@ pub struct Strings {
     pub diff_added_line_t: SharedString,
     pub diff_source_line_t: SharedString,
     pub diff_no_newline: SharedString,
+    pub diff_hidden_lines_t: SharedString,
+    pub diff_expand_hidden_lines_t: SharedString,
+    pub diff_hidden_outside_group_t: SharedString,
+    pub diff_hidden_viewed_t: SharedString,
+    pub diff_hidden_other_changes_t: SharedString,
+    pub diff_muted_other_group_t: SharedString,
+    pub diff_muted_other_group: SharedString,
+    pub diff_muted_viewed: SharedString,
+    pub diff_enclosing_reveal_t: SharedString,
+    pub diff_enclosing_jump_t: SharedString,
+    pub collapse_expanded_context: SharedString,
 }
 
 fn fill(template: &str, args: &[&str]) -> String {
@@ -913,6 +924,38 @@ impl Strings {
         plural(&self.diff_expand_lines_t, count as u64)
     }
 
+    pub fn diff_hidden_lines(&self, count: usize) -> String {
+        plural(&self.diff_hidden_lines_t, count as u64)
+    }
+
+    pub fn diff_expand_hidden_lines(&self, count: usize) -> String {
+        plural(&self.diff_expand_hidden_lines_t, count as u64)
+    }
+
+    pub fn diff_hidden_outside_group(&self, count: usize) -> String {
+        plural(&self.diff_hidden_outside_group_t, count as u64)
+    }
+
+    pub fn diff_hidden_viewed(&self, count: usize) -> String {
+        plural(&self.diff_hidden_viewed_t, count as u64)
+    }
+
+    pub fn diff_hidden_other_changes(&self, count: usize) -> String {
+        plural(&self.diff_hidden_other_changes_t, count as u64)
+    }
+
+    pub fn diff_muted_other_group_named(&self, group: &str) -> String {
+        fill(&self.diff_muted_other_group_t, &[group])
+    }
+
+    pub fn diff_enclosing_reveal(&self, line: usize) -> String {
+        fill(&self.diff_enclosing_reveal_t, &[&line.to_string()])
+    }
+
+    pub fn diff_enclosing_jump(&self, line: usize) -> String {
+        fill(&self.diff_enclosing_jump_t, &[&line.to_string()])
+    }
+
     pub fn diff_expand_file(&self, name: &str) -> String {
         fill(&self.diff_expand_file_t, &[name])
     }
@@ -1151,6 +1194,9 @@ mod tests {
                 &s.diff_viewer_t,
                 &s.diff_expand_file_t,
                 &s.diff_collapse_file_t,
+                &s.diff_muted_other_group_t,
+                &s.diff_enclosing_reveal_t,
+                &s.diff_enclosing_jump_t,
             ] {
                 assert_eq!(template.matches("{}").count(), 1, "{lang:?}: {template}");
             }
@@ -1170,6 +1216,11 @@ mod tests {
                 &s.diff_expand_above_t,
                 &s.diff_unchanged_lines_t,
                 &s.diff_expand_lines_t,
+                &s.diff_hidden_lines_t,
+                &s.diff_expand_hidden_lines_t,
+                &s.diff_hidden_outside_group_t,
+                &s.diff_hidden_viewed_t,
+                &s.diff_hidden_other_changes_t,
             ] {
                 let forms: Vec<&str> = template.split('|').collect();
                 assert!(matches!(forms.len(), 2 | 3), "{lang:?}: {template}");
@@ -1203,6 +1254,11 @@ mod tests {
             &en.diff_expand_above_t,
             &en.diff_unchanged_lines_t,
             &en.diff_expand_lines_t,
+            &en.diff_hidden_lines_t,
+            &en.diff_expand_hidden_lines_t,
+            &en.diff_hidden_outside_group_t,
+            &en.diff_hidden_viewed_t,
+            &en.diff_hidden_other_changes_t,
         ] {
             assert_eq!(template.split('|').count(), 2, "En: {template}");
         }
@@ -1212,6 +1268,11 @@ mod tests {
             &ru.diff_expand_above_t,
             &ru.diff_unchanged_lines_t,
             &ru.diff_expand_lines_t,
+            &ru.diff_hidden_lines_t,
+            &ru.diff_expand_hidden_lines_t,
+            &ru.diff_hidden_outside_group_t,
+            &ru.diff_hidden_viewed_t,
+            &ru.diff_hidden_other_changes_t,
         ] {
             assert_eq!(template.split('|').count(), 3, "Ru: {template}");
         }

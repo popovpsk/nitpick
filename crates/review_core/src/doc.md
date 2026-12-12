@@ -36,10 +36,7 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   `new_line_for_old(old)` → the new number of an unchanged old line (none for a removed one);
   `LineMap::run_keys()` → each run's content key (FNV-1a of its `-`/`+` lines without a
   trailing `\r`, so CRLF and LF versions share it, plus
-  `-n`, the count of earlier runs with the same content, so repeats differ); `sub_patch(section,
-  runs, context)` → the section cut down to some runs with up to `context` unchanged lines
-  around each, never crossing into another run, hunk headers rewritten with the real line
-  numbers; linear in the section: context grows only from a kept run's edges;
+  `-n`, the count of earlier runs with the same content, so repeats differ);
   `LineMap::changes()` → each run of changed lines (`Change`: its first line, an anchor
   up to two context lines above it within the hunk, else the first line, and its extent on
   each side as a `Span`: the removed and the added lines, a zero-length span being the point

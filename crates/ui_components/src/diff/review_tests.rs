@@ -3,11 +3,13 @@ use std::collections::HashSet;
 use gpui::SharedString;
 
 use super::{
-    DiffFile, DiffLinePosition, DiffLineRange, DiffMode, DiffSide,
+    DiffFile, DiffFileScope, DiffLinePosition, DiffLineRange, DiffMode, DiffScopeKind, DiffSide,
     document::fixture,
     state::{
-        DisplayRow, FoldExpansion, SelectedLines, clip_diff_range, expand_fold_range, file_ixs,
-        project_rows_for, range_between, selected_span_for, splice_bounds,
+        DisplayRow, FoldExpansion, RowChange, SelectedLines, changed_groups, clip_diff_range,
+        enclosing_reveal_range, expand_fold_range, expand_line_range, file_ixs,
+        is_line_in_scope_in_files, is_range_in_scope_in_files, project_rows_for,
+        project_rows_for_scoped, range_between, selected_span_for, splice_bounds,
     },
 };
 
@@ -183,4 +185,201 @@ fn clip_diff_range_range_between_and_selected_span_cover_single_and_cross_side_r
         ),
         None
     );
+}
+
+#[test]
+fn scoped_projection_folds_other_runs_and_mutes_them_when_expanded() {
+    let original = (1..=60)
+        .map(|line| format!("line {line}\n"))
+        .collect::<String>();
+    let modified = original
+        .replace("line 5\n", "changed 5\n")
+        .replace("line 30\n", "changed 30\n")
+        .replace("line 55\n", "changed 55\n");
+    let files = [fixture::modified("scoped.txt", &original, &modified)];
+    let ixs = file_ixs(&files);
+    assert_eq!(files[0].change_runs().len(), 3);
+
+    let scope = DiffFileScope::new(vec![1], DiffScopeKind::OtherGroup);
+    let scopes = [Some(scope.clone())];
+    let collapsed = HashSet::new();
+    let mut expanded = vec![Vec::new()];
+
+    let rows = project_rows_for_scoped(
+        &files,
+        &scopes,
+        DiffMode::Split,
+        None,
+        2,
+        &collapsed,
+        &expanded,
+    );
+    let folds: Vec<_> = rows.iter().filter_map(DisplayRow::fold_pairs).collect();
+    assert_eq!(folds, [0..26, 33..60]);
+    assert_eq!(scope.count_hidden_runs_in(&files[0], folds[0].clone()), 1);
+    assert_eq!(scope.count_hidden_runs_in(&files[0], folds[1].clone()), 1);
+    assert_eq!(changed_groups(&rows).len(), 1);
+
+    assert!(!is_line_in_scope_in_files(
+        &files,
+        &ixs,
+        &scopes,
+        &DiffLinePosition::new("scoped.txt", DiffSide::Modified, 5),
+    ));
+    assert!(is_line_in_scope_in_files(
+        &files,
+        &ixs,
+        &scopes,
+        &DiffLinePosition::new("scoped.txt", DiffSide::Modified, 20),
+    ));
+    assert!(is_line_in_scope_in_files(
+        &files,
+        &ixs,
+        &scopes,
+        &DiffLinePosition::new("scoped.txt", DiffSide::Modified, 30),
+    ));
+
+    expanded[0].push(0..26);
+    for mode in [DiffMode::Split, DiffMode::Unified] {
+        let rows =
+            project_rows_for_scoped(&files, &scopes, mode, Some(3), 2, &collapsed, &expanded);
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            DisplayRow::Code {
+                change: RowChange::Muted,
+                ..
+            }
+        )));
+        assert_eq!(changed_groups(&rows).len(), 1);
+    }
+}
+
+#[test]
+fn scoped_context_stops_before_adjacent_out_of_scope_run() {
+    let original = (1..=20)
+        .map(|line| format!("line {line}\n"))
+        .collect::<String>();
+    let modified = original
+        .replace("line 8\n", "other 8\n")
+        .replace("line 11\n", "active 11\n");
+    let files = [fixture::modified("close.txt", &original, &modified)];
+    let scopes = [Some(DiffFileScope::new(vec![1], DiffScopeKind::OtherGroup))];
+    let collapsed = HashSet::new();
+    let expanded = vec![Vec::new()];
+
+    let rows = project_rows_for_scoped(
+        &files,
+        &scopes,
+        DiffMode::Split,
+        Some(3),
+        2,
+        &collapsed,
+        &expanded,
+    );
+    assert!(!rows.iter().any(|row| matches!(
+        row,
+        DisplayRow::Code {
+            change: RowChange::Muted,
+            ..
+        }
+    )));
+    let folds: Vec<_> = rows.iter().filter_map(DisplayRow::fold_pairs).collect();
+    assert_eq!(folds[0], 0..8);
+}
+
+#[test]
+fn multi_hunk_scoped_projection_skips_hunks_with_no_in_scope_runs() {
+    let files = DiffFile::parse(
+        "--- a/big.txt\n+++ b/big.txt\n@@ -10,3 +10,3 @@\n a\n-b\n+B\n c\n@@ -90,3 +90,3 @@\n x\n-y\n+Y\n z\n",
+    )
+    .unwrap();
+    let scopes = [Some(DiffFileScope::new(vec![1], DiffScopeKind::OtherGroup))];
+    let collapsed = HashSet::new();
+    let expanded = vec![Vec::new()];
+
+    let rows = project_rows_for_scoped(
+        &files,
+        &scopes,
+        DiffMode::Split,
+        Some(3),
+        2,
+        &collapsed,
+        &expanded,
+    );
+    let hunks: Vec<_> = rows
+        .iter()
+        .filter_map(|row| match row {
+            DisplayRow::Hunk { hunk, .. } => Some(*hunk),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hunks, [1]);
+    assert_eq!(changed_groups(&rows).len(), 1);
+
+    let ixs = file_ixs(&files);
+    assert!(!is_line_in_scope_in_files(
+        &files,
+        &ixs,
+        &scopes,
+        &DiffLinePosition::new("big.txt", DiffSide::Modified, 10),
+    ));
+    assert!(!is_range_in_scope_in_files(
+        &files,
+        &ixs,
+        &scopes,
+        &DiffLineRange::new("big.txt", DiffSide::Modified, 10, 12),
+    ));
+    assert!(is_line_in_scope_in_files(
+        &files,
+        &ixs,
+        &scopes,
+        &DiffLinePosition::new("big.txt", DiffSide::Modified, 90),
+    ));
+    assert!(is_range_in_scope_in_files(
+        &files,
+        &ixs,
+        &scopes,
+        &DiffLineRange::new("big.txt", DiffSide::Modified, 90, 92),
+    ));
+}
+
+#[test]
+fn expand_line_and_enclosing_reveal_bound_large_folds() {
+    assert_eq!(expand_line_range(0..35, 10, 20), 0..35);
+    assert_eq!(expand_line_range(0..200, 100, 20), 80..121);
+    assert_eq!(expand_line_range(10..200, 15, 20), 10..36);
+    assert_eq!(expand_line_range(10..200, 195, 20), 175..200);
+
+    assert_eq!(enclosing_reveal_range(20..100, 10), None);
+    assert_eq!(enclosing_reveal_range(20..100, 75), Some((75..100, false)));
+    assert_eq!(enclosing_reveal_range(20..200, 30), Some((30..40, true)));
+}
+
+#[test]
+fn a_scoped_fold_counts_the_rows_it_hides() {
+    let original = (1..=60)
+        .map(|line| format!("line {line}\n"))
+        .collect::<String>();
+    let modified = original
+        .replace("line 5\n", "other 5\n")
+        .replace("line 30\n", "active 30\n");
+    let files = [fixture::modified("scoped.txt", &original, &modified)];
+    let scopes = [Some(DiffFileScope::new(vec![1], DiffScopeKind::OtherGroup))];
+    let collapsed = HashSet::new();
+    let expanded = vec![Vec::new()];
+    let fold_lines = |mode: DiffMode| {
+        project_rows_for_scoped(&files, &scopes, mode, Some(3), 2, &collapsed, &expanded)
+            .iter()
+            .filter(|row| row.fold_pairs().is_some())
+            .map(DisplayRow::fold_lines)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(fold_lines(DiffMode::Split), [26, 27]);
+    assert_eq!(fold_lines(DiffMode::Unified), [27, 27]);
+
+    let scope = scopes[0].as_ref().unwrap();
+    assert_eq!(scope.count_hidden_runs_in(&files[0], 0..26), 1);
+    assert_eq!(scope.count_hidden_runs_in(&files[0], 26..33), 0);
+    assert_eq!(scope.count_hidden_runs_in(&files[0], 0..60), 1);
+    assert_eq!(scope.count_hidden_runs_in(&files[0], 5..26), 0);
 }

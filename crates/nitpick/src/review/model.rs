@@ -140,8 +140,6 @@ impl ReviewFile {
     }
 }
 
-type PartCache = ((usize, Vec<usize>), DiffFile);
-
 pub struct LoadedReview {
     pub base_sha: String,
     pub head_sha: String,
@@ -158,7 +156,6 @@ pub struct LoadedReview {
     pub patch: Arc<String>,
     pub moved: Option<Vec<MovedBlock>>,
     parsed: RefCell<Option<(usize, DiffFile)>>,
-    parsed_runs: RefCell<Option<PartCache>>,
 }
 
 impl LoadedReview {
@@ -178,23 +175,6 @@ impl LoadedReview {
             .inspect_err(|err| log::warn!("{}: {err:#}", file.path))
             .ok()?;
         *self.parsed.borrow_mut() = Some((ix, diff.clone()));
-        Some(diff)
-    }
-
-    pub fn diff_file_runs(&self, ix: usize, runs: &[usize], context: u32) -> Option<DiffFile> {
-        if let Some(((cached, kept), diff)) = self.parsed_runs.borrow().as_ref()
-            && *cached == ix
-            && kept == runs
-        {
-            return Some(diff.clone());
-        }
-        let file = self.files.get(ix)?;
-        let section = self.patch.get(file.patch.clone())?;
-        let cut = review_core::sub_patch(section, runs, context);
-        let diff = parse_file(&cut)
-            .inspect_err(|err| log::warn!("{} (part): {err:#}", file.path))
-            .ok()?;
-        *self.parsed_runs.borrow_mut() = Some(((ix, runs.to_vec()), diff.clone()));
         Some(diff)
     }
 
@@ -393,7 +373,6 @@ fn build_range(
         patch: Arc::new(patch),
         moved,
         parsed: RefCell::new(None),
-        parsed_runs: RefCell::new(None),
     })
 }
 

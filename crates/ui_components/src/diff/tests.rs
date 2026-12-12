@@ -7,9 +7,9 @@ use super::{
     document::fixture,
     scoped_id,
     state::{
-        DisplayRow, FoldExpansion, changed_groups, decode_key, encode_key, expand_fold_range,
-        file_ixs, has_line_in_files, max_line_digits, project_rows_for, source_row_for,
-        source_rows,
+        DisplayRow, FoldExpansion, RowChange, changed_groups, decode_key, encode_key,
+        expand_fold_range, file_ixs, has_line_in_files, max_line_digits, project_rows_for,
+        source_row_for, source_rows,
     },
 };
 
@@ -28,14 +28,19 @@ fn context_document() -> DiffFile {
 #[test]
 fn display_row_fits_within_24_bytes() {
     assert!(std::mem::size_of::<DisplayRow>() <= 24);
-    let code = DisplayRow::code(3, Some(0), Some(42), true);
+    let code = DisplayRow::code(3, Some(0), Some(42), RowChange::Changed);
     assert_eq!(code.file(), 3);
     assert_eq!(code.original(), Some(0));
     assert_eq!(code.modified(), Some(42));
-    assert_eq!(DisplayRow::code(1, None, None, false).original(), None);
-    let fold = DisplayRow::fold(2, 4..19);
+    assert_eq!(
+        DisplayRow::code(1, None, None, RowChange::Unchanged).original(),
+        None
+    );
+    let fold = DisplayRow::fold(2, 4..19, 17);
     assert_eq!(fold.file(), 2);
     assert_eq!(fold.fold_pairs(), Some(4..19));
+    assert_eq!(fold.fold_lines(), 17);
+    assert_eq!(code.fold_lines(), 0);
     assert_eq!(DisplayRow::file_row(5).file(), 5);
     assert_eq!(DisplayRow::notice_row(6).file(), 6);
     assert_eq!(DisplayRow::hunk(7, 8).file(), 7);
@@ -54,7 +59,10 @@ fn unified_and_split_projection_order_deletions_before_additions() {
     let unified_changes = unified
         .iter()
         .filter_map(|row| match row {
-            DisplayRow::Code { changed: true, .. } => Some((row.original(), row.modified())),
+            DisplayRow::Code {
+                change: RowChange::Changed,
+                ..
+            } => Some((row.original(), row.modified())),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -73,7 +81,10 @@ fn unified_and_split_projection_order_deletions_before_additions() {
     let split_changes = split
         .iter()
         .filter_map(|row| match row {
-            DisplayRow::Code { changed: true, .. } => Some((row.original(), row.modified())),
+            DisplayRow::Code {
+                change: RowChange::Changed,
+                ..
+            } => Some((row.original(), row.modified())),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -133,7 +144,13 @@ fn context_folds_and_source_rows_map_lines_and_expansions() {
         after_expand.get(1).map(|row| (
             row.original(),
             row.modified(),
-            matches!(row, DisplayRow::Code { changed: false, .. })
+            matches!(
+                row,
+                DisplayRow::Code {
+                    change: RowChange::Unchanged,
+                    ..
+                }
+            )
         )),
         Some((Some(0), Some(0), true))
     );

@@ -17,15 +17,14 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - `mod.rs` — `ReviewView`: loading (`load_review`), installing results, viewed marks and their
   save, tree selection and collapse state, file navigation, pull, discussions and the comment
   composer, pre-indexed diff caches (`annotations`, `diff_decorations`, `gutter_cache`,
-  `overview_cache` via `sync_overview_markers` and `build_overview_markers`);
+  `overview_cache` via `sync_overview_markers` and `build_overview_markers_scoped`);
   actions and key bindings.
 - `model.rs` — `ReviewSource`, `LoadedReview`, `ReviewFile` (with both blob ids), `build` (the range's commits,
   optionally narrowed to one of them; changed files + full context patch, kept as text with
   each file's section (`review_core::file_spans`); line maps (plus the shown patch's map
   with "ignore whitespace"), fingerprints, tree), `LoadedReview::diff_file` (parses one
   file's section into a `DiffFile` with `review_core::language_override` applied),
-  `LoadedReview::diff_file_runs` (the same for a part of the file: only some of its runs, cut
-  by `review_core::sub_patch`), `ReviewFile::run_keys` (each run's content key),
+  `ReviewFile::run_keys` (each run's content key),
   `MrContext` / `MrRefs`, `forge_remote` / `ForgeRemote`, `resolve_mr_refs`,
   `comparison_for_mr`.
 - `model_grammars.rs` — `register_highlight_queries`: highlight queries registered into
@@ -62,7 +61,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - `feed.rs` — continuous all-files diff mode (`FeedState`, `FeedEntry`, `PendingScroll`,
   `render_feed_header`, `render_sticky_header`): parses the active review's visible files (or
   the active block's files and runs in block mode) on GPUI's background executor into one
-  multi-file `DiffState`, renders per-file headers flush inside `Diff`'s header row plus an
+  multi-file `DiffState`, keeping the files it already parsed for this review, renders per-file
+  headers flush inside `Diff`'s header row plus an
   opaque pinned sticky header overlay inside `Diff`'s inner frame (inset on the right by
   `SCROLLBAR_TRACK_WIDTH`, the width `Diff` pins on its scrollbar, so it lines up with
   `render_file_header`) that slides
@@ -200,9 +200,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   (`viewed_state` / `files_viewed`, `ViewedState`, `scope_state`, `entry_viewed`), marking a
   file or some of its runs (`mark`, `plan_marks`, `toggle_scope_viewed`,
   `toggle_current_viewed`), what the user unmarked by hand (`kept_keys`, `is_kept_unviewed`),
-  which runs the diff shows (`wanted_runs`, `install_content`,
-  `sync_scope`, `shown_changes`), the "Whole file" and "Unviewed" toggles, widening
-  the view for a line it does not show (`widen_for`, `reveal_line`) and the tree's partly
+  which runs the diff shows (`wanted_runs`, `build_file_scope`, `diff_scope_for`,
+  `install_content`, `sync_scope`, `shown_changes`), the "Whole file" and "Unviewed" toggles,
+  widening the view for an out-of-scope change (`widen_for`, `reveal_line`) and the tree's partly
   viewed dot.
 - `scope_tests.rs` — marking blocks and files and what stays viewed after a new version,
   run states, the runs a view shows.
@@ -239,24 +239,29 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 ## Spec
 
 - Diff content: `install_content` is the one place a file's diff goes into the `DiffState`:
-  the review's own file (`diff_file`, parsed on the UI thread when it is shown), or a part of
-  it, only some runs with `SCOPE_CONTEXT` (3) lines of context around each
-  (`diff_file_runs`), when the view is scoped (`shown_runs`): to the current block's runs in
-  block mode unless "Whole file" is on, and to the runs not viewed yet when "Unviewed"
-  is on; both intersect, and a scope that holds every run is the whole file. The part keeps
-  the file's real line numbers, so threads, drafts, the composer, blame, links and find use
-  the review's coordinates unchanged; a line outside the part is not in the `DiffState`
-  (`has_line`), and revealing one (a thread, a draft, the composer, a `diff:` link, a find hit)
-  turns "Unviewed" off first and, when the line is still not shown, "Whole file" on
-  (`widen_for`). A part whose cut fails to parse shows the whole file (`shown_runs` stays
-  unset). Change navigation walks the shown runs (`shown_changes`).
+  always the review's full `DiffFile` (`diff_file`, cached on `LoadedReview`), paired with an
+  optional `DiffFileScope` (`diff_scope_for`, passed through `set_files_with_scopes`) when the
+  view is scoped (`shown_runs`): to the current block's runs in block mode unless "Whole file"
+  is on, and to the runs not viewed yet when "Unviewed" is on; both intersect, and a scope that
+  holds every run is unscoped (`None`). The scope names runs by their index in
+  `ReviewFile::changes`, so a file whose `DiffFile::change_run_count` differs is shown whole
+  (`shown_runs` unset, the feed entry's `runs` dropped) rather than with the wrong runs lit.
+  Scoped files fold around in-scope runs with 3 lines of
+  context and let the user expand folds step-wise in place, rendering any revealed out-of-scope
+  run muted with its source group or viewed reason in a tooltip while keeping full-file syntax
+  highlighting (including Vue `<script>`). The diff toolbar offers a "Collapse expanded context"
+  button whenever `has_expanded_folds` is true. Because `DiffState` holds the full file,
+  threads, drafts, the composer, blame, links and find share the review's coordinates;
+  `is_line_in_scope` distinguishes out-of-scope change runs (so revealing one via a thread,
+  draft, composer, `diff:` link or find hit widens "Unviewed" first and then "Whole file" via
+  `widen_for`, while unchanged lines simply unfold in place, and moved-code markers stay
+  in-scope). Change navigation walks the shown runs (`shown_changes`).
   The scope is computed when a file or block is opened, when a toggle changes and when the
   blocks themselves change (the switch, a new layout or stored overview: `sync_scope` after
   each), never when marks change, so marking what is shown never makes it disappear, and what
   the Viewed button marks is always what is shown. Find counts hits in the whole file; stepping
-  to one the part does not show widens it. In a part, a Vue `<script>` hunk cut away from its
-  tag highlights as template text, and a blame chip shows only on blocks the full diff would
-  start.
+  to a hit on an out-of-scope change widens it. A blame chip shows only on blocks the full diff
+  would start.
 - Viewed runs: besides the file marks (`path` + blob pair, below), each run of a file can be
   marked on its own, keyed by its content (`ReviewFile::run_keys`, `run_fingerprint`). A file
   is viewed when its file mark covers it or every run is marked; partly viewed when some runs
@@ -396,7 +401,13 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   marks the active file viewed, optionally collapsing it (`collapse_viewed_files`, on by
   default) and anchoring scroll via `review_core::FeedFocus`. Manual chevron/header collapse
   toggles folding without triggering `auto_mark_viewed`, and passive scroll avoids
-  auto-collapsing viewed files.
+  auto-collapsing viewed files. A feed rebuilt for the same review (a toggle, another block)
+  takes the files it already parsed from the `DiffState` instead of parsing them again, so
+  their highlighting survives (`set_files_with_scopes` matches them by identity), and with
+  nothing left to parse it lands in the same call, without the loading spinner.
+  `FeedState::files_generation` names the review (`install_generation`) those files belong
+  to: set when a feed lands and cleared with the feed, because right after a reload the
+  `DiffState` still holds the previous review's files under the same paths.
 - Diff highlighting: `ui_components::diff` highlights every language (Vue injections
   included) via `ui_components::diff::highlight` against `LanguageRegistry::singleton()` with
   globally cached queries, and resolves styles dynamically from `cx.theme().highlight_theme`
@@ -859,8 +870,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   in (dropped when the load fails or a commit is still shown), or, with Blocks on and the
   layout still resolving (`ReviewOverview::resolving`), once it lands, since the layout narrows
   the file to a block's part; a second click meanwhile replaces
-  the parked link instead of starting another return. A line the view does not show (a block's
-  part, "Unviewed") widens it to the whole file first (`widen_for`).
+  the parked link instead of starting another return. A line on an out-of-scope change (or in a
+  skipped multi-hunk section) widens the view first (`widen_for`), while an unchanged line inside
+  an in-scope file unfolds in place.
   `AskAgent` puts a link to the selection into the assistant's input; the selection is not
   linked in the single-commit view (`agent/doc.md`). The
   diff area has a context menu with that one item while the assistant is enabled (the selection
@@ -1042,11 +1054,14 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   that, since files reach the `DiffState` only from a parsed review. The proto and GraphQL
   queries are ours, written against those grammars' node types; capture names must be
   gpui-component highlight names (a dotted name falls back to its prefix).
-- Scrollbar overview ruler (`sync_overview_markers`, `build_overview_markers`): markers are
+- Scrollbar overview ruler (`sync_overview_markers`, `build_overview_markers_scoped`): markers are
   rebuilt only when `overview_cache` is marked dirty or the mode, the feed's loading state or, in
   single-file mode only, the shown file changes; in all-files mode the shown file follows the
   scroll, so keying on it would rebuild on every header crossed. Every input that changes markers
-  must call `invalidate_overview_markers`, or the ruler shows stale marks. Find emits one marker
+  must call `invalidate_overview_markers`, or the ruler shows stale marks. Thread, draft, outbox
+  and composer markers are left out for lines outside the diff's scope (`is_line_in_scope`, read
+  when the markers are built), so a scope change is such an input (`rebuild_annotations` runs
+  after every install); find markers stay for the whole file, like the hit count. Find emits one marker
   per hit line while its decorations stay coalesced ranges, because a range marker would also
   cover the other side's removed lines between two hit lines. When markers share a pixel the more
   urgent one wins: the active find hit, failed sends, the open composer, pending drafts and sends,

@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 use gpui::{Hsla, ListAlignment, ListOffset, ListState, SharedString, px};
 
 use super::{
-    DiffFile, DiffLinePosition, DiffLineRange, DiffMode, DiffOverviewLane, DiffOverviewMarker,
-    DiffOverviewMarkers, DiffOverviewTarget, DiffSide,
+    DiffFile, DiffFileScope, DiffLinePosition, DiffLineRange, DiffMode, DiffOverviewLane,
+    DiffOverviewMarker, DiffOverviewMarkers, DiffOverviewTarget, DiffScopeKind, DiffSide,
     document::fixture,
     overview::{
         OverviewCache, OverviewChangeColors, OverviewRect, ProjectionInput, RowHeights,
@@ -13,7 +13,7 @@ use super::{
     },
     state::{
         DisplayRow, FileRows, annotation_card_height, annotation_row_counts, file_ixs,
-        mean_visual_lines, project_rows_for, source_row_for, source_rows,
+        mean_visual_lines, project_rows_for, project_rows_for_scoped, source_row_for, source_rows,
     },
 };
 
@@ -64,6 +64,7 @@ impl ProjectionFixture {
     fn input(&self) -> ProjectionInput<'_> {
         ProjectionInput {
             files: &self.files,
+            scopes: &[],
             file_ixs: &self.file_ixs,
             file_rows: &self.file_rows,
             header_rows: &self.header_rows,
@@ -1259,4 +1260,107 @@ fn injecting_row_hints_leaves_the_scroll_anchor_alone() {
 
     assert_eq!(list.logical_scroll_top(), anchor);
     assert_eq!(list_total(&list), mirror_total(&heights));
+}
+
+#[test]
+fn scoped_overview_ignores_muted_changes_and_filters_collapsed_markers() {
+    let original = (1..=60)
+        .map(|line| format!("line {line}\n"))
+        .collect::<String>();
+    let modified = original
+        .replace("line 5\n", "other 5\n")
+        .replace("line 30\n", "active 30\n");
+    let files = vec![fixture::modified("scoped.txt", &original, &modified)];
+    let ixs = file_ixs(&files);
+    let scopes = vec![Some(DiffFileScope::new(vec![1], DiffScopeKind::OtherGroup))];
+    let collapsed = HashSet::new();
+    let expanded = vec![vec![0..26]];
+    let rows = project_rows_for_scoped(
+        &files,
+        &scopes,
+        DiffMode::Split,
+        Some(3),
+        2,
+        &collapsed,
+        &expanded,
+    );
+    let file_rows = source_rows(&files, &rows);
+    let header_rows = vec![0];
+    let mut row_heights = RowHeights::default();
+    row_heights.reset(rows.len());
+    row_heights.set_hint(1.0);
+    let input = ProjectionInput {
+        files: &files,
+        scopes: &scopes,
+        file_ixs: &ixs,
+        file_rows: &file_rows,
+        header_rows: &header_rows,
+        rows: &rows,
+        collapsed: &collapsed,
+        row_heights: &row_heights,
+    };
+    let rects = compute_overview_rects(&input, false, Some(change_colors()), &[], 200.0);
+    assert_eq!(rects.len(), 1);
+
+    let collapsed_set: HashSet<SharedString> = [SharedString::from("scoped.txt")].into();
+    let collapsed_rows = project_rows_for_scoped(
+        &files,
+        &scopes,
+        DiffMode::Split,
+        Some(3),
+        2,
+        &collapsed_set,
+        &[Vec::new()],
+    );
+    let collapsed_file_rows = source_rows(&files, &collapsed_rows);
+    let mut collapsed_heights = RowHeights::default();
+    collapsed_heights.reset(collapsed_rows.len());
+    collapsed_heights.set_hint(1.0);
+    let collapsed_input = ProjectionInput {
+        files: &files,
+        scopes: &scopes,
+        file_ixs: &ixs,
+        file_rows: &collapsed_file_rows,
+        header_rows: &header_rows,
+        rows: &collapsed_rows,
+        collapsed: &collapsed_set,
+        row_heights: &collapsed_heights,
+    };
+    assert_eq!(
+        resolve_target(
+            &DiffOverviewTarget::Line(DiffLinePosition::new("scoped.txt", DiffSide::Modified, 5)),
+            &collapsed_input,
+            0,
+        ),
+        None
+    );
+    assert_eq!(
+        resolve_target(
+            &DiffOverviewTarget::Range(DiffLineRange::new("scoped.txt", DiffSide::Modified, 5, 5)),
+            &collapsed_input,
+            0,
+        ),
+        None
+    );
+    assert_eq!(
+        resolve_target(
+            &DiffOverviewTarget::Line(DiffLinePosition::new("scoped.txt", DiffSide::Modified, 30)),
+            &collapsed_input,
+            0,
+        ),
+        Some(0..1)
+    );
+    assert_eq!(
+        resolve_target(
+            &DiffOverviewTarget::Range(DiffLineRange::new(
+                "scoped.txt",
+                DiffSide::Modified,
+                29,
+                31
+            )),
+            &collapsed_input,
+            0,
+        ),
+        Some(0..1)
+    );
 }
