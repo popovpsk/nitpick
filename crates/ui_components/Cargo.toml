@@ -26,6 +26,7 @@ gpui-component = { workspace = true, features = [
     "tree-sitter-rust",
     "tree-sitter-typescript",
 ] }
+rstest = "0.28"
 
 [lints]
 workspace = true

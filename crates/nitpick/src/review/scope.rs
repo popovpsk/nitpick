@@ -624,7 +624,7 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) {
         if self.all_files_mode(cx) {
-            self.feed_reveal_line(file, position, cx);
+            self.feed_reveal_line(file, position, super::feed::LineReveal::Jump, cx);
             return;
         }
         if self.current_file != Some(file) {
@@ -634,7 +634,7 @@ impl ReviewView {
         self.widen_for(&position, cx);
         self.change_cursor = None;
         self.diff
-            .update(cx, |state, cx| state.scroll_to_line(position, cx));
+            .update(cx, |state, cx| state.jump_to_line(position, cx));
     }
 
     fn has_partial_block_runs(&self, file: usize, all_files: bool) -> bool {

@@ -1050,6 +1050,7 @@ impl ReviewView {
         let gutter_markers = self.gutter_cache.markers.clone();
         let overview_markers = self.overview_cache.markers.clone();
         let overview_changes = settings(cx).show_whole_file && !all_files && !whole_file;
+        let sticky_height = self.feed.sticky_height();
         let shown_blame = (!gutter_markers.is_empty())
             .then(|| self.blame_marks().cloned())
             .flatten();
@@ -1148,6 +1149,8 @@ impl ReviewView {
                         .when(whole_file, |diff| {
                             diff.change_indicator(DiffChangeIndicator::Bars)
                         })
+                        .fold_scope_names(settings(cx).fold_scope_names)
+                        .when(all_files, |diff| diff.jump_inset(px(sticky_height)))
                         .overview_changes(overview_changes)
                         .when(!overview_markers.is_empty(), |diff| {
                             diff.overview_markers(overview_markers)

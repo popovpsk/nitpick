@@ -707,10 +707,12 @@ impl ReviewView {
             DiffLayout::Unified => DiffMode::Unified,
         };
         let context = context_lines(cx);
+        let expansion = settings(cx).fold_expand_lines as usize;
         let diff = cx.new(|cx| {
             DiffState::new([], cx)
                 .with_mode(mode)
                 .with_context_lines(context)
+                .with_expansion_lines(expansion)
         });
         let subscription = cx.subscribe_in(
             &diff,
@@ -1510,6 +1512,11 @@ impl ReviewView {
             cx.notify();
         }
         self.sync_diff_mode(cx);
+        let expansion = settings(cx).fold_expand_lines as usize;
+        if self.diff.read(cx).expansion_lines() != expansion {
+            self.diff
+                .update(cx, |state, cx| state.set_expansion_lines(expansion, cx));
+        }
         let context = context_lines(cx);
         if self.diff.read(cx).context_lines() != context {
             self.diff
@@ -2091,7 +2098,7 @@ impl ReviewView {
         };
         let position = DiffLinePosition::new(review.files[file].path.clone(), side, line as usize);
         if self.all_files_mode(cx) {
-            self.feed_reveal_line(file, position, cx);
+            self.feed_reveal_line(file, position, feed::LineReveal::Scroll, cx);
         } else {
             self.diff
                 .update(cx, |state, cx| state.scroll_to_line(position, cx));
@@ -2752,7 +2759,7 @@ impl ReviewView {
                     Side::Old => DiffSide::Original,
                 };
                 let position = DiffLinePosition::new(path, side, line as usize);
-                self.feed_reveal_line(file, position, cx);
+                self.feed_reveal_line(file, position, feed::LineReveal::Jump, cx);
             } else {
                 self.feed_show_file(file, None, cx);
             }
@@ -2776,7 +2783,7 @@ impl ReviewView {
             self.widen_for(&position, cx);
             self.change_cursor = None;
             self.diff
-                .update(cx, |state, cx| state.scroll_to_line(position, cx));
+                .update(cx, |state, cx| state.jump_to_line(position, cx));
         }
         cx.notify();
     }

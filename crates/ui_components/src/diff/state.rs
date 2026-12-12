@@ -24,9 +24,40 @@ use super::{
     selection::SelectionGeometry,
 };
 
-pub(crate) const EXPAND_ALL_MAX_LINES: usize = 40;
+const WHOLE_FOLD_MAX_LINES: usize = 40;
 const SCOPED_DEFAULT_CONTEXT: usize = 3;
 const ENCLOSING_WINDOW_LINES: usize = 10;
+const JUMP_TARGET_FRACTION: f32 = 1.0 / 3.0;
+const JUMP_TOP_ROWS: f32 = 2.0;
+const JUMP_BOTTOM_ROWS: f32 = 1.0;
+const JUMP_SETTLE_FRAMES: u8 = 3;
+const FLASH_HOLD: Duration = Duration::from_millis(400);
+const FLASH_FADE: Duration = Duration::from_millis(1200);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct JumpView {
+    pub(crate) top: (usize, f32),
+    pub(crate) viewport: f32,
+    pub(crate) top_inset: f32,
+    pub(crate) bottom_inset: f32,
+    pub(crate) settled: bool,
+}
+
+#[derive(Clone, Debug)]
+struct PendingJump {
+    position: DiffLinePosition,
+    anchor: ListOffset,
+    keep: bool,
+    frames: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LineFlash {
+    file: usize,
+    side: DiffSide,
+    ix: usize,
+    started: Instant,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiffScopeKind {
@@ -446,12 +477,17 @@ pub struct DiffState {
     layout: Option<LayoutKey>,
     content_width: Pixels,
     row_height: Option<Pixels>,
+    rows_settled: bool,
+    jump_inset: f32,
+    pending_jump: Option<PendingJump>,
     hinted_width: Option<Pixels>,
     last_annotations: DiffAnnotations,
     window: Option<WindowId>,
     presentation_generation: usize,
     preparing: Option<usize>,
     _presentation: Task<()>,
+    flash: Option<LineFlash>,
+    _flash: Task<()>,
     _selection_subscription: Subscription,
 }
 
@@ -593,12 +629,17 @@ impl DiffState {
             layout: None,
             content_width: px(0.),
             row_height: None,
+            rows_settled: false,
+            jump_inset: 0.0,
+            pending_jump: None,
             hinted_width: None,
             last_annotations: DiffAnnotations::default(),
             window: None,
             presentation_generation: 0,
             preparing: None,
             _presentation: Task::ready(()),
+            flash: None,
+            _flash: Task::ready(()),
             _selection_subscription,
         };
         state.rebuild(true);
@@ -808,6 +849,7 @@ impl DiffState {
     }
 
     pub(crate) fn record_row_heights(&mut self, apply_pending: bool) -> bool {
+        self.rows_settled = true;
         self.collect_visible_rows();
         let visible = std::mem::take(&mut self.visible_rows);
         let cols = self.wrap_cols();
@@ -1031,6 +1073,9 @@ impl DiffState {
         self.presentation_generation += 1;
         self.preparing = None;
         self._presentation = Task::ready(());
+        self.flash = None;
+        self._flash = Task::ready(());
+        self.pending_jump = None;
         self.layout = None;
         self.last_annotations = DiffAnnotations::default();
         self.selection.set_local_selection(false, cx);
@@ -1206,6 +1251,19 @@ impl DiffState {
     }
 
     pub fn scroll_to_line(&mut self, position: DiffLinePosition, cx: &mut Context<Self>) {
+        self.go_to_line(position, None, cx);
+    }
+
+    pub fn jump_to_line(&mut self, position: DiffLinePosition, cx: &mut Context<Self>) {
+        self.go_to_line(position.clone(), Some(position), cx);
+    }
+
+    fn go_to_line(
+        &mut self,
+        position: DiffLinePosition,
+        flash: Option<DiffLinePosition>,
+        cx: &mut Context<Self>,
+    ) {
         if self.line_index(&position).is_none() {
             return;
         }
@@ -1215,7 +1273,16 @@ impl DiffState {
         }
         let had_expanded = self.has_expanded_folds();
         if self.expand_line(&position).is_some() {
-            self.reveal_line(&position);
+            match flash {
+                Some(flash) => {
+                    if flash != position {
+                        self.expand_line(&flash);
+                    }
+                    self.reveal_near(&flash);
+                    self.flash_line(&flash, cx);
+                }
+                None => self.reveal_line(&position),
+            }
             if self.has_expanded_folds() != had_expanded {
                 cx.emit(DiffEvent::FoldsChanged);
             }
@@ -1223,6 +1290,95 @@ impl DiffState {
         } else if uncollapsed {
             cx.notify();
         }
+    }
+
+    pub(crate) fn line_flash(&self, reduce_motion: bool) -> Option<(usize, DiffSide, usize, f32)> {
+        let flash = self.flash?;
+        let alpha = flash_alpha(flash.started.elapsed(), reduce_motion)?;
+        Some((flash.file, flash.side, flash.ix, alpha))
+    }
+
+    pub(crate) fn set_jump_inset(&mut self, inset: Pixels) {
+        self.jump_inset = f32::from(inset).max(0.0);
+    }
+
+    pub(crate) fn settle_jump(&mut self) -> bool {
+        let Some(mut jump) = self.pending_jump.take() else {
+            return false;
+        };
+        if self.list.logical_scroll_top() != jump.anchor {
+            return false;
+        }
+        let Some(row) = self.source_row(&jump.position) else {
+            return false;
+        };
+        let view = JumpView {
+            settled: false,
+            ..self.jump_view()
+        };
+        jump.frames = jump.frames.saturating_sub(1);
+        if view.viewport <= 0.0 {
+            if jump.frames > 0 {
+                self.pending_jump = Some(jump);
+            }
+            return false;
+        }
+        let height = |ix| self.row_heights.height(ix);
+        let Some(goal) = jump_goal(height, row, view) else {
+            return false;
+        };
+        if let Some(bounds) = self.list.bounds_for_item(row) {
+            let y = f32::from(bounds.top() - self.list.viewport_bounds().top());
+            let shown = y >= view.top_inset
+                && y + f32::from(bounds.size.height) <= view.viewport - view.bottom_inset;
+            let line = self.row_height.map_or(1.0, f32::from);
+            if shown && (jump.keep || (y - goal).abs() < line) {
+                return false;
+            }
+        }
+        let (item_ix, offset) = place_at(height, row, goal);
+        let anchor = ListOffset {
+            item_ix,
+            offset_in_item: px(offset),
+        };
+        self.list.scroll_to(anchor);
+        if jump.frames > 0 {
+            self.pending_jump = Some(PendingJump {
+                anchor,
+                keep: false,
+                ..jump
+            });
+        }
+        true
+    }
+
+    pub(crate) fn flash_fading(&self) -> bool {
+        self.flash
+            .is_some_and(|flash| flash.started.elapsed() > FLASH_HOLD)
+    }
+
+    fn flash_line(&mut self, position: &DiffLinePosition, cx: &mut Context<Self>) {
+        let (Some(file), Some(ix)) = (self.file_ix(position.path()), self.line_index(position))
+        else {
+            return;
+        };
+        self.flash = Some(LineFlash {
+            file,
+            side: position.side(),
+            ix,
+            started: Instant::now(),
+        });
+        self._flash = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FLASH_HOLD).await;
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                return;
+            }
+            cx.background_executor().timer(FLASH_FADE).await;
+            let _ = this.update(cx, |state, cx| {
+                state.flash = None;
+                cx.notify();
+            });
+        });
     }
 
     pub fn has_line(&self, position: &DiffLinePosition) -> bool {
@@ -1274,42 +1430,46 @@ impl DiffState {
         &mut self,
         file: usize,
         pairs: Range<usize>,
+        side: DiffSide,
         target_pair: usize,
+        header_pair: usize,
         cx: &mut Context<Self>,
     ) {
         let Some(document) = self.files.get(file) else {
             return;
         };
-        let Some(pair) = document.pairs().get(target_pair).copied() else {
+        let position_of = |pair_ix: usize| {
+            let pair = document.pairs().get(pair_ix)?;
+            let on_side = match side {
+                DiffSide::Original => pair.original(),
+                DiffSide::Modified => pair.modified(),
+            };
+            let (side, ix) = on_side
+                .map(|ix| (side, ix))
+                .or_else(|| pair.modified().map(|ix| (DiffSide::Modified, ix)))
+                .or_else(|| pair.original().map(|ix| (DiffSide::Original, ix)))?;
+            Some(self.position(file, side, ix))
+        };
+        let (Some(target), Some(header)) = (position_of(target_pair), position_of(header_pair))
+        else {
             return;
         };
-        let target_pos = pair
-            .modified()
-            .map(|ix| self.position(file, DiffSide::Modified, ix))
-            .or_else(|| {
-                pair.original()
-                    .map(|ix| self.position(file, DiffSide::Original, ix))
-            });
-        if let Some((revealed, should_scroll)) = enclosing_reveal_range(pairs, target_pair) {
-            let had_expanded = self.has_expanded_folds();
-            if let Some(expanded) = self.expanded.get_mut(file) {
-                expanded.push(revealed);
-                self.rebuild_at_anchor();
-                if let Some(pos) = target_pos {
-                    if should_scroll {
-                        self.reveal_line(&pos);
-                    } else if let Some(row) = self.source_row(&pos) {
-                        self.list.scroll_to_reveal_item(row);
-                    }
-                }
-                if !had_expanded {
-                    cx.emit(DiffEvent::FoldsChanged);
-                }
-                cx.notify();
-            }
-        } else if let Some(pos) = target_pos {
-            self.scroll_to_line(pos, cx);
+        let Some(revealed) = enclosing_reveal_range(pairs, target_pair, header_pair) else {
+            self.go_to_line(target, Some(header), cx);
+            return;
+        };
+        let had_expanded = self.has_expanded_folds();
+        let Some(expanded) = self.expanded.get_mut(file) else {
+            return;
+        };
+        expanded.push(revealed);
+        self.rebuild_at_anchor();
+        self.reveal_near(&header);
+        self.flash_line(&header, cx);
+        if !had_expanded {
+            cx.emit(DiffEvent::FoldsChanged);
         }
+        cx.notify();
     }
 
     pub(crate) fn toggle_file_collapsed(&mut self, file: usize, cx: &mut Context<Self>) {
@@ -1728,12 +1888,77 @@ impl DiffState {
         }
     }
 
-    fn rebuild_at_anchor(&mut self) {
-        let anchor = self.row_position(self.list.logical_scroll_top().item_ix);
-        self.rebuild(false);
-        if let Some(anchor) = anchor {
-            self.reveal_line(&anchor);
+    fn jump_view(&self) -> JumpView {
+        let top = self.list.logical_scroll_top();
+        let line = self.row_height.map_or(0.0, f32::from);
+        JumpView {
+            top: (top.item_ix, f32::from(top.offset_in_item)),
+            viewport: f32::from(self.list.viewport_bounds().size.height),
+            top_inset: self.jump_inset + line * JUMP_TOP_ROWS,
+            bottom_inset: line * JUMP_BOTTOM_ROWS,
+            settled: self.rows_settled,
         }
+    }
+
+    fn reveal_near(&mut self, position: &DiffLinePosition) {
+        self.pending_jump = None;
+        let Some(row) = self.source_row(position) else {
+            return;
+        };
+        let height = |ix| self.row_heights.height(ix);
+        let goal = jump_goal(height, row, self.jump_view());
+        let anchor = match goal {
+            Some(goal) => {
+                let (item_ix, offset) = place_at(height, row, goal);
+                let anchor = ListOffset {
+                    item_ix,
+                    offset_in_item: px(offset),
+                };
+                self.list.scroll_to(anchor);
+                anchor
+            }
+            None => self.list.logical_scroll_top(),
+        };
+        self.pending_jump = Some(PendingJump {
+            position: position.clone(),
+            anchor,
+            keep: goal.is_none(),
+            frames: JUMP_SETTLE_FRAMES,
+        });
+    }
+
+    fn rebuild_at_anchor(&mut self) {
+        let top = self.list.logical_scroll_top();
+        let top_kind = self.rows.get(top.item_ix).map(std::mem::discriminant);
+        let anchor = self.row_position(top.item_ix);
+        let lead = anchor
+            .as_ref()
+            .and_then(|anchor| self.source_row(anchor))
+            .map_or(0, |row| row.saturating_sub(top.item_ix));
+        self.rebuild(false);
+        let Some(row) = anchor.and_then(|anchor| self.source_row(&anchor)) else {
+            return;
+        };
+        let item_ix = row
+            .checked_sub(lead)
+            .filter(|&ix| {
+                self.rows[ix..row].iter().all(|row| {
+                    matches!(
+                        row,
+                        DisplayRow::File(_) | DisplayRow::Notice(_) | DisplayRow::Hunk { .. }
+                    )
+                })
+            })
+            .unwrap_or(row);
+        let offset = if self.rows.get(item_ix).map(std::mem::discriminant) == top_kind {
+            f32::from(top.offset_in_item).min((self.row_heights.height(item_ix) - 1.0).max(0.0))
+        } else {
+            0.0
+        };
+        self.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(offset),
+        });
     }
 
     fn rebuild(&mut self, reset: bool) {
@@ -1750,6 +1975,7 @@ impl DiffState {
             self.row_heights.set_hint(f32::from(height));
         }
         if reset {
+            self.rows_settled = false;
             if let Some(height) = hint {
                 self.list.reset_with_uniform_height(rows.len(), height);
             } else {
@@ -1946,7 +2172,7 @@ pub(crate) fn expand_line_range(
     target_pair: usize,
     expansion_lines: usize,
 ) -> Range<usize> {
-    if fold.len() <= EXPAND_ALL_MAX_LINES.max(expansion_lines) {
+    if fold.len() <= WHOLE_FOLD_MAX_LINES.max(expansion_lines) {
         fold
     } else {
         target_pair.saturating_sub(expansion_lines).max(fold.start)
@@ -1957,18 +2183,80 @@ pub(crate) fn expand_line_range(
 pub(crate) fn enclosing_reveal_range(
     fold: Range<usize>,
     target_pair: usize,
-) -> Option<(Range<usize>, bool)> {
+    header_pair: usize,
+) -> Option<Range<usize>> {
     if !fold.contains(&target_pair) {
         return None;
     }
-    if fold.end.saturating_sub(target_pair) <= EXPAND_ALL_MAX_LINES {
-        Some((target_pair..fold.end, false))
+    if fold.end.saturating_sub(target_pair) <= WHOLE_FOLD_MAX_LINES {
+        Some(target_pair..fold.end)
     } else {
-        Some((
-            target_pair..(target_pair + ENCLOSING_WINDOW_LINES).min(fold.end),
-            true,
-        ))
+        let end = (target_pair + ENCLOSING_WINDOW_LINES).max(header_pair + 1);
+        Some(target_pair..end.min(fold.end))
     }
+}
+
+#[cfg(test)]
+pub(crate) fn jump_scroll(
+    height: impl Fn(usize) -> f32,
+    row: usize,
+    view: JumpView,
+) -> Option<(usize, f32)> {
+    let goal = jump_goal(&height, row, view)?;
+    Some(place_at(&height, row, goal))
+}
+
+pub(crate) fn jump_goal(height: impl Fn(usize) -> f32, row: usize, view: JumpView) -> Option<f32> {
+    let JumpView {
+        top,
+        viewport,
+        top_inset,
+        bottom_inset,
+        settled,
+    } = view;
+    if viewport <= 0.0 {
+        return Some(0.0);
+    }
+    if settled && row >= top.0 {
+        let mut y = -top.1;
+        let mut ix = top.0;
+        while ix < row && y <= viewport {
+            y += height(ix);
+            ix += 1;
+        }
+        if ix == row && y >= top_inset && y + height(row) <= viewport - bottom_inset {
+            return None;
+        }
+    }
+    let third = viewport * JUMP_TARGET_FRACTION;
+    let fits = viewport - bottom_inset - height(row);
+    Some(third.max(top_inset).min(fits.max(top_inset)).max(0.0))
+}
+
+pub(crate) fn place_at(height: impl Fn(usize) -> f32, row: usize, goal: f32) -> (usize, f32) {
+    if goal <= 0.0 {
+        return (row, 0.0);
+    }
+    let mut above = 0.0;
+    for ix in (0..row).rev() {
+        let row_height = height(ix);
+        if above + row_height >= goal {
+            return (ix, above + row_height - goal);
+        }
+        above += row_height;
+    }
+    (0, 0.0)
+}
+
+pub(crate) fn flash_alpha(elapsed: Duration, reduce_motion: bool) -> Option<f32> {
+    if elapsed >= FLASH_HOLD + FLASH_FADE {
+        return None;
+    }
+    if reduce_motion || elapsed <= FLASH_HOLD {
+        return Some(1.0);
+    }
+    let t = (elapsed - FLASH_HOLD).as_secs_f32() / FLASH_FADE.as_secs_f32();
+    Some(1.0 - t * t)
 }
 
 pub(crate) fn line_index_in_files(

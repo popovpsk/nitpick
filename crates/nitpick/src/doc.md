@@ -40,7 +40,11 @@ the diff viewer component (`ui_components`), packaging (`Cargo.toml` `[package.m
   `tree_blocks` and `show_tree_blocks` (default true; the tree's block mode and Files/Blocks tab
   bar, beside `tree_mode`, gated through `blocks_tab_visible()` and `blocks_enabled()` while
   `agent.enabled` is on); diff display (`DiffViewMode`, `collapse_viewed_files`, `show_whole_file`,
-  `show_moved_code` (default true), `WrapLines`, `markdown_rendered`); the comments sheet's order (`CommentSort`, newest first by default); the start screen's request list order (`request_sort: forge::RequestSort`, created first by default); the diff's `split_ratio` and
+  `show_moved_code` (default true), `fold_scope_names` (default true: fold bars name the
+  enclosing function), `fold_expand_lines` (the fold arrows' step, default 20, clamped to
+  `FOLD_EXPAND_LINES_RANGE` 1–1000 on load, and a hand-edited value that is not a number falls
+  back to 20 rather than failing the whole file, which would reset every setting),
+  `WrapLines`, `markdown_rendered`); the comments sheet's order (`CommentSort`, newest first by default); the start screen's request list order (`request_sort: forge::RequestSort`, created first by default); the diff's `split_ratio` and
   `fit_split_ratio` (each column at least `SPLIT_MIN_COLUMN`, 50/50 when the area is
   narrower); `AgentSettings` (the assistant: `enabled`, `auto_overview`, `active`, per-profile
   `commands`, `models` and `efforts`, `custom` agents, `instructions` (the user's own text for every
@@ -135,7 +139,11 @@ the diff viewer component (`ui_components`), packaging (`Cargo.toml` `[package.m
   the button and the status only where the updater is built in), then theme and syntax colors (hover
   previews), Zed theme import, review options (the editor command is saved 400 ms
   after typing stops by a detached task, and reloads when the saved value differs from the
-  one it last loaded or saved and the field is not focused), hidden-file patterns (all
+  one it last loaded or saved and the field is not focused; the fold step is a number field
+  with arrows that saves a valid value (`fold_step_value`, 1–1000) 400 ms after the last change
+  or at once on blur, puts the saved value back on blur if what is typed is not one, and
+  reloads like the editor command),
+  hidden-file patterns (all
   repositories, then one block per repository — the window it was opened from first, then
   every other open repository and every repository that has rules, by name, each with its
   path under the title (`hidden_roots`, `RepoRules`; a block whose repository lost its rules

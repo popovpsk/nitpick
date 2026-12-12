@@ -46,10 +46,7 @@ use actions::*;
 use document::has_line_ending_change;
 use presentation::FilePresentation;
 use selection::{CodeText, SelectionGeometry, SelectionLayer};
-use state::{
-    DisplayRow, EXPAND_ALL_MAX_LINES, FoldExpansion, LayoutKey, ResolvedStylesList, RowChange,
-    SelectedLines,
-};
+use state::{DisplayRow, FoldExpansion, LayoutKey, ResolvedStylesList, RowChange, SelectedLines};
 
 mod actions {
     gpui::actions!(
@@ -70,6 +67,7 @@ mod actions {
 }
 
 const CONTEXT: &str = "UiDiff";
+const FLASH_OPACITY: f32 = 0.35;
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -158,6 +156,8 @@ pub struct Diff {
     overview_changes: bool,
     overview_markers: DiffOverviewMarkers,
     on_line_hover: Option<HoverHandler>,
+    fold_scope_names: bool,
+    jump_inset: Pixels,
 }
 
 impl Diff {
@@ -183,7 +183,19 @@ impl Diff {
             overview_changes: false,
             overview_markers: DiffOverviewMarkers::default(),
             on_line_hover: None,
+            fold_scope_names: true,
+            jump_inset: px(0.),
         }
+    }
+
+    pub fn fold_scope_names(mut self, show: bool) -> Self {
+        self.fold_scope_names = show;
+        self
+    }
+
+    pub fn jump_inset(mut self, inset: Pixels) -> Self {
+        self.jump_inset = inset;
+        self
     }
 
     pub fn line_number(mut self, value: bool) -> Self {
@@ -322,6 +334,7 @@ fn render_diff(
     cx: &mut Context<DiffState>,
 ) -> AnyElement {
     state.set_window(window.window_handle().window_id());
+    state.set_jump_inset(props.jump_inset);
     state.ensure_presentation(cx);
     if props.syntax_highlight {
         state.sync_resolved_styles(&cx.theme().highlight_theme);
@@ -411,9 +424,19 @@ fn render_diff(
         removed: cx.theme().danger.opacity(0.65),
         modified: cx.theme().blue.opacity(0.65),
     });
+    let reduce_motion = cx.reduce_motion();
+    let flash = state.line_flash(reduce_motion);
+    if flash.is_some() && !reduce_motion && state.flash_fading() {
+        let diff_state = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            let _ = diff_state.update(cx, |_, cx| cx.notify());
+        });
+    }
     let code = Rc::new(CodePresentation {
         files: state.files_rc(),
         scopes: state.scopes_rc(),
+        flash,
+        fold_scope_names: props.fold_scope_names,
         presentations: state.presentations_rc(),
         resolved_styles: state.resolved_styles_rc(),
         mode,
@@ -487,7 +510,8 @@ fn render_diff(
                     move |_, _, cx| {
                         state.update(cx, |state, cx| {
                             let rehinted = state.keep_row_height_hint();
-                            if state.record_row_heights(!rehinted) || rehinted {
+                            let recorded = state.record_row_heights(!rehinted);
+                            if state.settle_jump() || recorded || rehinted {
                                 cx.notify();
                             }
                         });
@@ -723,6 +747,8 @@ fn body_focused(state: &DiffState, window: &Window, cx: &mut Context<DiffState>)
 struct CodePresentation {
     files: Rc<Vec<DiffFile>>,
     scopes: Rc<Vec<Option<DiffFileScope>>>,
+    flash: Option<(usize, DiffSide, usize, f32)>,
+    fold_scope_names: bool,
     presentations: Rc<Vec<Option<Arc<FilePresentation>>>>,
     resolved_styles: ResolvedStylesList,
     mode: DiffMode,
@@ -979,10 +1005,7 @@ fn render_fold(
         .map_or(0..document.pairs().len(), |hunk| hunk.pairs());
     let lines = code.expansion_lines;
     let partial = pairs.len() > lines;
-    let expand_all_max = EXPAND_ALL_MAX_LINES.max(lines);
-    let allow_expand_all = pairs.len() <= expand_all_max;
-    let show_down = (partial && pairs.start > hunk.start)
-        || (!allow_expand_all && pairs.start == hunk.start && pairs.end == hunk.end);
+    let show_down = partial && (pairs.start > hunk.start || pairs.end == hunk.end);
     let show_up = partial && pairs.end < hunk.end;
     let scope = code.scopes.get(file).and_then(Option::as_ref);
     let hidden_runs = scope.map_or(0, |scope| {
@@ -997,20 +1020,26 @@ fn render_fold(
             Some(DiffScopeKind::Mixed) | None => s.diff_hidden_other_changes(hidden_runs),
         };
         format!("{base} · {extra}")
-    } else if allow_expand_all {
-        s.diff_unchanged_lines(pairs.len())
     } else {
-        s.diff_hidden_lines(hidden_lines)
+        s.diff_unchanged_lines(hidden_lines)
     };
     let enclosing = code
         .presentations
         .get(file)
+        .filter(|_| code.fold_scope_names)
         .and_then(Option::as_ref)
         .and_then(|presentation| {
             let (side, found) = presentation.fold_scope(document, pairs.clone(), hunk.clone())?;
             let target_pair = document.line_pair(side, found.start_line)?;
+            let header_pair = document.line_pair(side, found.header_line)?;
             let line_num = document.line_number(side, found.header_line);
-            Some((found.header.clone(), target_pair, line_num))
+            Some((
+                found.header.clone(),
+                side,
+                target_pair,
+                header_pair,
+                line_num,
+            ))
         });
     let expand = |id: ElementId, expansion: FoldExpansion| {
         let state = code.state.clone();
@@ -1055,34 +1084,26 @@ fn render_fold(
                     .accessibility_label(tip),
             )
         });
-    if allow_expand_all {
-        let tip = if hidden_runs > 0 {
-            s.diff_expand_hidden_lines(hidden_lines)
-        } else {
-            s.diff_expand_lines(pairs.len())
-        };
-        row = row.child(
-            expand(scoped_id("expand", file, pairs.start), FoldExpansion::All)
-                .icon(if partial {
-                    IconName::ChevronsUpDown
-                } else {
-                    IconName::ChevronDown
-                })
-                .label(count_label)
-                .tooltip(tip.clone())
-                .accessibility_label(tip),
-        );
+    let tip = if hidden_runs > 0 {
+        s.diff_expand_hidden_lines(hidden_lines)
     } else {
-        row = row.child(
-            div()
-                .flex_shrink_0()
-                .px_1()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(count_label),
-        );
-    }
-    if let Some((header, target_pair, line_num)) = enclosing {
+        s.diff_expand_lines(hidden_lines)
+    };
+    row = row.child(
+        expand(scoped_id("expand", file, pairs.start), FoldExpansion::All)
+            .icon(IconName::ChevronsUpDown)
+            .tooltip(tip.clone())
+            .accessibility_label(tip),
+    );
+    row = row.child(
+        div()
+            .flex_shrink_0()
+            .px_1()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(count_label),
+    );
+    if let Some((header, side, target_pair, header_pair, line_num)) = enclosing {
         let state = code.state.clone();
         let fold_pairs = pairs.clone();
         let tip_text = if pairs.contains(&target_pair) {
@@ -1119,7 +1140,9 @@ fn render_fold(
                                 state.reveal_enclosing_header(
                                     file,
                                     fold_pairs.clone(),
+                                    side,
                                     target_pair,
+                                    header_pair,
                                     cx,
                                 )
                             })
@@ -1876,6 +1899,22 @@ fn code_line(
             (Some(base), None) => Some(base),
             (None, None) => None,
         }
+    };
+    let flash = code
+        .flash
+        .filter(|&(flash_file, flash_side, flash_ix, _)| {
+            flash_file == file
+                && if flash_side == side {
+                    flash_ix == ix
+                } else {
+                    !changed && line.counterpart() == Some(flash_ix)
+                }
+        })
+        .map(|(.., alpha)| cx.theme().info.opacity(FLASH_OPACITY * alpha));
+    let row_bg = match (row_bg, flash) {
+        (Some(base), Some(flash)) => Some(composite_over(base, flash)),
+        (None, flash) => flash,
+        (base, None) => base,
     };
     let has_markers = !code.gutter_markers.is_empty() && code.gutter_marker_content.is_some();
     let marker_lane = if has_markers {

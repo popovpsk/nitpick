@@ -173,6 +173,13 @@ pub struct Settings {
     pub show_whole_file: bool,
     #[serde(default = "default_true")]
     pub show_moved_code: bool,
+    #[serde(default = "default_true")]
+    pub fold_scope_names: bool,
+    #[serde(
+        default = "default_fold_expand_lines",
+        deserialize_with = "deserialize_fold_expand_lines"
+    )]
+    pub fold_expand_lines: u32,
     #[serde(default)]
     pub wrap_lines: WrapLines,
     #[serde(default)]
@@ -296,6 +303,32 @@ fn default_true() -> bool {
     true
 }
 
+pub const FOLD_EXPAND_LINES_RANGE: (u32, u32) = (1, 1000);
+
+fn default_fold_expand_lines() -> u32 {
+    20
+}
+
+pub fn clamp_fold_expand_lines(lines: u32) -> u32 {
+    lines.clamp(FOLD_EXPAND_LINES_RANGE.0, FOLD_EXPAND_LINES_RANGE.1)
+}
+
+fn deserialize_fold_expand_lines<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let lines = match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Number(number) => number.as_f64(),
+        serde_json::Value::String(text) => text.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    Ok(lines
+        .filter(|lines| lines.is_finite())
+        .map_or_else(default_fold_expand_lines, |lines| {
+            clamp_fold_expand_lines(lines.clamp(0.0, f64::from(u32::MAX)) as u32)
+        }))
+}
+
 pub const TREE_WIDTH_RANGE: (f32, f32) = (160., 720.);
 
 fn default_tree_width() -> f32 {
@@ -358,6 +391,8 @@ impl Default for Settings {
             markdown_rendered: false,
             show_whole_file: false,
             show_moved_code: true,
+            fold_scope_names: true,
+            fold_expand_lines: default_fold_expand_lines(),
             wrap_lines: WrapLines::default(),
             comment_sort: CommentSort::default(),
             request_sort: RequestSort::default(),

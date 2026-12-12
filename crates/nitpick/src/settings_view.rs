@@ -17,7 +17,7 @@ use gpui_component::{
     StyledExt as _, ThemeRegistry, TitleBar, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{Input, InputEvent, InputState, NumberInput, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
     notification::Notification,
     searchable_list::SearchableVec,
@@ -37,9 +37,9 @@ use crate::keymap::{self, COMMANDS, Command, Group};
 use crate::localization::{sync_active_lang, tr};
 use crate::review::{HostOs, editor_presets};
 use crate::settings_store::{
-    CustomAgent, DiffViewMode, LangChoice, SettingsStore, ThemeChoice, TreeSide, UI_SCALES,
-    WrapLines, apply_saved_theme, apply_theme, end_syntax_preview, preview_syntax_colors, repo_key,
-    settings, syntax_palette_names, update_settings,
+    CustomAgent, FOLD_EXPAND_LINES_RANGE, LangChoice, SettingsStore, ThemeChoice, TreeSide,
+    UI_SCALES, WrapLines, apply_saved_theme, apply_theme, end_syntax_preview,
+    preview_syntax_colors, repo_key, settings, syntax_palette_names, update_settings,
 };
 use crate::shortcut_dialog::{self, keystroke_element, where_label};
 use crate::workspace::{CloseWindow, ShowSettings};
@@ -587,6 +587,9 @@ pub struct SettingsView {
     editor_generation: Rc<Cell<u64>>,
     editor_baseline: String,
     _editor_subscription: Subscription,
+    fold_step: Entity<InputState>,
+    fold_step_generation: Rc<Cell<u64>>,
+    _fold_step_subscription: Subscription,
     agent: AgentForm,
     labels: LabelsForm,
     hidden_global: HiddenRules,
@@ -631,6 +634,33 @@ impl SettingsView {
                     this.schedule_editor_save(cx);
                 }
             });
+        let fold_step = cx.new(|cx| {
+            InputState::new(window, cx)
+                .step(1.0)
+                .min(f64::from(FOLD_EXPAND_LINES_RANGE.0))
+                .max(f64::from(FOLD_EXPAND_LINES_RANGE.1))
+                .validate(|value, _| value.len() <= 4 && value.chars().all(|c| c.is_ascii_digit()))
+                .default_value(current.fold_expand_lines.to_string())
+        });
+        let fold_step_subscription = cx.subscribe_in(
+            &fold_step,
+            window,
+            |this, state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => this.schedule_fold_step_save(cx),
+                InputEvent::Blur => {
+                    this.fold_step_generation
+                        .set(this.fold_step_generation.get() + 1);
+                    match fold_step_value(state.read(cx).value().as_ref()) {
+                        Some(lines) => save_fold_step(lines, cx),
+                        None => {
+                            let saved = settings(cx).fold_expand_lines.to_string();
+                            state.update(cx, |state, cx| state.set_value(saved, window, cx));
+                        }
+                    }
+                }
+                _ => {}
+            },
+        );
         let agent = AgentForm::new(window, cx);
         let labels = LabelsForm::new(cx);
         let zed_discovery = cx.spawn(async move |this, cx| {
@@ -661,6 +691,9 @@ impl SettingsView {
             editor_generation: Rc::default(),
             editor_baseline: current.editor_command.clone(),
             _editor_subscription: editor_subscription,
+            fold_step,
+            fold_step_generation: Rc::default(),
+            _fold_step_subscription: fold_step_subscription,
             agent,
             labels,
             hidden_global: HiddenRules::new(global_input),
@@ -682,6 +715,7 @@ impl SettingsView {
             |this, window, cx| {
                 this.reload_hidden(false, window, cx);
                 this.reload_editor_command(window, cx);
+                this.reload_fold_step(window, cx);
                 this.reload_agent(window, cx);
                 this.reload_labels(cx);
                 cx.notify();
@@ -782,6 +816,32 @@ impl SettingsView {
         self.editor_baseline = saved.clone();
         self.editor_command
             .update(cx, |state, cx| state.set_value(saved, window, cx));
+    }
+
+    fn reload_fold_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = settings(cx).fold_expand_lines.to_string();
+        let state = self.fold_step.read(cx);
+        if state.focus_handle(cx).contains_focused(window, cx) || state.value().as_ref() == saved {
+            return;
+        }
+        self.fold_step
+            .update(cx, |state, cx| state.set_value(saved, window, cx));
+    }
+
+    fn schedule_fold_step_save(&mut self, cx: &mut Context<Self>) {
+        let generation = self.fold_step_generation.get() + 1;
+        self.fold_step_generation.set(generation);
+        let Some(lines) = fold_step_value(self.fold_step.read(cx).value().as_ref()) else {
+            return;
+        };
+        let counter = self.fold_step_generation.clone();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(EDITOR_SAVE_DELAY).await;
+            if counter.get() == generation {
+                cx.update(|cx| save_fold_step(lines, cx));
+            }
+        })
+        .detach();
     }
 
     fn schedule_editor_save(&mut self, cx: &mut Context<Self>) {
@@ -2176,6 +2236,21 @@ fn code_size_control(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+const FOLD_STEP_WIDTH_REMS: f32 = 6.;
+
+fn save_fold_step(lines: u32, cx: &mut App) {
+    if settings(cx).fold_expand_lines != lines {
+        update_settings(cx, move |s| s.fold_expand_lines = lines);
+    }
+}
+
+pub(crate) fn fold_step_value(typed: &str) -> Option<u32> {
+    let lines = typed.trim().parse::<u32>().ok()?;
+    (FOLD_EXPAND_LINES_RANGE.0..=FOLD_EXPAND_LINES_RANGE.1)
+        .contains(&lines)
+        .then_some(lines)
+}
+
 fn choice_buttons<T: Copy + PartialEq + 'static>(
     id: &'static str,
     options: Vec<(SharedString, T)>,
@@ -2214,6 +2289,7 @@ impl Render for SettingsView {
         };
         let import_view = view.clone();
         let editor_view = view.clone();
+        let fold_view = view.clone();
         let mut general = SettingGroup::new()
             .title(s.general.clone())
             .item(SettingItem::new(
@@ -2356,21 +2432,29 @@ impl Render for SettingsView {
                     )
                     .description(s.show_moved_code_desc.clone()),
                 )
-                .item(SettingItem::new(
-                    s.diff_view_mode.clone(),
-                    SettingField::render(|_, _, cx| {
-                        let s = tr();
-                        choice_buttons(
-                            "diff-view-mode",
-                            vec![
-                                (s.single_file_view.clone(), DiffViewMode::SingleFile),
-                                (s.all_files_view.clone(), DiffViewMode::AllFiles),
-                            ],
-                            settings(cx).diff_view_mode,
-                            |st, v| st.diff_view_mode = v,
-                        )
-                    }),
-                ))
+                .item(
+                    SettingItem::new(
+                        s.fold_scope_names.clone(),
+                        SettingField::switch(
+                            |cx| settings(cx).fold_scope_names,
+                            |value, cx| update_settings(cx, |s| s.fold_scope_names = value),
+                        ),
+                    )
+                    .description(s.fold_scope_names_desc.clone()),
+                )
+                .item(
+                    SettingItem::new(
+                        s.fold_expand_lines.clone(),
+                        SettingField::render(move |_, _, cx| {
+                            div().w(rems(FOLD_STEP_WIDTH_REMS)).child(
+                                NumberInput::new(&fold_view.read(cx).fold_step)
+                                    .small()
+                                    .accessibility_label(tr().fold_expand_lines.clone()),
+                            )
+                        }),
+                    )
+                    .description(s.fold_expand_lines_desc.clone()),
+                )
                 .item(SettingItem::new(
                     s.collapse_viewed_files.clone(),
                     SettingField::switch(

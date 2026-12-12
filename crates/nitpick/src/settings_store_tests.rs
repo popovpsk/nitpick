@@ -14,6 +14,8 @@ fn settings_without_syntax_colors_still_load() {
     assert!(!settings.show_blame);
     assert!(!settings.show_whole_file);
     assert!(settings.show_moved_code);
+    assert!(settings.fold_scope_names);
+    assert_eq!(settings.fold_expand_lines, 20);
     assert_eq!(settings.wrap_lines, WrapLines::SplitOnly);
     assert!(settings.editor_command.is_empty());
     assert!(settings.auto_update);
@@ -267,4 +269,20 @@ fn diff_view_mode_and_collapse_viewed_files_default_and_round_trip() {
     let back: Settings = serde_json::from_str(&text).unwrap();
     assert_eq!(back.diff_view_mode, DiffViewMode::AllFiles);
     assert!(!back.collapse_viewed_files);
+}
+
+#[rstest]
+#[case::kept("35", 35)]
+#[case::zero("0", 1)]
+#[case::negative("-5", 1)]
+#[case::fraction("12.7", 12)]
+#[case::too_many("100000", 1000)]
+#[case::text("\"30\"", 30)]
+#[case::garbage("\"many\"", 20)]
+#[case::null("null", 20)]
+#[case::list("[5]", 20)]
+fn a_stored_fold_step_is_clamped_on_load(#[case] stored: &str, #[case] expected: u32) {
+    let settings: Settings =
+        serde_json::from_str(&format!(r#"{{ "fold_expand_lines": {stored} }}"#)).unwrap();
+    assert_eq!(settings.fold_expand_lines, expected);
 }

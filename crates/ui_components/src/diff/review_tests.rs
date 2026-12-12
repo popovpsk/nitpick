@@ -1,15 +1,16 @@
 use std::collections::HashSet;
 
 use gpui::SharedString;
+use rstest::rstest;
 
 use super::{
     DiffFile, DiffFileScope, DiffLinePosition, DiffLineRange, DiffMode, DiffScopeKind, DiffSide,
     document::fixture,
     state::{
-        DisplayRow, FoldExpansion, RowChange, SelectedLines, changed_groups, clip_diff_range,
-        enclosing_reveal_range, expand_fold_range, expand_line_range, file_ixs,
-        is_line_in_scope_in_files, is_range_in_scope_in_files, project_rows_for,
-        project_rows_for_scoped, range_between, selected_span_for, splice_bounds,
+        DisplayRow, FoldExpansion, JumpView, RowChange, SelectedLines, changed_groups,
+        clip_diff_range, enclosing_reveal_range, expand_fold_range, expand_line_range, file_ixs,
+        flash_alpha, is_line_in_scope_in_files, is_range_in_scope_in_files, jump_scroll,
+        project_rows_for, project_rows_for_scoped, range_between, selected_span_for, splice_bounds,
     },
 };
 
@@ -350,9 +351,117 @@ fn expand_line_and_enclosing_reveal_bound_large_folds() {
     assert_eq!(expand_line_range(10..200, 15, 20), 10..36);
     assert_eq!(expand_line_range(10..200, 195, 20), 175..200);
 
-    assert_eq!(enclosing_reveal_range(20..100, 10), None);
-    assert_eq!(enclosing_reveal_range(20..100, 75), Some((75..100, false)));
-    assert_eq!(enclosing_reveal_range(20..200, 30), Some((30..40, true)));
+    assert_eq!(enclosing_reveal_range(20..100, 10, 12), None);
+    assert_eq!(enclosing_reveal_range(20..100, 75, 77), Some(75..100));
+    assert_eq!(enclosing_reveal_range(20..200, 30, 32), Some(30..40));
+    assert_eq!(enclosing_reveal_range(20..200, 30, 45), Some(30..46));
+}
+
+fn view(top: (usize, f32)) -> JumpView {
+    JumpView {
+        top,
+        viewport: 100.0,
+        top_inset: 0.0,
+        bottom_inset: 0.0,
+        settled: true,
+    }
+}
+
+fn assert_scroll(scroll: Option<(usize, f32)>, expected: Option<(usize, f32)>) {
+    match (scroll, expected) {
+        (None, None) => {}
+        (Some((ix, offset)), Some((want_ix, want_offset))) => {
+            assert_eq!(ix, want_ix);
+            assert!(
+                (offset - want_offset).abs() < 1e-3,
+                "{offset} vs {want_offset}"
+            );
+        }
+        _ => panic!("{scroll:?} vs {expected:?}"),
+    }
+}
+
+#[rstest]
+#[case::fully_visible(5, (0, 0.0), None)]
+#[case::touching_the_bottom(9, (0, 0.0), None)]
+#[case::below_the_viewport(10, (0, 0.0), Some((6, 40.0 - 100.0 / 3.0)))]
+#[case::cut_by_the_top(5, (5, 4.0), Some((1, 40.0 - 100.0 / 3.0)))]
+#[case::above_the_viewport(3, (20, 5.0), Some((0, 0.0)))]
+fn a_jump_leaves_a_visible_row_alone_and_puts_the_rest_a_third_down(
+    #[case] row: usize,
+    #[case] top: (usize, f32),
+    #[case] expected: Option<(usize, f32)>,
+) {
+    assert_scroll(jump_scroll(|_| 10.0, row, view(top)), expected);
+}
+
+#[test]
+fn a_jump_keeps_clear_of_the_edges_and_of_rows_not_laid_out_yet() {
+    let inset = JumpView {
+        top_inset: 20.0,
+        bottom_inset: 10.0,
+        ..view((0, 0.0))
+    };
+    assert_scroll(jump_scroll(|_| 10.0, 1, inset), Some((0, 0.0)));
+    assert_scroll(jump_scroll(|_| 10.0, 2, inset), None);
+    assert_scroll(jump_scroll(|_| 10.0, 8, inset), None);
+    assert_scroll(
+        jump_scroll(|_| 10.0, 9, inset),
+        Some((5, 40.0 - 100.0 / 3.0)),
+    );
+
+    let unsettled = JumpView {
+        settled: false,
+        ..view((0, 0.0))
+    };
+    assert_scroll(
+        jump_scroll(|_| 10.0, 5, unsettled),
+        Some((1, 40.0 - 100.0 / 3.0)),
+    );
+
+    let zero = JumpView {
+        viewport: 0.0,
+        ..view((0, 0.0))
+    };
+    assert_eq!(jump_scroll(|_| 10.0, 7, zero), Some((7, 0.0)));
+}
+
+#[test]
+fn a_tall_row_is_raised_until_its_bottom_fits() {
+    let tall = |ix: usize| if ix == 10 { 80.0 } else { 10.0 };
+    assert_scroll(jump_scroll(tall, 10, view((0, 0.0))), Some((8, 0.0)));
+    let huge = |ix: usize| if ix == 10 { 150.0 } else { 10.0 };
+    assert_scroll(jump_scroll(huge, 10, view((0, 0.0))), Some((10, 0.0)));
+    let under_header = JumpView {
+        top_inset: 30.0,
+        ..view((0, 0.0))
+    };
+    assert_scroll(jump_scroll(huge, 10, under_header), Some((7, 0.0)));
+}
+
+#[test]
+fn in_a_short_view_a_jump_still_clears_the_top_inset() {
+    let short = JumpView {
+        top: (0, 0.0),
+        viewport: 200.0,
+        top_inset: 80.0,
+        bottom_inset: 20.0,
+        settled: true,
+    };
+    assert_scroll(jump_scroll(|_| 20.0, 20, short), Some((16, 0.0)));
+}
+
+#[test]
+fn a_flash_holds_then_fades_out_unless_motion_is_reduced() {
+    let at = std::time::Duration::from_millis;
+    assert_eq!(flash_alpha(at(0), false), Some(1.0));
+    assert_eq!(flash_alpha(at(400), false), Some(1.0));
+    let fading = flash_alpha(at(1000), false).unwrap();
+    assert!(0.0 < fading && fading < 1.0);
+    assert!(flash_alpha(at(1500), false).unwrap() < fading);
+    assert_eq!(flash_alpha(at(1600), false), None);
+    assert_eq!(flash_alpha(at(1000), true), Some(1.0));
+    assert_eq!(flash_alpha(at(1600), true), None);
 }
 
 #[test]

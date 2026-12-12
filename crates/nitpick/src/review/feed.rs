@@ -61,7 +61,13 @@ impl FeedEntry {
 #[derive(Clone)]
 pub(super) enum PendingScroll {
     File(usize),
-    Line(usize, DiffLinePosition),
+    Line(usize, DiffLinePosition, LineReveal),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LineReveal {
+    Scroll,
+    Jump,
 }
 
 struct ParseJob {
@@ -169,6 +175,10 @@ impl FeedState {
 
     pub(super) fn is_loading(&self) -> bool {
         self.loading
+    }
+
+    pub(super) fn sticky_height(&self) -> f32 {
+        self.sticky_height
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -559,7 +569,7 @@ impl ReviewView {
 
         let pending = self.feed.pending_scroll.take();
         let keep_expanded_file = match &pending {
-            Some(PendingScroll::File(f)) | Some(PendingScroll::Line(f, _)) => Some(*f),
+            Some(PendingScroll::File(f)) | Some(PendingScroll::Line(f, _, _)) => Some(*f),
             None => self.current_file,
         };
         let collapse_viewed = settings(cx).collapse_viewed_files;
@@ -680,17 +690,21 @@ impl ReviewView {
                 self.request_blame(cx);
                 true
             }
-            PendingScroll::Line(file, position) => {
+            PendingScroll::Line(file, position, reveal) => {
                 let Some(ix) = self.feed.index_of_file(file) else {
                     if self.feed_include_missing_file(file) {
                         self.current_file = Some(file);
-                        self.install_feed(Some(PendingScroll::Line(file, position)), true, cx);
+                        self.install_feed(
+                            Some(PendingScroll::Line(file, position, reveal)),
+                            true,
+                            cx,
+                        );
                         return true;
                     }
                     return false;
                 };
                 if !self.diff.read(cx).is_line_in_scope(&position) {
-                    if self.feed_widen_for_line(file, position, cx) {
+                    if self.feed_widen_for_line(file, position, reveal, cx) {
                         return true;
                     }
                     return self.apply_pending_scroll(PendingScroll::File(file), force_sync, cx);
@@ -704,8 +718,10 @@ impl ReviewView {
                 if file_changed || self.shown_at.is_none() {
                     self.shown_at = Some(Instant::now());
                 }
-                self.diff
-                    .update(cx, |state, cx| state.scroll_to_line(position, cx));
+                self.diff.update(cx, |state, cx| match reveal {
+                    LineReveal::Scroll => state.scroll_to_line(position, cx),
+                    LineReveal::Jump => state.jump_to_line(position, cx),
+                });
                 if file_changed || force_sync {
                     self.sync_feed_tree_selection(file, gpui::ScrollStrategy::Center, cx);
                     self.request_blame(cx);
@@ -719,6 +735,7 @@ impl ReviewView {
         &mut self,
         file: usize,
         position: DiffLinePosition,
+        reveal: LineReveal,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.unviewed_only {
@@ -729,7 +746,7 @@ impl ReviewView {
             return false;
         }
         self.current_file = Some(file);
-        self.install_feed(Some(PendingScroll::Line(file, position)), true, cx);
+        self.install_feed(Some(PendingScroll::Line(file, position, reveal)), true, cx);
         true
     }
 
@@ -752,7 +769,7 @@ impl ReviewView {
             LineKind::Removed { old } => (DiffSide::Original, old),
         };
         let position = DiffLinePosition::new(shown.path.clone(), side, line as usize);
-        self.feed.pending_scroll = Some(PendingScroll::Line(file, position));
+        self.feed.pending_scroll = Some(PendingScroll::Line(file, position, LineReveal::Scroll));
         self.change_cursor = self
             .wanted_for(file)
             .map_or(Some(run), |runs| runs.iter().position(|&r| r == run));
@@ -836,6 +853,7 @@ impl ReviewView {
         &mut self,
         file: usize,
         position: DiffLinePosition,
+        reveal: LineReveal,
         cx: &mut Context<Self>,
     ) {
         let from = self.current_section();
@@ -865,7 +883,7 @@ impl ReviewView {
         if section_changed || spec_changed || self.feed.is_loading() {
             self.current_file = Some(file);
             self.install_feed(
-                Some(PendingScroll::Line(file, position)),
+                Some(PendingScroll::Line(file, position, reveal)),
                 section_changed,
                 cx,
             );
@@ -879,18 +897,18 @@ impl ReviewView {
                 self.feed.extra_file = Some(file);
             }
             self.current_file = Some(file);
-            self.install_feed(Some(PendingScroll::Line(file, position)), true, cx);
+            self.install_feed(Some(PendingScroll::Line(file, position, reveal)), true, cx);
             return;
         }
         if !self.diff.read(cx).is_line_in_scope(&position) {
-            if !self.feed_widen_for_line(file, position, cx) {
+            if !self.feed_widen_for_line(file, position, reveal, cx) {
                 self.apply_pending_scroll(PendingScroll::File(file), false, cx);
                 cx.emit(ReviewEvent::Changed);
                 cx.notify();
             }
             return;
         }
-        self.apply_pending_scroll(PendingScroll::Line(file, position), false, cx);
+        self.apply_pending_scroll(PendingScroll::Line(file, position, reveal), false, cx);
         self.change_cursor = None;
         cx.emit(ReviewEvent::Changed);
         cx.notify();

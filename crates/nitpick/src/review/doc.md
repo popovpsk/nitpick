@@ -58,7 +58,7 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   `overview_changes` and cached `overview_markers`) with its
   movable split divider; the sliding, resizable tree panel; the assistant panel's place in
   the body; `Render for ReviewView`.
-- `feed.rs` — continuous all-files diff mode (`FeedState`, `FeedEntry`, `PendingScroll`,
+- `feed.rs` — continuous all-files diff mode (`FeedState`, `FeedEntry`, `PendingScroll`, `LineReveal`,
   `render_feed_header`, `render_sticky_header`): parses the active review's visible files (or
   the active block's files and runs in block mode) on GPUI's background executor into one
   multi-file `DiffState`, keeping the files it already parsed for this review, renders per-file
@@ -393,7 +393,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   48 MB it is recomputed with 3 lines and the header says so.
 - Single-file mode (`DiffViewMode::SingleFile`, default) puts one file in `DiffState` at a time
   with `header_visible(false)` and bounds highlighting work on huge reviews. All-files mode
-  (`DiffViewMode::AllFiles`, toggled from the toolbar, Settings or `ToggleAllFiles`) parses all
+  (`DiffViewMode::AllFiles`, toggled from the toolbar or `ToggleAllFiles`; the settings page has no switch for it, the
+  toolbar's is the one place) parses all
   files in tree order (or the current block's files in block mode) off the UI thread into one
   multi-file `DiffState` with `header_visible(true)`, custom per-file headers
   (`feed::render_feed_header`), and a pinned top sticky header (`feed::render_sticky_header`);
@@ -872,7 +873,12 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   the file to a block's part; a second click meanwhile replaces
   the parked link instead of starting another return. A line on an out-of-scope change (or in a
   skipped multi-hunk section) widens the view first (`widen_for`), while an unchanged line inside
-  an in-scope file unfolds in place.
+  an in-scope file unfolds in place. Jumps to a thread, a draft, the composer, a link or moved
+  code go through
+  `DiffState::jump_to_line`, which keeps the line on screen if it already is, else places it a
+  third of the way down, and flashes it; in all-files mode the feed carries that choice in
+  `PendingScroll::Line`'s `LineReveal::Jump`. Change navigation and find keep
+  `scroll_to_line` (`LineReveal::Scroll`): their targets are already highlighted.
   `AskAgent` puts a link to the selection into the assistant's input; the selection is not
   linked in the single-commit view (`agent/doc.md`). The
   diff area has a context menu with that one item while the assistant is enabled (the selection

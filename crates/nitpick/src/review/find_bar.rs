@@ -937,7 +937,7 @@ impl ReviewView {
             } else {
                 hit
             };
-            self.feed_reveal_line(file, target, cx);
+            self.feed_reveal_line(file, target, super::feed::LineReveal::Scroll, cx);
             self.note_manual_scroll(cx);
             return;
         }
