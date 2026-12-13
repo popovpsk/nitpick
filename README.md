@@ -12,7 +12,13 @@ macOS · Windows · Linux
 
 </div>
 
-<img alt="Reviewing a branch" src=".docs/screenshots/review.webp">
+<img alt="Reviewing a pull request with grouped changes, side-by-side diff, and the review assistant" src=".docs/screenshots/review.webp">
+
+<p align="center">
+  <img width="32%" alt="Unified diff with inline Markdown comment composer and comments panel" src=".docs/screenshots/comments.webp">
+  <img width="32%" alt="Side-by-side diff highlighting a moved code block with edits" src=".docs/screenshots/moved-code.webp">
+  <img width="32%" alt="Side-by-side rendered Markdown diff with file tree" src=".docs/screenshots/markdown-diff.webp">
+</p>
 
 ## Highlights
 
@@ -25,8 +31,8 @@ macOS · Windows · Linux
 
 ## Everything you'd expect
 
-- Syntax highlighting for 25+ languages, image previews, blame.
-- Side-by-side or unified, whole-file view, line wrapping, ignore whitespace.
+- Syntax highlighting for 25+ languages, rendered Markdown diffs, image previews, blame.
+- Side-by-side or unified, moved-code detection, whole-file view, line wrapping, ignore whitespace.
 - Themes with separate syntax colors and Zed theme import.
 - Rebindable shortcuts, English and Russian, automatic updates.
 - Read-only: it never touches your files, only fetches and fast-forward pulls on request.
