@@ -2175,7 +2175,7 @@ fn language_dropdown(cx: &App) -> AnyElement {
                         .iter()
                         .map(|l| LangChoice::Named(l.code().to_string())),
                 )
-                .fold(menu, |menu, choice| {
+                .fold(menu.max_h(px(420.)).scrollable(true), |menu, choice| {
                     let checked = choice == current;
                     menu.item(
                         PopupMenuItem::new(lang_label(&choice))

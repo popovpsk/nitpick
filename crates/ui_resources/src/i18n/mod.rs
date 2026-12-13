@@ -2,10 +2,87 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use gpui::SharedString;
 
+mod cs;
+mod de;
 mod en;
+mod es;
+mod fr;
+mod hi;
+mod id;
+mod it;
+mod ja;
+mod ko;
+mod nl;
+mod pl;
+mod pt;
 mod ru;
+mod sv;
+mod th;
+mod tr;
+mod uk;
+mod vi;
+mod zh;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum Plural {
+    Other,
+    OneOther,
+    ZeroOneOther,
+    EastSlavic,
+    Polish,
+    Czech,
+}
+
+impl Plural {
+    fn form(self, count: u64) -> usize {
+        let (m10, m100) = (count % 10, count % 100);
+        match self {
+            Plural::Other => 0,
+            Plural::OneOther => usize::from(count != 1),
+            Plural::ZeroOneOther => usize::from(count > 1),
+            Plural::EastSlavic => {
+                if m10 == 1 && m100 != 11 {
+                    0
+                } else if (2..=4).contains(&m10) && !(12..=14).contains(&m100) {
+                    1
+                } else {
+                    2
+                }
+            }
+            Plural::Polish => {
+                if count == 1 {
+                    0
+                } else if (2..=4).contains(&m10) && !(12..=14).contains(&m100) {
+                    1
+                } else {
+                    2
+                }
+            }
+            Plural::Czech => {
+                if count == 1 {
+                    0
+                } else if (2..=4).contains(&count) {
+                    1
+                } else {
+                    2
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn expected_forms(self) -> usize {
+        match self {
+            Plural::Other => 1,
+            Plural::OneOther | Plural::ZeroOneOther => 2,
+            Plural::EastSlavic | Plural::Polish | Plural::Czech => 3,
+        }
+    }
+}
 
 pub struct Strings {
+    plural: Plural,
     pub automatic_updates: SharedString,
     pub automatic_updates_desc: SharedString,
     pub checking_for_updates: SharedString,
@@ -642,7 +719,7 @@ impl Strings {
     }
 
     pub fn worktree_changed(&self, count: usize) -> String {
-        plural(&self.worktree_changed_t, count as u64)
+        self.plural(&self.worktree_changed_t, count as u64)
     }
 
     pub fn downloading_update(&self, version: &str) -> String {
@@ -864,19 +941,19 @@ impl Strings {
             (&self.years_ago_t, YEAR)
         };
         let count = seconds / unit;
-        plural(template, count.unsigned_abs())
+        self.plural(template, count.unsigned_abs())
     }
 
     pub fn commits_count(&self, count: usize) -> String {
-        plural(&self.commits_count_t, count as u64)
+        self.plural(&self.commits_count_t, count as u64)
     }
 
     pub fn md_unchanged(&self, count: usize) -> String {
-        plural(&self.md_unchanged_t, count as u64)
+        self.plural(&self.md_unchanged_t, count as u64)
     }
 
     pub fn md_comments(&self, count: usize) -> String {
-        plural(&self.md_comments_t, count as u64)
+        self.plural(&self.md_comments_t, count as u64)
     }
 
     pub fn overview_block(&self, number: usize) -> String {
@@ -888,18 +965,18 @@ impl Strings {
     }
 
     pub fn overview_files(&self, count: usize) -> String {
-        plural(&self.overview_files_t, count as u64)
+        self.plural(&self.overview_files_t, count as u64)
     }
 
     pub fn overview_hide(&self, count: usize) -> String {
-        plural(&self.overview_hide_t, count as u64)
+        self.plural(&self.overview_hide_t, count as u64)
     }
 
     pub fn overview_marker(&self, blocks: usize) -> String {
         if blocks == 0 {
             self.overview_marker_plain.to_string()
         } else {
-            plural(&self.overview_marker_t, blocks as u64)
+            self.plural(&self.overview_marker_t, blocks as u64)
         }
     }
 
@@ -908,43 +985,43 @@ impl Strings {
     }
 
     pub fn diff_viewer_files(&self, count: usize) -> String {
-        plural(&self.diff_viewer_files_t, count as u64)
+        self.plural(&self.diff_viewer_files_t, count as u64)
     }
 
     pub fn diff_expand_below(&self, count: usize) -> String {
-        plural(&self.diff_expand_below_t, count as u64)
+        self.plural(&self.diff_expand_below_t, count as u64)
     }
 
     pub fn diff_expand_above(&self, count: usize) -> String {
-        plural(&self.diff_expand_above_t, count as u64)
+        self.plural(&self.diff_expand_above_t, count as u64)
     }
 
     pub fn diff_unchanged_lines(&self, count: usize) -> String {
-        plural(&self.diff_unchanged_lines_t, count as u64)
+        self.plural(&self.diff_unchanged_lines_t, count as u64)
     }
 
     pub fn diff_expand_lines(&self, count: usize) -> String {
-        plural(&self.diff_expand_lines_t, count as u64)
+        self.plural(&self.diff_expand_lines_t, count as u64)
     }
 
     pub fn diff_hidden_lines(&self, count: usize) -> String {
-        plural(&self.diff_hidden_lines_t, count as u64)
+        self.plural(&self.diff_hidden_lines_t, count as u64)
     }
 
     pub fn diff_expand_hidden_lines(&self, count: usize) -> String {
-        plural(&self.diff_expand_hidden_lines_t, count as u64)
+        self.plural(&self.diff_expand_hidden_lines_t, count as u64)
     }
 
     pub fn diff_hidden_outside_group(&self, count: usize) -> String {
-        plural(&self.diff_hidden_outside_group_t, count as u64)
+        self.plural(&self.diff_hidden_outside_group_t, count as u64)
     }
 
     pub fn diff_hidden_viewed(&self, count: usize) -> String {
-        plural(&self.diff_hidden_viewed_t, count as u64)
+        self.plural(&self.diff_hidden_viewed_t, count as u64)
     }
 
     pub fn diff_hidden_other_changes(&self, count: usize) -> String {
-        plural(&self.diff_hidden_other_changes_t, count as u64)
+        self.plural(&self.diff_hidden_other_changes_t, count as u64)
     }
 
     pub fn diff_muted_other_group_named(&self, group: &str) -> String {
@@ -982,41 +1059,34 @@ impl Strings {
     pub fn diff_source_line(&self, side: &str, line: usize) -> String {
         fill(&self.diff_source_line_t, &[side, &line.to_string()])
     }
-}
 
-fn plural(template: &str, count: u64) -> String {
-    let forms: Vec<&str> = template.split('|').collect();
-    let form = if forms.len() == 3 {
-        match (count % 10, count % 100) {
-            (1, rest) if rest != 11 => 0,
-            (2..=4, rest) if !(12..=14).contains(&rest) => 1,
-            _ => 2,
-        }
-    } else {
-        usize::from(count != 1)
-    };
-    fill(
-        forms
-            .get(form)
-            .or(forms.last())
-            .copied()
-            .unwrap_or_default(),
-        &[&count.to_string()],
-    )
+    fn plural(&self, template: &str, count: u64) -> String {
+        let forms: Vec<&str> = template.split('|').collect();
+        let form = self.plural.form(count);
+        fill(
+            forms
+                .get(form)
+                .or(forms.last())
+                .copied()
+                .unwrap_or_default(),
+            &[&count.to_string()],
+        )
+    }
 }
 
 #[macro_export]
 #[doc(hidden)]
 macro_rules! lang {
-    ($($key:ident : $val:literal),* $(,)?) => {
+    (plural: $plural:ident, $($key:ident : $val:literal),* $(,)?) => {
         $crate::i18n::Strings {
+            plural: $crate::i18n::Plural::$plural,
             $( $key: ::gpui::SharedString::new_static($val) ),*
         }
     };
 }
 
 macro_rules! languages {
-    ($($variant:ident => ($code:literal, $name:literal, $table:path)),* $(,)?) => {
+    ($($variant:ident => ($code:literal, $name:literal, $english:literal, $table:path)),* $(,)?) => {
         #[derive(Copy, Clone, PartialEq, Eq, Debug)]
         pub enum Lang {
             $($variant),*
@@ -1035,6 +1105,10 @@ macro_rules! languages {
                 match self { $(Lang::$variant => $name),* }
             }
 
+            pub fn english_name(self) -> &'static str {
+                match self { $(Lang::$variant => $english),* }
+            }
+
             pub fn strings(self) -> &'static Strings {
                 match self { $(Lang::$variant => &$table),* }
             }
@@ -1050,18 +1124,37 @@ macro_rules! languages {
 }
 
 languages! {
-    En => ("en", "English", en::EN),
-    Ru => ("ru", "Русский", ru::RU),
+    En => ("en", "English", "English", en::EN),
+    Es => ("es", "Español", "Spanish", es::ES),
+    Zh => ("zh", "简体中文", "Simplified Chinese", zh::ZH),
+    Pt => ("pt", "Português (Brasil)", "Brazilian Portuguese", pt::PT),
+    Ru => ("ru", "Русский", "Russian", ru::RU),
+    Ja => ("ja", "日本語", "Japanese", ja::JA),
+    De => ("de", "Deutsch", "German", de::DE),
+    Fr => ("fr", "Français", "French", fr::FR),
+    Ko => ("ko", "한국어", "Korean", ko::KO),
+    It => ("it", "Italiano", "Italian", it::IT),
+    Tr => ("tr", "Türkçe", "Turkish", tr::TR),
+    Pl => ("pl", "Polski", "Polish", pl::PL),
+    Nl => ("nl", "Nederlands", "Dutch", nl::NL),
+    Uk => ("uk", "Українська", "Ukrainian", uk::UK),
+    Vi => ("vi", "Tiếng Việt", "Vietnamese", vi::VI),
+    Id => ("id", "Bahasa Indonesia", "Indonesian", id::ID),
+    Th => ("th", "ไทย", "Thai", th::TH),
+    Cs => ("cs", "Čeština", "Czech", cs::CS),
+    Sv => ("sv", "Svenska", "Swedish", sv::SV),
+    Hi => ("hi", "हिन्दी", "Hindi", hi::HI),
 }
 
 impl Lang {
     pub fn from_locale(locale: &str) -> Lang {
         let prefix = locale
-            .split(['-', '_'])
+            .split(['-', '_', '.', '@'])
             .next()
             .unwrap_or("")
             .to_ascii_lowercase();
-        Self::from_code(&prefix).unwrap_or(Lang::En)
+        let prefix = if prefix == "in" { "id" } else { &prefix };
+        Self::from_code(prefix).unwrap_or(Lang::En)
     }
 
     pub fn system() -> Lang {
@@ -1104,10 +1197,26 @@ mod tests {
     }
 
     #[test]
+    fn twenty_languages() {
+        assert_eq!(Lang::all().len(), 20);
+    }
+
+    #[test]
     fn locale_maps_to_language() {
         assert_eq!(Lang::from_locale("ru-RU"), Lang::Ru);
         assert_eq!(Lang::from_locale("ru_RU"), Lang::Ru);
         assert_eq!(Lang::from_locale("en-US"), Lang::En);
+        assert_eq!(Lang::from_locale("zh_Hans_CN"), Lang::Zh);
+        assert_eq!(Lang::from_locale("pt-BR"), Lang::Pt);
+        assert_eq!(Lang::from_locale("uk_UA"), Lang::Uk);
+        assert_eq!(Lang::from_locale("pl-PL"), Lang::Pl);
+        assert_eq!(Lang::from_locale("cs-CZ"), Lang::Cs);
+        assert_eq!(Lang::from_locale("ja-JP"), Lang::Ja);
+        assert_eq!(Lang::from_locale("ko-KR"), Lang::Ko);
+        assert_eq!(Lang::from_locale("hi-IN"), Lang::Hi);
+        assert_eq!(Lang::from_locale("de.UTF-8"), Lang::De);
+        assert_eq!(Lang::from_locale("fr@euro"), Lang::Fr);
+        assert_eq!(Lang::from_locale("in_ID"), Lang::Id);
         assert_eq!(Lang::from_locale("xx"), Lang::En);
         assert_eq!(Lang::from_locale(""), Lang::En);
     }
@@ -1117,7 +1226,62 @@ mod tests {
         for &lang in Lang::all() {
             assert_eq!(Lang::from_code(lang.code()), Some(lang));
             assert_eq!(Lang::from_index(lang.index()), lang);
+            assert!(!lang.display_name().is_empty(), "{lang:?}");
+            assert!(
+                !lang.english_name().is_empty() && lang.english_name().is_ascii(),
+                "{lang:?}"
+            );
+            assert!(!lang.strings().settings.is_empty(), "{lang:?}");
         }
+    }
+
+    #[test]
+    fn plural_families_pick_the_right_form() {
+        assert_eq!(Plural::Other.form(0), 0);
+        assert_eq!(Plural::Other.form(1), 0);
+        assert_eq!(Plural::Other.form(5), 0);
+
+        assert_eq!(Plural::OneOther.form(0), 1);
+        assert_eq!(Plural::OneOther.form(1), 0);
+        assert_eq!(Plural::OneOther.form(2), 1);
+
+        assert_eq!(Plural::ZeroOneOther.form(0), 0);
+        assert_eq!(Plural::ZeroOneOther.form(1), 0);
+        assert_eq!(Plural::ZeroOneOther.form(2), 1);
+
+        assert_eq!(Plural::EastSlavic.form(0), 2);
+        assert_eq!(Plural::EastSlavic.form(1), 0);
+        assert_eq!(Plural::EastSlavic.form(2), 1);
+        assert_eq!(Plural::EastSlavic.form(5), 2);
+        assert_eq!(Plural::EastSlavic.form(11), 2);
+        assert_eq!(Plural::EastSlavic.form(12), 2);
+        assert_eq!(Plural::EastSlavic.form(14), 2);
+        assert_eq!(Plural::EastSlavic.form(21), 0);
+        assert_eq!(Plural::EastSlavic.form(22), 1);
+        assert_eq!(Plural::EastSlavic.form(101), 0);
+        assert_eq!(Plural::EastSlavic.form(111), 2);
+        assert_eq!(Plural::EastSlavic.form(112), 2);
+
+        assert_eq!(Plural::Polish.form(0), 2);
+        assert_eq!(Plural::Polish.form(1), 0);
+        assert_eq!(Plural::Polish.form(2), 1);
+        assert_eq!(Plural::Polish.form(5), 2);
+        assert_eq!(Plural::Polish.form(11), 2);
+        assert_eq!(Plural::Polish.form(12), 2);
+        assert_eq!(Plural::Polish.form(14), 2);
+        assert_eq!(Plural::Polish.form(21), 2);
+        assert_eq!(Plural::Polish.form(22), 1);
+        assert_eq!(Plural::Polish.form(101), 2);
+        assert_eq!(Plural::Polish.form(111), 2);
+        assert_eq!(Plural::Polish.form(112), 2);
+
+        assert_eq!(Plural::Czech.form(0), 2);
+        assert_eq!(Plural::Czech.form(1), 0);
+        assert_eq!(Plural::Czech.form(2), 1);
+        assert_eq!(Plural::Czech.form(4), 1);
+        assert_eq!(Plural::Czech.form(5), 2);
+        assert_eq!(Plural::Czech.form(22), 2);
+        assert_eq!(Plural::Czech.form(101), 2);
     }
 
     #[test]
@@ -1189,6 +1353,7 @@ mod tests {
                 &s.assistant_link_missing_t,
                 &s.overview_block_t,
                 &s.overview_hidden_t,
+                &s.impact_bad_id_t,
                 &s.open_request_t,
                 &s.moved_to_t,
                 &s.moved_from_t,
@@ -1210,6 +1375,9 @@ mod tests {
                 &s.days_ago_t,
                 &s.months_ago_t,
                 &s.years_ago_t,
+                &s.commits_count_t,
+                &s.md_unchanged_t,
+                &s.md_comments_t,
                 &s.overview_files_t,
                 &s.overview_hide_t,
                 &s.overview_marker_t,
@@ -1226,7 +1394,11 @@ mod tests {
                 &s.diff_hidden_other_changes_t,
             ] {
                 let forms: Vec<&str> = template.split('|').collect();
-                assert!(matches!(forms.len(), 2 | 3), "{lang:?}: {template}");
+                assert_eq!(
+                    forms.len(),
+                    s.plural.expected_forms(),
+                    "{lang:?}: {template}"
+                );
                 for form in forms {
                     assert_eq!(form.matches("{}").count(), 1, "{lang:?}: {template}");
                 }
@@ -1243,6 +1415,41 @@ mod tests {
             ] {
                 assert_eq!(template.matches("{}").count(), 2, "{lang:?}: {template}");
             }
+        }
+    }
+
+    #[test]
+    fn special_literals_preserved_across_all_languages() {
+        for &lang in Lang::all() {
+            let s = lang.strings();
+            assert!(
+                s.editor_command_desc.contains("{file}")
+                    && s.editor_command_desc.contains("{line}")
+                    && s.editor_command_desc.contains("{root}"),
+                "{lang:?}: {}",
+                s.editor_command_desc
+            );
+            assert!(
+                s.impact_id_placeholder
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic())
+                    && s.impact_id_placeholder
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric()),
+                "{lang:?}: {}",
+                s.impact_id_placeholder
+            );
+            assert!(
+                s.markdown_too_deep.starts_with('*') && s.markdown_too_deep.ends_with('*'),
+                "{lang:?}: {}",
+                s.markdown_too_deep
+            );
+            assert!(
+                s.remote_prefix.ends_with(' '),
+                "{lang:?}: {:?}",
+                s.remote_prefix
+            );
         }
     }
 

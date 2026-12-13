@@ -34,7 +34,7 @@ macOS · Windows · Linux
 - Side-by-side, unified, or continuous all-files view, with moved-code hints and rendered Markdown diffs.
 - Syntax highlighting for 25+ languages, image previews, blame, and multi-file search.
 - Bring your own assistant (Claude Code, Codex, OpenCode, Pi, ACP, or an API key) — strictly read-only.
-- Themes with Zed import, rebindable shortcuts, English and Russian, automatic updates.
+- Themes with Zed import, rebindable shortcuts, 20 UI languages, automatic updates.
 - Read-only: never touches your files, only fetches and fast-forward pulls on request.
 
 ## Download

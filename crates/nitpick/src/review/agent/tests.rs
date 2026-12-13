@@ -307,6 +307,14 @@ fn disk_matches_compares_the_checkout_head(
 fn language_names_are_english_names() {
     assert_eq!(language_name(Lang::En), "English");
     assert_eq!(language_name(Lang::Ru), "Russian");
+    assert_eq!(language_name(Lang::Zh), "Simplified Chinese");
+    assert_eq!(language_name(Lang::Pt), "Brazilian Portuguese");
+    assert_eq!(language_name(Lang::Uk), "Ukrainian");
+    for &lang in Lang::all() {
+        let name = language_name(lang);
+        assert!(!name.is_empty(), "{lang:?}");
+        assert!(name.is_ascii(), "{lang:?}: {name}");
+    }
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {

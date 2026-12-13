@@ -2,6 +2,7 @@ use crate::i18n::Strings;
 use crate::lang;
 
 pub static RU: Strings = lang! {
+    plural: EastSlavic,
     automatic_updates: "Автоматические обновления",
     automatic_updates_desc: "Проверять и скачивать обновления в фоне",
     checking_for_updates: "Проверка обновлений…",

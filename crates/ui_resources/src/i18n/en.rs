@@ -2,6 +2,7 @@ use crate::i18n::Strings;
 use crate::lang;
 
 pub static EN: Strings = lang! {
+    plural: OneOther,
     automatic_updates: "Automatic updates",
     automatic_updates_desc: "Check for and download updates in the background",
     checking_for_updates: "Checking for updates…",

@@ -26,9 +26,9 @@ conversion itself (`zed_theme`); applying a theme or syntax palette (`nitpick/sr
   re-import keeps its names; a non-theme file writes nothing.
 - `themes/` — one JSON per theme family; `one.json` is Zed's built-in One Dark / One Light
   (not an extension, so Zed's folders never offer it), converted with `zed_theme`.
-- `i18n/mod.rs` — the `Strings` schema, `lang!` / `languages!`, `Lang`, the active-language
+- `i18n/mod.rs` — the `Strings` schema, `Plural` families, `lang!` / `languages!`, `Lang` (code, endonym `display_name`, `english_name` for the assistant prompt), the active-language
   atomic (`set_active`, `active`, `strings`), interpolation accessors, `relative_time`.
-- `i18n/en.rs`, `i18n/ru.rs` — one `static` table per language.
+- `i18n/<code>.rs` — one `pub static` table per language (20 languages: `en`, `es`, `zh`, `pt`, `ru`, `ja`, `de`, `fr`, `ko`, `it`, `tr`, `pl`, `nl`, `uk`, `vi`, `id`, `th`, `cs`, `sv`, `hi`).
 - `../build.rs` — reruns the build when any file under `assets/` changes, so `rust-embed`
   picks up new icons. The path is relative (cargo resolves it against the package and scans
   the folder): a path built with `env!("CARGO_MANIFEST_DIR")` is baked into the compiled
@@ -59,8 +59,6 @@ conversion itself (`zed_theme`); applying a theme or syntax palette (`nitpick/sr
 - Interpolated strings keep a `{}` template in a `*_t` field and are read only through an
   accessor on `impl Strings`; a test checks each template's placeholder count, since `fill`
   silently drops mismatched arguments.
-- Plural templates (`*_ago_t`) hold `|`-separated forms, each with one `{}`: two forms use
-  the English rule (one / other), three the Russian one (1, 21 / 2–4, 22–24 / the rest);
-  a test checks the form counts. `relative_time` picks minutes, hours, days, 30-day months
+- Plural templates (count-based `*_ago_t`, `commits_count_t`, `worktree_changed_t`, `md_*_t`, `overview_*_t` and `diff_*_t` fields) hold `|`-separated forms, each with one `{}`: the language table's `Plural` family picks the form (`Other` 1 form for invariant languages; `OneOther` 2 forms for `n == 1`, including colloquial pt-BR and Hindi UI plural for `0`; `ZeroOneOther` 2 forms for French `n <= 1`; `EastSlavic` 3 forms for Russian and Ukrainian; `Polish` 3 forms; `Czech` 3 forms). A test checks every template's placeholder and form counts across all 20 languages. `relative_time` picks minutes, hours, days, 30-day months
   or 365-day years, and "just now" under a minute (or for a time in the future).
-- `Lang::from_locale` matches the language prefix of an OS locale and falls back to English.
+- `Lang::from_locale` matches the language prefix of an OS or POSIX locale (including legacy `in` → `id`) and falls back to English.

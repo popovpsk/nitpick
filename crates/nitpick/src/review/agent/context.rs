@@ -319,10 +319,7 @@ pub(super) fn update_delta(
 }
 
 pub(super) fn language_name(lang: Lang) -> &'static str {
-    match lang {
-        Lang::En => "English",
-        Lang::Ru => "Russian",
-    }
+    lang.english_name()
 }
 
 pub(super) fn disk_matches(disk_head: Option<&str>, head_sha: Option<&str>) -> bool {
