@@ -4,7 +4,7 @@
 
 # Nitpick
 
-**A fast, native reviewer for huge merge requests, built in Rust and GPUI**: see only what a branch brings, keep track of every file you have read, and stay on the keyboard.
+**A fast, native app for reviewing huge merge requests, built in Rust and GPUI**
 
 macOS · Windows · Linux
 
@@ -22,20 +22,20 @@ macOS · Windows · Linux
 
 ## Highlights
 
-- **Only what the branch brings** — the diff from the merge base, like GitLab; commits the target gained since never leak in.
-- **Progress that survives pushes** — viewed marks stick to the file's exact version: a new push brings back only the files it touched, and *since last view* shows just what changed since you read it.
-- **Hide the noise** — gitignore-style patterns for lock files, generated code and mocks (`mocks/`), per repository or everywhere.
-- **GitLab and GitHub without the browser** — open merge requests by list, URL or `!123`; read, reply, resolve, edit and approve right in the diff, with every code thread in one list.
-- **An assistant that reads the change with you** — uses the agent CLI you already have installed and logged in (Claude Code, Codex, OpenCode, Pi, deepseek-harness or any ACP agent). It explains what the change does, suggests a reading order with links that jump straight to the diff line, and answers questions about the code or your selection. It runs read-only: its editing tools are turned off, and nitpick never touches your files. Each window has its own thread with the agent; the conversation lives in the window and in the agent's own session store, and nitpick keeps only the session id, so a thread can be continued later and its earlier messages are read back from the agent when you return. You can add your own standing instructions in the settings.
-- **Your own changes** — review staged, unstaged and untracked files before you commit.
+- **Only what the branch brings** — diffs against the merge base, so target branch commits never get in the way.
+- **Progress that sticks** — step away without re-reading the same code twice, and come back after a new push to review only what actually changed.
+- **Skip the noise** — keep lock files, generated code, and mocks out of your diff and progress.
+- **Guided, not automated** — instead of walls of text or AI bug comments, an optional assistant works right in the UI. It breaks large diffs into self-contained groups in reading order so you review one idea at a time, and flags high-impact changes (like API, data, infra, or your own) so nothing important slips past when you aren't reading every line.
+- **GitHub and GitLab without the browser** — open PRs and MRs, comment inline, resolve threads, and approve right in the diff.
+- **Before you commit** — review your own staged, unstaged, and untracked changes the same way.
 
 ## Everything you'd expect
 
-- Syntax highlighting for 25+ languages, rendered Markdown diffs, image previews, blame.
-- Side-by-side or unified, moved-code detection, whole-file view, line wrapping, ignore whitespace.
-- Themes with separate syntax colors and Zed theme import.
-- Rebindable shortcuts, English and Russian, automatic updates.
-- Read-only: it never touches your files, only fetches and fast-forward pulls on request.
+- Side-by-side, unified, or continuous all-files view, with moved-code hints and rendered Markdown diffs.
+- Syntax highlighting for 25+ languages, image previews, blame, and multi-file search.
+- Bring your own assistant (Claude Code, Codex, OpenCode, Pi, ACP, or an API key) — strictly read-only.
+- Themes with Zed import, rebindable shortcuts, English and Russian, automatic updates.
+- Read-only: never touches your files, only fetches and fast-forward pulls on request.
 
 ## Download
 
