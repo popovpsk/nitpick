@@ -12,11 +12,11 @@ macOS · Windows · Linux
 
 </div>
 
-<img alt="Reviewing a pull request with grouped changes, side-by-side diff, and the review assistant" src=".docs/screenshots/review.webp">
+<img alt="Reviewing a pull request with grouped changes and side-by-side diff" src=".docs/screenshots/review.webp">
 
 <p align="center">
   <img width="32%" alt="Unified diff with inline Markdown comment composer and comments panel" src=".docs/screenshots/comments.webp">
-  <img width="32%" alt="Side-by-side diff highlighting a moved code block with edits" src=".docs/screenshots/moved-code.webp">
+  <img width="32%" alt="Multi-file diff stream with viewed toggles and enclosing scope folds" src=".docs/screenshots/multi-file.webp">
   <img width="32%" alt="Side-by-side rendered Markdown diff with file tree" src=".docs/screenshots/markdown-diff.webp">
 </p>
 
