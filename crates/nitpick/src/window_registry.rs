@@ -9,6 +9,7 @@ use crate::recent::RecentRepos;
 pub struct WindowRepos {
     quitting: bool,
     order: u64,
+    opening: usize,
     windows: BTreeMap<WindowId, (u64, Option<PathBuf>)>,
 }
 
@@ -65,9 +66,23 @@ pub fn open_repos(cx: &App) -> Vec<PathBuf> {
     repos
 }
 
+pub fn begin_open(cx: &mut App) {
+    cx.default_global::<WindowRepos>().opening += 1;
+}
+
+pub fn finish_open(cx: &mut App) {
+    let registry = cx.default_global::<WindowRepos>();
+    registry.opening = registry.opening.saturating_sub(1);
+}
+
 pub fn has_windows(cx: &App) -> bool {
     cx.try_global::<WindowRepos>()
         .is_some_and(|registry| !registry.windows.is_empty())
+}
+
+pub fn has_windows_or_opening(cx: &App) -> bool {
+    cx.try_global::<WindowRepos>()
+        .is_some_and(|registry| !registry.windows.is_empty() || registry.opening > 0)
 }
 
 pub fn quitting(cx: &mut App) {

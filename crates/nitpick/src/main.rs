@@ -49,7 +49,8 @@ pub(crate) fn build_window_options(cx: &mut App) -> WindowOptions {
 
 pub fn open_window(repo: Option<PathBuf>, cx: &mut App) {
     let options = build_window_options(cx);
-    let result = cx.open_window(options, |window, cx| {
+    window_registry::begin_open(cx);
+    let task = cx.open_window(options, move |window, cx| {
         window_registry::register(window, cx);
         let view = cx.new(|cx| Workspace::new(repo, window, cx));
         if window.focused(cx).is_none() {
@@ -58,9 +59,16 @@ pub fn open_window(repo: Option<PathBuf>, cx: &mut App) {
         }
         cx.new(|cx| Root::new(view, window, cx))
     });
-    if let Err(err) = result {
-        log::error!("opening a window: {err}");
-    }
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            window_registry::finish_open(cx);
+            if let Err(err) = result {
+                log::error!("opening a window: {err}");
+            }
+        });
+    })
+    .detach();
 }
 
 fn open_startup_windows(cx: &mut App) {
@@ -85,7 +93,7 @@ fn main() {
 
     #[cfg(target_os = "macos")]
     app.on_reopen(|cx| {
-        if !window_registry::has_windows(cx) {
+        if !window_registry::has_windows_or_opening(cx) {
             open_window(None, cx);
         }
     });
@@ -125,7 +133,7 @@ fn main() {
         cx.on_window_closed(|cx, id| {
             window_registry::remove(id, cx);
             #[cfg(not(target_os = "macos"))]
-            if !window_registry::has_windows(cx) {
+            if !window_registry::has_windows_or_opening(cx) {
                 cx.quit();
             }
         })

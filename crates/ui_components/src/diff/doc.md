@@ -45,7 +45,7 @@ Not here: repository diffs or review persistence (`git_repo`, `review_core`, `ni
 
 - **Apache-2.0 attribution**: derived from `gpui-component` 0.11.0 (Longbridge / GPUI Kit) with its `LICENSE-APACHE` retained at crate root.
 - **Native tree-sitter injections**: enabled for all `LanguageRegistry` languages supplying `injections.scm` queries under bounded recursion, range, and byte caps.
-- **Pure `#[test]` unit suite**: `gpui-pre` `=0.3.14` cannot activate `test-support` because `gpui-pre-bench-metrics` `=0.3.14` was not published on crates.io, so diff behavior is verified with GUI-less `#[test]` suites.
+- **Pure `#[test]` unit suite**: diff behavior is verified with GUI-less `#[test]` suites without activating GPUI `test-support`.
 - **Fold headers only where the block changes**: a name repeated on every fold inside one function was noise; the block the reader is in comes from the fold where they entered it.
 - **Jumps flash, navigation does not**: links, threads, moved code and fold block names get the third-of-the-way placement and the flash; change navigation and find keep their own highlighting and top placement. No animated scrolling: the list has no animated scroll, and unmeasured row heights and fold expansion would make it jerk.
 - **Expand-all on every fold**: a fold's controls do not depend on its size, because a button that disappears on large folds read as missing; an accidental expand is undone by "Collapse expanded context", and the label is no longer a button that is easy to hit.

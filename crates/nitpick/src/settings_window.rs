@@ -1,4 +1,6 @@
+use std::cell::OnceCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::*;
 use gpui_component::{Root, TitleBar};
@@ -23,9 +25,19 @@ impl Opener {
     }
 }
 
+struct PendingOpen {
+    owner: Option<WindowId>,
+    repo: Option<PathBuf>,
+    section: Option<SettingsSection>,
+    repo_dirty: bool,
+    section_after_build: Option<SettingsSection>,
+    activate: bool,
+}
+
 #[derive(Default)]
 struct SettingsWindow {
     open: Option<(WindowHandle<Root>, WeakEntity<SettingsView>)>,
+    opening: Option<PendingOpen>,
     owner: Option<WindowId>,
 }
 
@@ -81,9 +93,43 @@ pub fn open(opener: Option<Opener>, section: Option<SettingsSection>, cx: &mut A
     let display = opener.as_ref().and_then(|o| o.display);
     let owner = opener.as_ref().map(|o| o.window);
     let repo = opener.and_then(|o| o.repo);
+    let state = cx.default_global::<SettingsWindow>();
+    state.open = None;
+    state.owner = None;
+    if let Some(pending) = state.opening.as_mut() {
+        if let Some(owner) = owner {
+            pending.owner = Some(owner);
+            pending.repo = repo;
+            pending.repo_dirty = true;
+        }
+        if let Some(section) = section {
+            pending.section = Some(section);
+            pending.section_after_build = Some(section);
+        }
+        pending.activate = true;
+        return;
+    }
+    state.opening = Some(PendingOpen {
+        owner,
+        repo,
+        section,
+        repo_dirty: false,
+        section_after_build: None,
+        activate: false,
+    });
     let options = window_options(display, cx);
-    let mut created = None;
-    let result = cx.open_window(options, |window, cx| {
+    let created: Rc<OnceCell<WeakEntity<SettingsView>>> = Rc::new(OnceCell::new());
+    let created_in_builder = created.clone();
+    let task = cx.open_window(options, move |window, cx| {
+        let (repo, section) = match cx.default_global::<SettingsWindow>().opening.as_mut() {
+            Some(pending) => {
+                pending.repo_dirty = false;
+                pending.section_after_build = None;
+                pending.activate = false;
+                (pending.repo.clone(), pending.section)
+            }
+            None => (None, None),
+        };
         let view = cx.new(|cx| {
             let mut view = SettingsView::new(window, cx);
             view.set_repository(repo, window, cx);
@@ -94,24 +140,63 @@ pub fn open(opener: Option<Opener>, section: Option<SettingsSection>, cx: &mut A
         });
         let focus = view.focus_handle(cx);
         window.focus(&focus, cx);
-        created = Some(view.downgrade());
+        let _ = created_in_builder.set(view.downgrade());
         cx.new(|cx| Root::new(view, window, cx))
     });
-    match (result, created) {
-        (Ok(handle), Some(view)) => {
-            let state = cx.global_mut::<SettingsWindow>();
-            state.open = Some((handle, view));
-            state.owner = owner;
-        }
-        (Err(err), _) => log::error!("opening the settings window: {err}"),
-        _ => {}
-    }
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            let pending = cx.default_global::<SettingsWindow>().opening.take();
+            match (result, created.get().cloned()) {
+                (Ok(handle), Some(weak)) => {
+                    let state = cx.global_mut::<SettingsWindow>();
+                    state.open = Some((handle, weak.clone()));
+                    state.owner = pending.as_ref().and_then(|p| p.owner);
+                    if let Some(pending) = pending
+                        && (pending.repo_dirty
+                            || pending.section_after_build.is_some()
+                            || pending.activate)
+                        && let Some(view) = weak.upgrade()
+                    {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            if pending.repo_dirty || pending.section_after_build.is_some() {
+                                view.update(cx, |view, cx| {
+                                    if pending.repo_dirty {
+                                        view.set_repository(pending.repo, window, cx);
+                                    }
+                                    if let Some(section) = pending.section_after_build {
+                                        view.reveal(section, cx);
+                                    }
+                                });
+                            }
+                            if pending.activate {
+                                window.activate_window();
+                                let focus = view.focus_handle(cx);
+                                window.focus(&focus, cx);
+                            }
+                        });
+                    }
+                }
+                (Err(err), _) => log::error!("opening the settings window: {err}"),
+                _ => {}
+            }
+        });
+    })
+    .detach();
 }
 
 pub fn repository_changed(window: WindowId, repo: Option<PathBuf>, cx: &mut App) {
-    let Some(state) = cx.try_global::<SettingsWindow>() else {
+    if !cx.has_global::<SettingsWindow>() {
         return;
-    };
+    }
+    let state = cx.global_mut::<SettingsWindow>();
+    if let Some(pending) = state.opening.as_mut()
+        && pending.owner == Some(window)
+    {
+        pending.repo = repo;
+        pending.repo_dirty = true;
+        return;
+    }
     if state.owner != Some(window) {
         return;
     }

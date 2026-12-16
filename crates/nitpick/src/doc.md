@@ -98,8 +98,9 @@ the diff viewer component (`ui_components`), packaging (`Cargo.toml` `[package.m
   for the settings text field (`name = command` per line).
 - `agent_profiles_tests.rs` — the table, fallbacks, overrides, sandbox and login hints per
   profile, and the custom-agents text round trip.
-- `settings_window.rs` — the settings window: `open` raises the existing one or creates it
-  (centred on the opener's display; a floating window, as in Zed, so it stays above the
+- `settings_window.rs` — the settings window: `open` raises the existing one or opens it asynchronously
+  (coalescing repeated `open` and `repository_changed` calls while `cx.open_window` is in flight so
+  only one settings window can open; centred on the opener's display; a floating window, as in Zed, so it stays above the
   repository windows; no `tabbing_identifier`, because gpui adds any window that has one as a
   native tab of the main window when macOS prefers tabs, whatever the identifier), `Opener` (the window and repository it was opened from; the
   owner whose repository switches follow, `repository_changed`), the app-level `ShowSettings`
@@ -173,7 +174,8 @@ the diff viewer component (`ui_components`), packaging (`Cargo.toml` `[package.m
   anywhere, or eat typing). Actions
   that carry data (`OpenDiffLink`, dispatched by a click on an assistant link) are not commands.
 - `keymap_tests.rs` — defaults parse on every OS and never repeat a key in one context.
-- `shortcut_dialog.rs` — the dialog that records a new shortcut (`ShortcutRecorder`), and
+- `shortcut_dialog.rs` — the dialog that records a new shortcut (`ShortcutRecorder`, focusing
+  its own `FocusHandle` on open so initial dialog focus does not jump to the `Remove` button), and
   the keystroke chip helper the settings list shares with it.
 - `recent.rs` — `RecentRepos` global (`recent.json` in the data dir): every known
   repository (opened or added from a folder) with the last review of each, and the
@@ -189,9 +191,10 @@ the diff viewer component (`ui_components`), packaging (`Cargo.toml` `[package.m
   button on the hovered and the selected row that confirms it as secondary, and drops the
   checkmark of the current entry.
 - `window_registry.rs` — which repository each open window shows, persisted into
-  `recent.json` as windows open, switch or close; only repository windows are registered, so
-  `has_windows` (quit on the last one off macOS, reopen from the Dock on macOS) ignores the
-  settings window.
+  `recent.json` as windows open, switch or close; only repository windows are registered, and
+  `begin_open` / `finish_open` track in-flight async `open_window` calls so
+  `has_windows_or_opening` (quit on the last one off macOS, reopen from the Dock on macOS) ignores
+  the settings window and does not race with windows still opening.
 - `workspace/`, `review/` — see their `doc.md`.
 
 ## Rules

@@ -2,8 +2,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, AppContext as _, Context,
-    InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    FocusHandle, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, pulsating_between, px,
 };
 use gpui_component::{
@@ -46,6 +46,7 @@ pub fn open(
     cx: &mut App,
 ) {
     let recorder = cx.new(|cx| ShortcutRecorder::new(command, original, window, cx));
+    let focus_handle = recorder.read(cx).focus_handle.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
         let s = tr();
         let state = recorder.read(cx);
@@ -104,6 +105,7 @@ pub fn open(
                     ),
             )
     });
+    focus_handle.focus(window, cx);
 }
 
 pub struct ShortcutRecorder {
@@ -117,6 +119,7 @@ pub struct ShortcutRecorder {
     last: Option<Keystroke>,
     swallow_until: Option<Instant>,
     window: AnyWindowHandle,
+    focus_handle: FocusHandle,
     _intercept: Option<Subscription>,
 }
 
@@ -141,6 +144,7 @@ impl ShortcutRecorder {
             last: None,
             swallow_until: None,
             window: window.window_handle(),
+            focus_handle: cx.focus_handle(),
             _intercept: None,
         };
         this.start(cx);
@@ -296,6 +300,7 @@ impl Render for ShortcutRecorder {
                 .into_any_element()
         };
         v_flex()
+            .track_focus(&self.focus_handle)
             .gap_3()
             .child(
                 div()

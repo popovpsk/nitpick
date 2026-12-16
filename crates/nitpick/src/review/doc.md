@@ -28,9 +28,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   `MrContext` / `MrRefs`, `forge_remote` / `ForgeRemote`, `resolve_mr_refs`,
   `comparison_for_mr`.
 - `model_grammars.rs` — `register_highlight_queries`: highlight queries registered into
-  `LanguageRegistry::singleton()` for grammars `gpui-component` links without one (C#, Swift,
-  CMake from their grammar crates; C++ as the C++ query plus C's; proto and GraphQL from
-  `../../queries/*/highlights.scm`), and the `vue` language (`tree-sitter-vue-next` with our
+  `LanguageRegistry::singleton()` (C#, Swift, CMake from their grammar crates; C++ as the C++
+  query before C's to match `ui_components::diff::highlight`'s first-match-wins dedup; proto and
+  GraphQL from `../../queries/*/highlights.scm`), and the `vue` language (`tree-sitter-vue-next` with our
   own `../../queries/vue/` queries, since the crate's use `inherits` and `lua-match` predicates).
   `<script>` and template expressions (`{{ }}`, directive values) inject TypeScript; `<style>`
   injects CSS. `ui_components::diff::highlight` executes these injections natively.

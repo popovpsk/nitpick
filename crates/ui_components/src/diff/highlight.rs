@@ -271,7 +271,7 @@ fn highlight_tree(
         let mut matches = cursor.matches(query, tree.root_node(), text.as_bytes());
         let mut last_range: Option<Range<usize>> = None;
         while let Some(query_match) = matches.next() {
-            for cap in query_match.captures {
+            for cap in query_match.captures() {
                 let Some(Some(name)) = compiled.highlights_captures.get(cap.index as usize) else {
                     continue;
                 };
@@ -487,7 +487,7 @@ fn collect_injections(
             let raw_name = lang_name.or_else(|| {
                 let lang_cap_ix = compiled.injection_language_capture?;
                 let cap = query_match
-                    .captures
+                    .captures()
                     .iter()
                     .find(|cap| cap.index == lang_cap_ix)?;
                 let slice = text.get(cap.node.byte_range())?.trim();
@@ -509,7 +509,7 @@ fn collect_injections(
         };
 
         let mut ranges: Vec<tree_sitter::Range> = query_match
-            .captures
+            .captures()
             .iter()
             .filter(|cap| cap.index == content_cap_ix)
             .map(|cap| cap.node.range())
