@@ -175,7 +175,8 @@ the diff viewer component (`ui_components`), packaging (`Cargo.toml` `[package.m
   that carry data (`OpenDiffLink`, dispatched by a click on an assistant link) are not commands.
 - `keymap_tests.rs` — defaults parse on every OS and never repeat a key in one context.
 - `shortcut_dialog.rs` — the dialog that records a new shortcut (`ShortcutRecorder`, focusing
-  its own `FocusHandle` on open so initial dialog focus does not jump to the `Remove` button), and
+  its own `FocusHandle` on open and whenever recording restarts so initial dialog focus or a
+  previously focused footer button does not intercept keys), and
   the keystroke chip helper the settings list shares with it.
 - `recent.rs` — `RecentRepos` global (`recent.json` in the data dir): every known
   repository (opened or added from a folder) with the last review of each, and the

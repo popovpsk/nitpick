@@ -66,6 +66,10 @@ pub fn open_window(repo: Option<PathBuf>, cx: &mut App) {
             if let Err(err) = result {
                 log::error!("opening a window: {err}");
             }
+            #[cfg(not(target_os = "macos"))]
+            if !window_registry::has_windows_or_opening(cx) {
+                cx.quit();
+            }
         });
     })
     .detach();

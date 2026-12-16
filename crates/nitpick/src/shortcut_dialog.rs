@@ -147,11 +147,12 @@ impl ShortcutRecorder {
             focus_handle: cx.focus_handle(),
             _intercept: None,
         };
-        this.start(cx);
+        this.start(window, cx);
         this
     }
 
-    fn start(&mut self, cx: &mut Context<Self>) {
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window, cx);
         self.recording = true;
         self.refused = false;
         if self._intercept.is_some() {
@@ -296,7 +297,7 @@ impl Render for ShortcutRecorder {
                 .xsmall()
                 .icon(Icon::new(Icons::CircleDot))
                 .label(s.shortcut_record.clone())
-                .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)))
                 .into_any_element()
         };
         v_flex()
@@ -333,7 +334,9 @@ impl Render for ShortcutRecorder {
                             })
                             .cursor_pointer()
                             .when(!recording, |el| {
-                                el.on_click(cx.listener(|this, _, _, cx| this.start(cx)))
+                                el.on_click(
+                                    cx.listener(|this, _, window, cx| this.start(window, cx)),
+                                )
                             })
                             .child(div().flex_1().min_w_0().child(shown))
                             .child(badge),
