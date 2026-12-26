@@ -1,10 +1,12 @@
+use std::ops::Range;
 use std::path::Path;
 use std::process::Command;
 
 use forge::ForgeKind;
 use git_repo::Repo;
-use gpui_base::input::HighlightStyleResolver as _;
-use gpui_component::highlighter::HighlightTheme;
+use gpui::HighlightStyle;
+use gpui_base::input::{HighlightStyleResolver, Rope};
+use gpui_component::highlighter::{HighlightTheme, SyntaxHighlighter};
 use review_core::{Change, FileStatus, LineKind, Side, Span};
 use rstest::rstest;
 
@@ -497,6 +499,268 @@ fn review_languages_highlight(#[case] path: &str, #[case] source: &str) {
             .is_some_and(|s| s.color.is_some())),
         "{path} ({language}) has no syntax colors"
     );
+}
+
+const GO_SAMPLE: &str = concat!(
+    "const (\n\tFirst, Second = iota, 1\n)\n",
+    "type Store[Key comparable] struct {\n\titems map[Key]int\n}\n",
+    "func (s *Store[Key]) Load(raw any) (err error) {\n",
+    "\tswitch raw.(type) {\n\tcase nil:\n\t}\n",
+    "\tset := sets.New[string](\"a\\t\")\n",
+    "\treturn fmt.Errorf(string(name), Options{Size: len(raw), Strict: true}, s.count)\n}\n",
+);
+
+const PYTHON_SAMPLE: &str = concat!(
+    "LIMIT = 10\n",
+    "@cache.memo(size=LIMIT)\n",
+    "class Loader(base.Mixin, flag=True):\n",
+    "    async def load(self, path: str) -> Optional[Row]:\n",
+    "        if path is not None and path not in self.seen:\n",
+    "            raise ValueError(f\"bad {path!r}\\n!\")\n",
+    "        return cls(int(value), re.compile(path), isinstance(value, dict))\n",
+);
+
+const TYPESCRIPT_SAMPLE: &str = concat!(
+    "import type { FC } from \"react\";\n",
+    "/** Doc */\n",
+    "enum Mode { Fast, Slow = 1 }\n",
+    "@Injectable()\n",
+    "export class Service extends ns.Base<Item> {\n",
+    "  static readonly LIMIT = 10;\n",
+    "  #count: number = 0;\n",
+    "  onSave = async (): Promise<void> => {\n",
+    "    const res = await this.http.get<User>(`/a/${id.value}\\n`);\n",
+    "    return res?.ok ? new Map() : undefined;\n",
+    "  };\n",
+    "}\n",
+    "const pattern = /a+/g, get = null;\n",
+);
+
+const JAVASCRIPT_SAMPLE: &str = concat!(
+    "import type {Fiber} from './types';\n",
+    "type Props = {| +size?: number |};\n",
+    "const MAX = 1;\n",
+    "function render(props: Props): React$Node {\n",
+    "  const {label} = (props: any);\n",
+    "  return <ul className=\"list\"><Row.Cell onClick={() => run(MAX)} /></ul>;\n",
+    "}\n",
+    "module.exports = {render, handler: function () {}};\n",
+);
+
+#[rstest]
+#[case::go(
+    "src/a.go",
+    GO_SAMPLE,
+    &[
+        ("First", "constant"),
+        ("Second", "constant"),
+        ("iota", "constant.builtin"),
+        ("Key", "type"),
+        ("items", "property"),
+        ("Load", "function.definition"),
+        ("nil", "constant.builtin"),
+        ("sets", "variable"),
+        ("New", "function.method"),
+        ("\\t", "string.escape"),
+        ("Errorf", "function.method"),
+        ("string(", "type"),
+        ("Options", "type"),
+        ("Size", "property"),
+        ("len", "function"),
+        ("true", "boolean"),
+        ("count", "property"),
+    ]
+)]
+#[case::python(
+    "src/a.py",
+    PYTHON_SAMPLE,
+    &[
+        ("LIMIT", "constant"),
+        ("memo", "attribute"),
+        ("size", "property"),
+        ("Loader", "type"),
+        ("Mixin", "type"),
+        ("True", "boolean"),
+        ("load", "function.definition"),
+        ("self", "variable.special"),
+        ("str", "type"),
+        ("Optional", "type"),
+        ("Row", "type"),
+        ("is not", "keyword"),
+        ("None", "constant.builtin"),
+        ("and", "keyword"),
+        ("not in", "keyword"),
+        ("seen", "property"),
+        ("ValueError", "type"),
+        ("bad ", "string"),
+        ("{path", "punctuation.special"),
+        ("path!", "variable"),
+        ("\\n", "string.escape"),
+        ("cls", "variable.special"),
+        ("int", "type"),
+        ("compile", "function.method"),
+        ("isinstance", "function"),
+        ("dict", "type"),
+    ]
+)]
+#[case::typescript(
+    "src/a.ts",
+    TYPESCRIPT_SAMPLE,
+    &[
+        ("FC", "type"),
+        ("/** Doc", "comment.doc"),
+        ("Mode", "type"),
+        ("Fast", "constant"),
+        ("Slow", "constant"),
+        ("Injectable", "attribute"),
+        ("Service", "type"),
+        ("Base", "type"),
+        ("Item", "type"),
+        ("LIMIT", "constant"),
+        ("#count", "property"),
+        ("number", "type"),
+        ("onSave", "function.method"),
+        ("void", "type"),
+        ("this", "variable.special"),
+        ("http", "property"),
+        ("get<", "function.method"),
+        ("/a/", "string"),
+        ("${", "punctuation.special"),
+        ("id.", "variable"),
+        ("value", "property"),
+        ("\\n", "string.escape"),
+        ("Map", "type"),
+        ("undefined", "constant.builtin"),
+        ("/a+/", "string.regex"),
+        ("get =", "variable"),
+        ("null", "constant.builtin"),
+    ]
+)]
+#[case::javascript(
+    "src/a.js",
+    JAVASCRIPT_SAMPLE,
+    &[
+        ("Fiber", "type"),
+        ("Props", "type"),
+        ("size", "property"),
+        ("number", "type"),
+        ("MAX", "constant"),
+        ("render", "function"),
+        ("React$Node", "type"),
+        ("any", "type"),
+        ("ul", "tag"),
+        ("className", "attribute"),
+        ("Cell", "type"),
+        ("onClick", "attribute"),
+        ("run", "function"),
+        ("handler", "function.method"),
+    ]
+)]
+#[case::jsx("src/a.tsx", "const a = <Item<User> key=\"&amp;\" />;\n", &[
+    ("Item", "type"),
+    ("User", "type"),
+    ("key", "attribute"),
+    ("&amp;", "string.escape"),
+])]
+#[case::jsx_fence("README.md", "```jsx\nconst a = <Item key=\"b\" />;\n```\n", &[
+    ("const", "keyword"),
+    ("Item", "type"),
+    ("key", "attribute"),
+])]
+#[case::python_escape("src/a.py", "a = \"\\n\"\n", &[("\\n", "string.escape")])]
+#[case::cmake("CMakeLists.txt", "install(TARGETS app)\noption(X \"x\" ON)\n# note\n", &[
+    ("TARGETS", "constant"),
+    ("app", ""),
+    ("ON", "boolean"),
+    ("# note", "comment"),
+])]
+#[case::zig("src/a.zig", "const Order = enum { a };\nconst MAX_SIZE = 1;\nfn f() void {\n    _ = 2;\n}\n//! Doc\n", &[
+    ("Order", "type"),
+    ("MAX_SIZE", "constant"),
+    ("_ =", "variable.special"),
+    ("//! Doc", "comment.doc"),
+])]
+#[case::elixir("lib/a.ex", "def f(_skip), do: %__MODULE__{}\n", &[
+    ("def", "keyword"),
+    ("_skip", "comment.unused"),
+    ("__MODULE__", "constant.builtin"),
+])]
+#[case::css("src/a.css", ".a > * { --gap: 1px; margin: var(--gap); }\n", &[
+    (">", "operator"),
+    ("*", "tag"),
+    ("--gap", "property"),
+])]
+#[case::swift("src/a.swift", "queue.async { items.append(1) }\n", &[
+    ("async", "function.call"),
+    ("append", "function.call"),
+])]
+#[case::sql("src/a.sql", "SELECT 'a', 2.5 FROM t LIMIT 10;\n", &[("'a'", "string"), ("2.5", "number"), ("10", "number")])]
+#[case::ruby("lib/a.rb", "def f(size)\n  size\nend\n", &[("size\n", "variable")])]
+fn tokens_get_their_own_highlight(
+    #[case] path: &str,
+    #[case] source: &str,
+    #[case] expected: &[(&str, &str)],
+) {
+    super::grammars::register_highlight_queries();
+    let language = ui_components::diff::detected_language(path);
+    let captures = ui_components::diff::highlight(&language, source);
+    let found: Vec<(&str, &str)> = expected
+        .iter()
+        .map(|(token, _)| {
+            let start = source.find(token).unwrap();
+            let name = captures
+                .iter()
+                .rfind(|(range, _)| range.contains(&start))
+                .map_or("", |(_, name)| name.as_ref());
+            (*token, name)
+        })
+        .collect();
+    assert_eq!(found, expected);
+}
+
+struct ColorPerName;
+
+impl HighlightStyleResolver for ColorPerName {
+    fn style(&self, name: &str) -> Option<HighlightStyle> {
+        let mixed = name.bytes().fold(7u32, |mixed, byte| {
+            mixed.wrapping_mul(31).wrapping_add(byte.into())
+        });
+        Some(HighlightStyle {
+            color: Some(gpui::rgb(mixed & 0xff_ffff).into()),
+            ..Default::default()
+        })
+    }
+}
+
+#[rstest]
+#[case::go("go", GO_SAMPLE)]
+#[case::python("python", PYTHON_SAMPLE)]
+#[case::typescript("typescript", TYPESCRIPT_SAMPLE)]
+#[case::tsx("tsx", TYPESCRIPT_SAMPLE)]
+#[case::javascript("javascript", JAVASCRIPT_SAMPLE)]
+fn code_blocks_get_the_colors_of_the_diff(#[case] language: &str, #[case] source: &str) {
+    super::grammars::register_highlight_queries();
+    let colors = |spans: Vec<(Range<usize>, HighlightStyle)>| {
+        let mut colors = vec![None; source.len()];
+        for (range, style) in spans {
+            colors[range].fill(style.color);
+        }
+        colors
+    };
+    let diff = ui_components::diff::highlight(language, source)
+        .into_iter()
+        .filter_map(|(range, name)| Some((range, ColorPerName.style(&name)?)))
+        .collect();
+    let mut highlighter = SyntaxHighlighter::new(language);
+    highlighter.update(None, &Rope::from_str(source), None);
+    let block = highlighter.styles(&(0..source.len()), &ColorPerName);
+    let (diff, block) = (colors(diff), colors(block));
+    let differing: String = source
+        .char_indices()
+        .filter(|(ix, _)| diff[*ix] != block[*ix])
+        .map(|(_, ch)| ch)
+        .collect();
+    assert_eq!(differing, "");
 }
 
 #[rstest]

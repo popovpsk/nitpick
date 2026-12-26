@@ -1,4 +1,5 @@
 use std::{
+    cmp::Reverse,
     collections::HashMap,
     ops::Range,
     sync::{Arc, Mutex, OnceLock},
@@ -83,6 +84,7 @@ struct CompiledLanguage {
     locals_source: SharedString,
     highlights_query: Option<Query>,
     highlights_captures: Vec<Option<SharedString>>,
+    highlights_ranks: Vec<u8>,
     injections_query: Option<Query>,
     injection_content_capture: Option<u32>,
     injection_language_capture: Option<u32>,
@@ -122,7 +124,10 @@ fn resolve_compiled(name: &str) -> Option<Arc<CompiledLanguage>> {
         None
     } else {
         match Query::new(&grammar, &config.highlights) {
-            Ok(query) => Some(query),
+            Ok(mut query) => {
+                disable_unevaluated_patterns(&mut query);
+                Some(query)
+            }
             Err(err) => {
                 log::warn!(
                     "failed to compile highlights query for {}: {err}",
@@ -138,8 +143,17 @@ fn resolve_compiled(name: &str) -> Option<Arc<CompiledLanguage>> {
             query
                 .capture_names()
                 .iter()
-                .map(|cap| {
-                    (!cap.is_empty() && !cap.starts_with('_')).then(|| SharedString::from(*cap))
+                .map(|cap| style_name(cap).map(SharedString::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let highlights_ranks = highlights_query
+        .as_ref()
+        .map(|query| {
+            (0..query.pattern_count())
+                .map(|ix| {
+                    let start = query.start_byte_for_pattern(ix);
+                    pattern_rank(&config.highlights[start..query.end_byte_for_pattern(ix)])
                 })
                 .collect()
         })
@@ -182,6 +196,7 @@ fn resolve_compiled(name: &str) -> Option<Arc<CompiledLanguage>> {
         locals_source: config.locals,
         highlights_query,
         highlights_captures,
+        highlights_ranks,
         injections_query,
         injection_content_capture,
         injection_language_capture,
@@ -192,6 +207,118 @@ fn resolve_compiled(name: &str) -> Option<Arc<CompiledLanguage>> {
         .unwrap()
         .insert(config.name, compiled.clone());
     Some(compiled)
+}
+
+fn disable_unevaluated_patterns(query: &mut Query) {
+    for ix in 0..query.pattern_count() {
+        let unevaluated = !query.property_predicates(ix).is_empty()
+            || query
+                .general_predicates(ix)
+                .iter()
+                .any(|predicate| predicate.operator.ends_with('?'));
+        if unevaluated {
+            query.disable_pattern(ix);
+        }
+    }
+}
+
+fn style_name(capture: &str) -> Option<&str> {
+    let name = match capture {
+        "character" => "string",
+        "comment.documentation" => "comment.doc",
+        "conditional" | "exception" | "include" | "repeat" | "storageclass" => "keyword",
+        "delimiter" => "punctuation.delimiter",
+        "escape" => "string.escape",
+        "field" | "variable.member" => "property",
+        "float" => "number",
+        "method" | "method.call" => "function.method",
+        "string.regexp" | "string.special.regex" => "string.regex",
+        "text.reference" => "link_text",
+        "text.uri" => "link_uri",
+        "variable.builtin" => "variable.special",
+        _ => capture,
+    };
+    let known = matches!(name, "text.code.span" | "text.literal")
+        || matches!(
+            name.split('.').next().unwrap_or(name),
+            "attribute"
+                | "boolean"
+                | "comment"
+                | "constant"
+                | "constructor"
+                | "embedded"
+                | "emphasis"
+                | "enum"
+                | "function"
+                | "hint"
+                | "keyword"
+                | "label"
+                | "link_text"
+                | "link_uri"
+                | "number"
+                | "operator"
+                | "predictive"
+                | "preproc"
+                | "primary"
+                | "property"
+                | "punctuation"
+                | "string"
+                | "tag"
+                | "title"
+                | "type"
+                | "variable"
+                | "variant"
+        );
+    known.then_some(name)
+}
+
+fn pattern_rank(pattern: &str) -> u8 {
+    #[derive(PartialEq)]
+    enum Open {
+        Node,
+        Group,
+        Predicate,
+    }
+
+    let mut rest = pattern;
+    let mut open = Vec::new();
+    let (mut contextual, mut conditional) = (false, false);
+    while let Some(ch) = rest.chars().next() {
+        rest = &rest[ch.len_utf8()..];
+        match ch {
+            ';' => rest = rest.split_once('\n').map_or("", |(_, next)| next),
+            '"' => {
+                contextual |= open.contains(&Open::Node) && open.last() != Some(&Open::Predicate);
+                let mut escaped = false;
+                let end = rest.find(|ch| {
+                    let closes = ch == '"' && !escaped;
+                    escaped = ch == '\\' && !escaped;
+                    closes
+                });
+                rest = end.map_or("", |end| &rest[end + 1..]);
+            }
+            '(' => {
+                rest = rest.trim_start();
+                open.push(match rest.chars().next() {
+                    Some('#') => {
+                        let name = rest.split(char::is_whitespace).next().unwrap_or("");
+                        conditional |= name.ends_with('?');
+                        Open::Predicate
+                    }
+                    Some(ch) if ch.is_alphabetic() || ch == '_' => {
+                        contextual |= open.contains(&Open::Node);
+                        Open::Node
+                    }
+                    _ => Open::Group,
+                });
+            }
+            ')' => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    u8::from(contextual) * 2 + u8::from(conditional)
 }
 
 pub fn highlight(language: &str, text: &str) -> Vec<(Range<usize>, SharedString)> {
@@ -269,22 +396,30 @@ fn highlight_tree(
     if let Some(query) = &compiled.highlights_query {
         let mut cursor = QueryCursor::new();
         let mut matches = cursor.matches(query, tree.root_node(), text.as_bytes());
-        let mut last_range: Option<Range<usize>> = None;
+        let mut captures = Vec::new();
         while let Some(query_match) = matches.next() {
+            let rank = compiled.highlights_ranks[query_match.pattern_index];
             for cap in query_match.captures() {
                 let Some(Some(name)) = compiled.highlights_captures.get(cap.index as usize) else {
                     continue;
                 };
-                let range = cap.node.start_byte()..cap.node.end_byte();
-                if range.start >= range.end || range.end > text.len() {
+                let range = cap.node.byte_range();
+                if range.is_empty() || range.end > text.len() {
                     continue;
                 }
-                if last_range.as_ref() == Some(&range) {
-                    continue;
-                }
-                last_range = Some(range.clone());
-                sink(range, name);
+                let node = (
+                    range.start,
+                    Reverse(range.end),
+                    cap.node.is_named(),
+                    Reverse(cap.node.descendant_count()),
+                );
+                captures.push((node, Reverse(rank), captures.len(), name));
             }
+        }
+        captures.sort_unstable_by_key(|(node, rank, order, _)| (*node, *rank, *order));
+        captures.dedup_by_key(|(node, ..)| *node);
+        for ((start, Reverse(end), ..), _, _, name) in captures {
+            sink(start..end, name);
         }
     }
 
@@ -682,6 +817,7 @@ fn should_include_injection_range(
 #[cfg(test)]
 mod tests {
     use gpui_component::highlighter::GrammarConfig;
+    use rstest::rstest;
 
     use super::*;
 
@@ -742,6 +878,108 @@ mod tests {
         assert_eq!(flag_caps, ["property"]);
         assert!(spans.iter().any(|(_, c)| c.as_str() == "boolean"));
         assert!(spans.iter().any(|(_, c)| c.as_str() == "number"));
+    }
+
+    fn names(query: &str, source: &str) -> Vec<(String, String)> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let ix = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("__test_names_{ix}__");
+        LanguageRegistry::singleton().register(
+            &name,
+            &GrammarConfig::new(name.clone(), json_grammar(), vec![], query, "", ""),
+        );
+        highlight(&name, source)
+            .into_iter()
+            .map(|(range, name)| (source[range].to_string(), name.to_string()))
+            .collect()
+    }
+
+    fn name_of(query: &str, source: &str, token: &str) -> Option<String> {
+        names(query, source)
+            .into_iter()
+            .rfind(|(text, _)| text.contains(token))
+            .map(|(_, name)| name)
+    }
+
+    #[rstest]
+    #[case::context_beats_a_condition("\"KEY\"", "property")]
+    #[case::condition_beats_a_bare_node("\"VALUE\"", "constant")]
+    #[case::first_of_equal_patterns("\"plain\"", "string")]
+    #[case::outer_root_beats_file_order("7", "enum")]
+    #[case::name_no_theme_colors_gives_way("true", "boolean")]
+    #[case::unevaluated_condition_never_matches("42", "number")]
+    #[case::unevaluated_property_never_matches("null", "constant")]
+    fn the_most_specific_pattern_names_a_node(#[case] token: &str, #[case] expected: &str) {
+        let query = r#"
+            (string) @string
+            (string) @tag
+            ((string) @constant (#match? @constant "^\"[A-Z]+\"$"))
+            (pair key: (string) @property)
+            (true) @spell
+            (true) @boolean
+            (pair value: (number) @tag)
+            (object (pair value: (number) @enum))
+            ((number) @tag (#lua-match? @tag "^%d+$"))
+            (number) @number
+            ((null) @tag (#is-not? local))
+            (null) @constant
+        "#;
+        let source = r#"{"KEY": "VALUE", "k": "plain", "a": [true, 42, null], "n": 7}"#;
+        assert_eq!(name_of(query, source, token).as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn inner_nodes_are_painted_over_outer_ones() {
+        let nested = names(
+            "(escape_sequence) @string.escape\n(string) @string",
+            r#"{"a\nb": 1}"#,
+        );
+        assert_eq!(
+            nested,
+            [
+                (r#""a\nb""#.to_string(), "string".to_string()),
+                (r"\n".to_string(), "string.escape".to_string()),
+            ]
+        );
+        let same_range = names("(array) @type\n(document) @string", "[1]");
+        assert_eq!(
+            same_range.last(),
+            Some(&("[1]".to_string(), "type".to_string()))
+        );
+    }
+
+    #[rstest]
+    #[case::own_name("string.escape", Some("string.escape"))]
+    #[case::by_first_segment("function.builtin.static", Some("function.builtin.static"))]
+    #[case::member("variable.member", Some("property"))]
+    #[case::method("method.call", Some("function.method"))]
+    #[case::control_flow("repeat", Some("keyword"))]
+    #[case::escape("escape", Some("string.escape"))]
+    #[case::link("text.uri", Some("link_uri"))]
+    #[case::literal_text("text.literal", Some("text.literal"))]
+    #[case::unknown("text.danger", None)]
+    #[case::internal("_key", None)]
+    fn style_names_translate_foreign_captures(
+        #[case] capture: &str,
+        #[case] expected: Option<&str>,
+    ) {
+        assert_eq!(style_name(capture), expected);
+    }
+
+    #[rstest]
+    #[case::node("(identifier) @variable", 0)]
+    #[case::alternatives("[(int) (float) \"(\"] @number ; (a (b))", 0)]
+    #[case::condition(r#"((identifier) @type (#match? @type "^[A-Z]\\(\""))"#, 1)]
+    #[case::condition_inside_the_node(r#"(identifier (#eq? @type "x")) @type"#, 1)]
+    #[case::directive(r#"((comment) @comment (#set! priority 95))"#, 0)]
+    #[case::parent("(call function: (identifier) @function)", 2)]
+    #[case::token_of_a_node("(interpolation [\"{\" \"}\"] @punctuation.special)", 2)]
+    #[case::parent_and_condition(
+        r#"(call function: (identifier) @type (#any-of? @type "int" "str"))"#,
+        3
+    )]
+    fn pattern_rank_counts_context_over_conditions(#[case] pattern: &str, #[case] rank: u8) {
+        assert_eq!(pattern_rank(pattern), rank);
     }
 
     #[test]

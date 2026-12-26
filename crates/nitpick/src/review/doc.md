@@ -28,14 +28,20 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   `MrContext` / `MrRefs`, `forge_remote` / `ForgeRemote`, `resolve_mr_refs`,
   `comparison_for_mr`.
 - `model_grammars.rs` — `register_highlight_queries`: highlight queries registered into
-  `LanguageRegistry::singleton()` (C#, Swift, CMake from their grammar crates; C++ as the C++
-  query before C's to match `ui_components::diff::highlight`'s first-match-wins dedup; proto and
-  GraphQL from `../../queries/*/highlights.scm`), and the `vue` language (`tree-sitter-vue-next` with our
-  own `../../queries/vue/` queries, since the crate's use `inherits` and `lua-match` predicates).
+  `LanguageRegistry::singleton()`: our own from `../../queries/` for Go, Python, JavaScript (also
+  as `jsx`, for fenced code), TypeScript, TSX, proto and GraphQL; C#, Swift and CMake from their
+  grammar crates; C++ as the C++ query before C's; CMake's, Zig's and SQL's Lua patterns rewritten
+  as regexes, which is what the highlighter evaluates; CSS custom properties named as properties.
+  `highlights-first.scm` goes before the grammar's own query for CMake, Elixir and Zig, which
+  count on the last of several patterns to win where ours lets the first. Also the `vue` language
+  (`tree-sitter-vue-next` with our own `../../queries/vue/` queries, since the crate's use
+  `inherits` and `lua-match` predicates).
   `<script>` and template expressions (`{{ }}`, directive values) inject TypeScript; `<style>`
   injects CSS. `ui_components::diff::highlight` executes these injections natively.
 - `model_tests.rs` — the whole pipeline on a throwaway repository; every enabled language and
-  Vue SFC injection block produces syntax colors through `ui_components::diff::highlight`.
+  Vue SFC injection block produces syntax colors through `ui_components::diff::highlight`;
+  `tokens_get_their_own_highlight` pins the capture names of typical tokens, and
+  `code_blocks_get_the_colors_of_the_diff` compares gpui-component's highlighter with ours.
 - `viewed.rs` — `SharedViewed`: one `ViewedStore` entity per repository for the whole app,
   filled from `app_db` in the background (`is_loaded` reports whether that load landed); each mark is written to the database at once.
 - `tree_panel.rs` — the file tree panel (precomputed `TreeRow`s in a `uniform_list`, or in a
@@ -1102,9 +1108,26 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   is not offered. The MR header's own open-in-browser button stays.
 - Highlight queries are registered once, by the first `parse`, through gpui-component's
   `LanguageRegistry::register` (same grammar, new query); every highlighter is built after
-  that, since files reach the `DiffState` only from a parsed review. The proto and GraphQL
-  queries are ours, written against those grammars' node types; capture names must be
-  gpui-component highlight names (a dotted name falls back to its prefix).
+  that, since files reach the `DiffState` only from a parsed review. Queries of our own are
+  written against their grammar's node types; capture names must be gpui-component highlight
+  names (a dotted name falls back to its prefix). A node type the grammar lacks fails the whole
+  query, and the language is then drawn without colors with only a warning in the log: that is
+  why `queries/ecmascript/highlights.scm` keeps to what the plain TypeScript grammar has and the
+  JSX nodes are in `highlights-jsx.scm`, joined only for TSX and JavaScript.
+- JavaScript is parsed with the TSX grammar, because the JavaScript one breaks off at Flow type
+  annotations and loses the colors and the folds' function names around them; on plain JavaScript
+  the two do equally well.
+- Go, Python and JavaScript/TypeScript name the same things alike: fields, object keys and
+  keyword arguments are `property`; names in capitals (two characters and more) `constant`, in
+  Go only names declared or known as constants; capitalized names `type`, in Go only real types,
+  because a capital there means exported; `self`, `cls`, `this` and JavaScript's `super`
+  `variable.special`. Packages, parameters and local variables keep the text color, so that color
+  still marks something.
+- The assistant's code blocks read the same queries through gpui-component's own highlighter,
+  which has no notion of a more specific pattern: the first match reported for a node names it.
+  Specific patterns therefore stand before general ones in our files, although the diff does not
+  need that order, and `set_highlights` drops the language's `locals` query, whose captures would
+  come first and have no color.
 - Scrollbar overview ruler (`sync_overview_markers`, `build_overview_markers_scoped`): markers are
   rebuilt only when `overview_cache` is marked dirty or the mode, the feed's loading state or, in
   single-file mode only, the shown file changes; in all-files mode the shown file follows the
