@@ -154,9 +154,9 @@ pub(super) struct FindHitStyle {
 }
 
 impl FindHitStyle {
-    pub(super) fn regular(warning: Hsla) -> Self {
+    pub(super) fn regular(warning: Hsla, dark: bool) -> Self {
         Self {
-            decoration: warning.opacity(0.22),
+            decoration: warning.opacity(if dark { 0.15 } else { 0.22 }),
             marker: warning.opacity(0.75),
             lane: DiffOverviewLane::Foreground,
             priority: 60,
@@ -164,9 +164,9 @@ impl FindHitStyle {
         }
     }
 
-    pub(super) fn current(warning: Hsla) -> Self {
+    pub(super) fn current(warning: Hsla, dark: bool) -> Self {
         Self {
-            decoration: warning.opacity(0.55),
+            decoration: warning.opacity(if dark { 0.30 } else { 0.55 }),
             marker: warning,
             lane: DiffOverviewLane::Wide,
             priority: 100,
@@ -963,9 +963,9 @@ impl ReviewView {
         let Some(find) = self.find.as_mut() else {
             return;
         };
-        let warning = cx.theme().warning;
-        let regular_style = FindHitStyle::regular(warning);
-        let current_style = FindHitStyle::current(warning);
+        let (warning, dark) = (cx.theme().warning, cx.theme().is_dark());
+        let regular_style = FindHitStyle::regular(warning, dark);
+        let current_style = FindHitStyle::current(warning, dark);
         let mut decorations = Vec::new();
         let mut overview_markers = Vec::new();
         if all_files {

@@ -411,7 +411,7 @@ fn overview_markers_prioritize_find_outbox_composer_drafts_and_threads() {
         &path,
         DiffSide::Modified,
         vec![8, 3, 4, 3, 5],
-        FindHitStyle::regular(warning),
+        FindHitStyle::regular(warning, true),
     );
     push_lines(
         &mut decorations,
@@ -419,7 +419,7 @@ fn overview_markers_prioritize_find_outbox_composer_drafts_and_threads() {
         &path,
         DiffSide::Modified,
         vec![12],
-        FindHitStyle::current(warning),
+        FindHitStyle::current(warning, true),
     );
     assert_eq!(decorations.len(), 3);
     assert_eq!(find_markers.len(), 5);
@@ -755,7 +755,7 @@ fn overview_markers_outside_the_scope_are_left_out_except_find_hits() {
         &path,
         DiffSide::Modified,
         vec![50],
-        FindHitStyle::regular(gpui::yellow()),
+        FindHitStyle::regular(gpui::yellow(), true),
     );
 
     let discussions = vec![thread("shown", 15), thread("hidden", 40)];
@@ -940,7 +940,7 @@ fn find_push_lines_coalesces_decorations_but_emits_per_line_overview_markers() {
         &path,
         DiffSide::Modified,
         vec![10, 4, 5, 4, 6],
-        FindHitStyle::regular(warning),
+        FindHitStyle::regular(warning, true),
     );
     push_lines(
         &mut decorations,
@@ -948,7 +948,7 @@ fn find_push_lines_coalesces_decorations_but_emits_per_line_overview_markers() {
         &path,
         DiffSide::Original,
         vec![2, 1],
-        FindHitStyle::current(warning),
+        FindHitStyle::current(warning, true),
     );
 
     let decoration_ranges: Vec<&DiffLineRange> =

@@ -21,6 +21,7 @@ use review_core::{FileStatus, Side};
 use ui_resources::Icons;
 
 use super::comments::remote_markdown;
+use super::find_bar::FindHitStyle;
 use super::image_preview::read_regular_file;
 use super::model::ReviewFile;
 use super::{ReviewSource, ReviewView};
@@ -551,8 +552,8 @@ impl ReviewView {
             muted_foreground: theme.muted_foreground,
             removed: theme.danger,
             added: theme.success,
-            hit: theme.warning.opacity(0.22),
-            current: theme.warning.opacity(0.55),
+            hit: FindHitStyle::regular(theme.warning, theme.is_dark()).decoration,
+            current: FindHitStyle::current(theme.warning, theme.is_dark()).decoration,
         };
         let unchanged = diff.rows.iter().all(|row| row.kind == RowKind::Same);
         let comments = self.markdown_file().map_or(0, |file| {

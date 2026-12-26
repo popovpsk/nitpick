@@ -1186,7 +1186,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - One commit is a view of the same review (the header's commits button), not a separate
   review kind; it is never persisted and disables line comments.
 - Find in file tints whole lines via `DiffDecoration`, pre-indexed after moved-code highlights
-  in `diff_decorations`.
+  in `diff_decorations`. The tints (`FindHitStyle`) are weaker in dark themes, where a strong one
+  brings the line close to the brightness of its code; in light themes a weak one would hardly
+  tell the current hit from the others.
 - "Unviewed" is a toggle the reviewer turns on, not the default view of a changed
   file, and it never marks anything. It filters the review's own diff to the runs not viewed
   yet rather than diffing two versions of the file, so it shares the review's line numbers,
