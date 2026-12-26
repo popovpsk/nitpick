@@ -1090,3 +1090,7 @@ fn render_review_sheet(sheet: Sheet, view: &Entity<ReviewView>, cx: &App) -> She
         )
         .footer(footer)
 }
+
+#[cfg(test)]
+#[path = "pending_tests.rs"]
+mod tests;

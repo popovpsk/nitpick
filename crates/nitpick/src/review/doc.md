@@ -172,6 +172,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   the summary, the verdict tabs, Submit and Discard), and the
   composer's guards (`can_draft`, `submit_primary`, `has_unsent_comment`, `reveal_composer`,
   `request_cancel_composer`, `confirm_discard_comment`).
+- `pending_tests.rs` — Enter in the discard dialog, in gpui's test window: it goes to the
+  focused button, which is Cancel when the dialog opens, so it never discards by itself.
 - `outgoing.rs` — `Outbox`: comments and drafts on their way to the host. `queue_outgoing`
   (what a submit hands over instead of waiting), the one-at-a-time sender (`pump_outgoing`),
   `finish_outgoing`, Retry / Edit / Discard of one that failed, `render_outgoing` (the card

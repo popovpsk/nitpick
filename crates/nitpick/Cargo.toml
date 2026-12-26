@@ -81,6 +81,7 @@ tree-sitter-cmake = "0.7"
 tree-sitter-vue-next = "0.1"
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 rstest = "0.28"
 tempfile = "3"
 

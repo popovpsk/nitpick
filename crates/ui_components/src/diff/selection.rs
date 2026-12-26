@@ -6,7 +6,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, StyledText, TextLayout, Window, px,
 };
 use gpui_base::{
-    ScrollbarHandle, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun,
+    GlobalState, ScrollbarHandle, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun,
     TextSelectionSnapshot,
 };
 use smallvec::SmallVec;
@@ -92,6 +92,13 @@ impl SelectionGeometry {
             side,
             ix,
         ))
+    }
+
+    fn multi_click_hits_text(&self, position: Point<Pixels>, click_count: usize) -> bool {
+        self.runs
+            .iter()
+            .find(|run| run.visible.contains(&position))
+            .is_some_and(|run| click_count >= 3 || run.layout.index_for_position(position).is_ok())
     }
 
     fn run_at(&self, point: Point<Pixels>, side: Option<DiffSide>) -> Option<&CodeRun> {
@@ -579,7 +586,7 @@ impl Element for SelectionLayer {
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut (),
-        _: &mut Hitbox,
+        hitbox: &mut Hitbox,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -604,8 +611,21 @@ impl Element for SelectionLayer {
         self.selection.update_runs(&runs, cx);
         window.on_mouse_event({
             let geometry = self.geometry.clone();
-            move |event: &MouseDownEvent, phase, _, _| {
-                if phase.capture() && event.button == MouseButton::Left {
+            let hitbox = hitbox.clone();
+            move |event: &MouseDownEvent, phase, window, cx| {
+                if event.button != MouseButton::Left {
+                    return;
+                }
+                if phase.bubble()
+                    && event.click_count >= 2
+                    && hitbox.is_hovered(window)
+                    && !geometry
+                        .borrow()
+                        .multi_click_hits_text(event.position, event.click_count)
+                {
+                    GlobalState::suppress_text_selection(cx);
+                }
+                if phase.capture() {
                     geometry
                         .borrow()
                         .multi_click

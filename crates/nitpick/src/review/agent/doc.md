@@ -424,8 +424,9 @@ means and keeps the attachments (selections and comment threads) of the next que
   the action is dispatched on the focused element and travels up to `ReviewView`'s root element,
   which is why the handler does not check for a focused input: a click is not typing). The `link` hook draws every link that is neither `diff:` nor
   http, https or mailto as plain, unclickable text; the check is a prefix test, since the hook
-  runs on every draw. Only a plain left click follows a `diff:` link; a middle click still opens
-  web links.
+  runs on every draw. Only a plain left click, or Enter on a link focused with Tab (gpui-base makes
+  every drawn link a tab stop and reports Enter as a standard click), follows a `diff:` link; a
+  middle click still opens web links.
 - A `diff:` URL is model output, so it can only select a file of the open review and scroll:
   `diff_link::parse` rejects anything that is not the grammar, the path is looked up among the
   review's files and never touched on disk, and nothing is handed to the OS opener.
@@ -535,8 +536,8 @@ means and keeps the attachments (selections and comment threads) of the next que
   propagate while an input has focus, like the other review actions; `OpenDiffLink` is a click
   and is not in `COMMANDS` or bindable.
 - The owner removed the walk through an overview's links (a counter with previous and next
-  buttons and two keys): the links in the text are the navigation, and a click on one is all
-  that follows a `diff:` link.
+  buttons and two keys): the links in the text are the navigation, and activating one is
+  all that follows a `diff:` link.
 - A `diff:` click follows the link even when the model's numbers are wrong: a line that is not
   in the patch leaves the view on the file instead of reporting an error.
 - A message typed during a running turn is not queued: sending is disabled and the panel says so.

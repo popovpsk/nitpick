@@ -2117,6 +2117,8 @@ mod copy_tests;
 #[cfg(test)]
 mod decoration_tests;
 #[cfg(test)]
+mod multi_click_tests;
+#[cfg(test)]
 mod newline_tests;
 #[cfg(test)]
 mod overview_tests;

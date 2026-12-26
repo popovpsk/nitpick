@@ -18,6 +18,7 @@ unicode-segmentation = "1"
 unicode-width = "0.2"
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 gpui-component = { workspace = true, features = [
     "tree-sitter-go",
     "tree-sitter-java",
