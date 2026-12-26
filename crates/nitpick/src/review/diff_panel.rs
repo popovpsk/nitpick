@@ -1234,12 +1234,12 @@ impl ReviewView {
                 canvas(
                     {
                         let measure_view = measure_view.clone();
-                        move |bounds, _, cx| {
+                        move |bounds, window, cx| {
                             let width = f32::from(bounds.size.width);
-                            measure_view.update(cx, |this, cx| {
+                            measure_view.update(cx, |this, _| {
                                 if (this.split_width - width).abs() >= 0.5 {
                                     this.split_width = width;
-                                    cx.notify();
+                                    window.request_animation_frame();
                                 }
                             });
                         }
@@ -1250,9 +1250,12 @@ impl ReviewView {
                             let width = f32::from(bounds.size.width);
                             let height = f32::from(bounds.size.height);
                             let rem = f32::from(window.rem_size());
-                            measure_view.update(cx, |this, cx| {
-                                this.feed_sync_frame(top, width, height, rem, cx);
+                            let changed = measure_view.update(cx, |this, cx| {
+                                this.feed_sync_frame(top, width, height, rem, cx)
                             });
+                            if changed {
+                                window.request_animation_frame();
+                            }
                         }
                     },
                 )
@@ -1263,6 +1266,7 @@ impl ReviewView {
                 el.child(
                     div()
                         .id("split-resize")
+                        .debug_selector(|| "split-resize".into())
                         .group("split-resize")
                         .absolute()
                         .top_0()

@@ -3957,6 +3957,9 @@ async fn load_review(
 }
 
 #[cfg(test)]
+mod fixture;
+
+#[cfg(test)]
 #[path = "review_tests.rs"]
 mod tests;
 

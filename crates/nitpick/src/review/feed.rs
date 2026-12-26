@@ -952,9 +952,9 @@ impl ReviewView {
         viewport_height: f32,
         rem: f32,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if !self.all_files_mode(cx) || self.feed.is_loading() || self.feed.entries.is_empty() {
-            return;
+            return false;
         }
         if self.feed.viewport_width > 0.0
             && (self.feed.viewport_width - viewport_width).abs() >= 0.5
@@ -1001,24 +1001,14 @@ impl ReviewView {
         if self.feed.focus.last_frame_delta().abs() > 0.5 {
             self.note_manual_scroll(cx);
         }
-        let Some(active_ix) = active else {
-            if sticky_changed {
-                cx.notify();
-            }
-            return;
+        let file = active
+            .and_then(|ix| self.feed.entries.get(ix))
+            .map(|entry| entry.file);
+        let Some(file) = file.filter(|&file| self.current_file != Some(file)) else {
+            return sticky_changed;
         };
-        let Some(entry) = self.feed.entries.get(active_ix) else {
-            if sticky_changed {
-                cx.notify();
-            }
-            return;
-        };
-        let file = entry.file;
-        if self.current_file != Some(file) {
-            self.switch_active_feed_file(file, gpui::ScrollStrategy::Nearest, cx);
-        } else if sticky_changed {
-            cx.notify();
-        }
+        self.switch_active_feed_file(file, gpui::ScrollStrategy::Nearest, cx);
+        true
     }
 
     fn switch_active_feed_file(
@@ -1385,6 +1375,7 @@ impl ReviewView {
                 .child(
                     div()
                         .id("feed-sticky-header")
+                        .debug_selector(|| format!("sticky-header-{}", sticky.index))
                         .relative()
                         .w_full()
                         .mt(px(sticky.top))
@@ -1666,3 +1657,7 @@ fn feed_header_row(
         )
         .into_any_element()
 }
+
+#[cfg(test)]
+#[path = "feed_tests.rs"]
+mod tests;

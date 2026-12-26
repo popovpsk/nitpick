@@ -183,8 +183,11 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - `local_notes.rs` — notes on a review without a host (`LocalNotes`, `takes_notes`): loading and
   writing them through `app_db`, placing them on lines (`index_notes`), the notes sheet
   (`render_notes_sheet`: copy all, delete all) and the copied text (`notes_text`).
-- `local_notes_tests.rs` — a real `ReviewView` on a throwaway repository and an in-memory database:
-  a saved and an unsaved note through edits of the file, reopening the review, editing, deleting.
+- `fixture.rs` — for tests: a real `ReviewView` on a throwaway repository and an in-memory
+  database, drawn in gpui's test window by the frames it asks for (`run_frames`).
+- `feed_tests.rs` — all-files mode on that fixture: the pinned header after a jump to a change.
+- `local_notes_tests.rs` — notes on the same fixture: a saved and an unsaved note through edits
+  of the file, reopening the review, editing, deleting.
 - `outgoing.rs` — `Outbox`: comments and drafts on their way to the host. `queue_outgoing`
   (what a submit hands over instead of waiting), the one-at-a-time sender (`pump_outgoing`),
   `finish_outgoing`, Retry / Edit / Discard of one that failed, `render_outgoing` (the card
@@ -852,7 +855,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   the `Diff` fills `diff-area` without a frame, so with `W` = area width the line covers
   `[W·ratio − 1, W·ratio)` in `diff-area` coordinates and the handle is centred there.
   `W` comes from a `canvas` in `diff-area` that stores its width
-  (`split_width`) after layout, the same one-frame lag as the component's own viewport. The
+  (`split_width`) after layout, the same one-frame lag as the component's own viewport. It asks
+  for the next frame itself, and so does the pinned header after `feed_sync_frame`: GPUI drops
+  a `notify` made while drawing, and both would stay stale until the next mouse move. The
   handle shows only when the file is in two columns (mode Split, text with changes) and `W`
   fits two `SPLIT_MIN_COLUMN`s (160 px). The ratio shown is `fit_split_ratio`: each column at
   least 160 px and within the component's 0.1–0.9, 50/50 when narrower; the saved

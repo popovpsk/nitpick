@@ -443,10 +443,7 @@ fn render_diff(
     let reduce_motion = cx.reduce_motion();
     let flash = state.line_flash(reduce_motion);
     if flash.is_some() && !reduce_motion && state.flash_fading() {
-        let diff_state = cx.entity().downgrade();
-        window.on_next_frame(move |_, cx| {
-            let _ = diff_state.update(cx, |_, cx| cx.notify());
-        });
+        redraw_next_frame(&cx.entity(), window);
     }
     let code = Rc::new(CodePresentation {
         files: state.files_rc(),
@@ -525,14 +522,15 @@ fn render_diff(
             gpui::canvas(
                 {
                     let state = cx.entity();
-                    move |_, _, cx| {
-                        state.update(cx, |state, cx| {
+                    move |_, window, cx| {
+                        let changed = state.update(cx, |state, _| {
                             let rehinted = state.keep_row_height_hint();
                             let recorded = state.record_row_heights(!rehinted);
-                            if state.settle_jump() || recorded || rehinted {
-                                cx.notify();
-                            }
+                            state.settle_jump() || recorded || rehinted
                         });
+                        if changed {
+                            redraw_next_frame(&state, window);
+                        }
                     }
                 },
                 |_, _, _, _| {},
@@ -715,18 +713,19 @@ fn render_diff(
             gpui::canvas(
                 {
                     let state = cx.entity();
-                    move |bounds, _, cx| {
-                        state.update(cx, |state, cx| {
+                    move |bounds, window, cx| {
+                        let changed = state.update(cx, |state, _| {
                             let painted = if soft_wrap {
                                 px(0.)
                             } else {
                                 let painted = state.geometry().borrow().painted_width();
                                 code_width(painted, reserved, mode)
                             };
-                            if state.record_paint(bounds.size, painted) {
-                                cx.notify();
-                            }
+                            state.record_paint(bounds.size, painted)
                         });
+                        if changed {
+                            redraw_next_frame(&state, window);
+                        }
                     }
                 },
                 |_, _, _, _| {},
@@ -749,6 +748,13 @@ fn render_diff(
         .child(body)
         .refine_style(&props.style)
         .into_any_element()
+}
+
+fn redraw_next_frame(state: &Entity<DiffState>, window: &Window) {
+    let state = state.downgrade();
+    window.on_next_frame(move |_, cx| {
+        let _ = state.update(cx, |_, cx| cx.notify());
+    });
 }
 
 fn body_focused(state: &DiffState, window: &Window, cx: &mut Context<DiffState>) -> bool {
@@ -2174,6 +2180,8 @@ fn annotation_elements(
 mod copy_tests;
 #[cfg(test)]
 mod decoration_tests;
+#[cfg(test)]
+mod frame_tests;
 #[cfg(test)]
 mod multi_click_tests;
 #[cfg(test)]
