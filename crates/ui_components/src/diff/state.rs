@@ -357,6 +357,7 @@ pub(crate) struct LayoutKey {
     mode: DiffMode,
     line_number: bool,
     marker_lane: bool,
+    slot_width: Pixels,
     soft_wrap: bool,
     split_ratio: Option<f32>,
 }
@@ -370,6 +371,7 @@ impl LayoutKey {
         mode: DiffMode,
         line_number: bool,
         marker_lane: bool,
+        slot_width: Pixels,
         soft_wrap: bool,
         split_ratio: Option<f32>,
     ) -> Self {
@@ -380,6 +382,7 @@ impl LayoutKey {
             mode,
             line_number,
             marker_lane,
+            slot_width,
             soft_wrap,
             split_ratio,
         }
@@ -2650,6 +2653,16 @@ pub(crate) fn decode_key(key: u64) -> (usize, DiffSide, usize) {
     )
 }
 
+fn starts_file(document: &DiffFile, pair_ix: usize) -> bool {
+    let pair = &document.pairs()[pair_ix];
+    [
+        (DiffSide::Original, pair.original()),
+        (DiffSide::Modified, pair.modified()),
+    ]
+    .into_iter()
+    .any(|(side, ix)| ix.is_some_and(|ix| document.line_number(side, ix) == 1))
+}
+
 fn hunk_ends(document: &DiffFile) -> Vec<usize> {
     let pairs = document.pairs();
     let mut hunk_end = vec![pairs.len(); pairs.len()];
@@ -2814,7 +2827,9 @@ fn project_file(
                 skipped = true;
                 break;
             }
-            rows.push(DisplayRow::hunk(file, hunk_ix));
+            if !starts_file(document, ix) {
+                rows.push(DisplayRow::hunk(file, hunk_ix));
+            }
             hunk_ix += 1;
         }
         if skipped {

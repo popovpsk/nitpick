@@ -625,8 +625,6 @@ impl ReviewView {
         Some(
             v_flex()
                 .size_full()
-                .border_1()
-                .border_color(theme.border)
                 .children(notice)
                 .child(div().flex_1().min_h_0().child(body))
                 .into_any_element(),

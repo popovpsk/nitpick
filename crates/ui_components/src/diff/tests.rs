@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
-use gpui::{Hsla, SharedString, hsla};
+use gpui::{Hsla, SharedString, hsla, rgba};
+use rstest::rstest;
 
 use super::{
     DiffFile, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, composite_over,
     document::fixture,
-    scoped_id,
+    is_legible_number, scoped_id,
     state::{
         DisplayRow, FoldExpansion, RowChange, changed_groups, decode_key, encode_key,
         expand_fold_range, file_ixs, has_line_in_files, max_line_digits, project_rows_for,
@@ -169,6 +170,54 @@ fn context_folds_and_source_rows_map_lines_and_expansions() {
             .iter()
             .any(|row| matches!(row, DisplayRow::Fold { .. }))
     );
+}
+
+#[rstest]
+#[case::the_whole_file_as_context("@@ -1,2 +1,3 @@\n one\n+two\n three\n", &[])]
+#[case::a_change_on_the_first_line("@@ -1,2 +1,2 @@\n-one\n+ONE\n two\n", &[])]
+#[case::lines_added_above_the_first("@@ -0,0 +1,2 @@\n+one\n+two\n", &[])]
+#[case::an_emptied_file("@@ -1,2 +0,0 @@\n-one\n-two\n", &[])]
+#[case::lines_missing_above("@@ -40,2 +40,3 @@ fn body\n one\n+two\n three\n", &[0])]
+#[case::lines_missing_between(
+    "@@ -1,2 +1,3 @@\n one\n+two\n three\n@@ -40,2 +41,1 @@\n-old\n end\n",
+    &[1],
+)]
+fn a_hunk_row_appears_only_where_lines_are_missing_above(
+    #[case] hunks: &str,
+    #[case] expected: &[u32],
+    #[values(DiffMode::Split, DiffMode::Unified)] mode: DiffMode,
+) {
+    let files = DiffFile::parse(&format!("--- a/a.txt\n+++ b/a.txt\n{hunks}")).unwrap();
+    let rows = project_rows_for(&files, mode, None, 2, &HashSet::new(), &[Vec::new()]);
+    let shown: Vec<u32> = rows
+        .iter()
+        .filter_map(|row| match row {
+            DisplayRow::Hunk { hunk, .. } => Some(*hunk),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, expected);
+}
+
+#[rstest]
+#[case::one_dark(0x4e5a5fff, 0x282c33ff, 0, true)]
+#[case::one_dark_on_a_muted_row(0x4e5a5fff, 0x282c33ff, 0x2f343e73, true)]
+#[case::one_dark_on_a_selected_row(0x4e5a5fff, 0x282c33ff, 0x74ade83d, false)]
+#[case::one_light(0xb4b4bbff, 0xfafafaff, 0, true)]
+#[case::one_light_on_a_muted_row(0xb4b4bbff, 0xfafafaff, 0xebebec73, true)]
+#[case::one_light_on_a_selected_row(0xb4b4bbff, 0xfafafaff, 0x5c78e23d, false)]
+#[case::tokyo_storm(0x363c58ff, 0x24283bff, 0, false)]
+#[case::a_translucent_number(0xdadde259, 0x17191dff, 0, true)]
+#[case::a_nearly_transparent_number(0xffffff0d, 0x000000ff, 0, false)]
+fn a_line_number_is_legible_only_where_it_stands_out_from_its_row(
+    #[case] number: u32,
+    #[case] background: u32,
+    #[case] tint: u32,
+    #[case] legible: bool,
+) {
+    let color = |hex| Hsla::from(rgba(hex));
+    let row = composite_over(color(background), color(tint));
+    assert_eq!(is_legible_number(color(number), row), legible);
 }
 
 #[test]

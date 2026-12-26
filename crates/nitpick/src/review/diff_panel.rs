@@ -1014,9 +1014,8 @@ impl ReviewView {
                 None => None,
             }
         };
-        let body_width = self.split_width - 2. * DIFF_BORDER;
         let ratio = if self.split_width > 0. {
-            fit_split_ratio(self.split_ratio, body_width)
+            fit_split_ratio(self.split_ratio, self.split_width)
         } else {
             self.split_ratio
                 .clamp(SPLIT_RATIO_RANGE.0, SPLIT_RATIO_RANGE.1)
@@ -1042,13 +1041,13 @@ impl ReviewView {
         let whole_file = !all_files
             && shown.is_some_and(|f| matches!(f.status, FileStatus::Added | FileStatus::Deleted));
         let resizable = split_mode
-            && body_width >= 2. * SPLIT_MIN_COLUMN
+            && self.split_width >= 2. * SPLIT_MIN_COLUMN
             && if all_files {
                 !self.feed.is_loading() && !self.feed.is_empty() && !self.nothing_unviewed()
             } else {
                 shown.is_some_and(|f| !f.binary && f.additions + f.deletions > 0)
             };
-        let divider_center = DIFF_BORDER + body_width * ratio - 0.5;
+        let divider_center = self.split_width * ratio - 0.5;
         let grip = theme.drag_border;
         let dragging = self.split_drag.is_some() && cx.has_active_drag();
         if placeholder.is_none() {
@@ -1125,7 +1124,7 @@ impl ReviewView {
                     let Some((start_x, start_ratio)) = this.split_drag else {
                         return;
                     };
-                    let width = f32::from(event.bounds.size.width) - 2. * DIFF_BORDER;
+                    let width = f32::from(event.bounds.size.width);
                     if width < 2. * SPLIT_MIN_COLUMN {
                         return;
                     }
@@ -1156,8 +1155,12 @@ impl ReviewView {
                         .soft_wrap(wrap)
                         .when(split_mode, |diff| diff.split_ratio(ratio))
                         .change_background(!whole_file)
-                        .when(whole_file, |diff| {
-                            diff.change_indicator(DiffChangeIndicator::Bars)
+                        .change_indicator(if whole_file {
+                            DiffChangeIndicator::Bars
+                        } else if split_mode {
+                            DiffChangeIndicator::Edge
+                        } else {
+                            DiffChangeIndicator::Signs
                         })
                         .fold_scope_names(settings(cx).fold_scope_names)
                         .when(all_files, |diff| diff.jump_inset(px(sticky_height)))
@@ -1324,7 +1327,6 @@ impl ReviewView {
 }
 
 pub(super) const TOOLBAR_HEIGHT_REMS: f32 = 2.125;
-pub(super) const DIFF_BORDER: f32 = 1.;
 const GUTTER_DIGITS: f32 = 5.;
 const SPLIT_HANDLE: f32 = 8.;
 const SPLIT_GRIP: f32 = 2.;

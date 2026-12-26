@@ -63,7 +63,7 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   the active block's files and runs in block mode) on GPUI's background executor into one
   multi-file `DiffState`, keeping the files it already parsed for this review, renders per-file
   headers flush inside `Diff`'s header row plus an
-  opaque pinned sticky header overlay inside `Diff`'s inner frame (inset on the right by
+  opaque pinned sticky header overlay at the top of the `Diff` (inset on the right by
   `SCROLLBAR_TRACK_WIDTH`, the width `Diff` pins on its scrollbar, so it lines up with
   `render_file_header`) that slides
   upward when the next header meets it (where clicking a header folds or unfolds the file, with
@@ -453,7 +453,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - Added and deleted files (one column) are drawn without the change background
   (`change_background(false)`) and with `DiffChangeIndicator::Bars`, a thin line beside the
   code: the tag already says the whole file is new or gone, and a solid fill would drown the
-  syntax colors. Modified and renamed files keep the fill and the `+`/`−` signs.
+  syntax colors. Modified and renamed files keep the fill, with `DiffChangeIndicator::Edge` in
+  two columns and the `+`/`−` signs in one.
 - `LoadedReview::files` is in patch order; the tree's `file_order` is the navigation order.
   `line_maps` and `file_spans` are index-aligned; if the counts ever differ the review
   still loads but diff comments are disabled (`comments_aligned`). Only the text and per-file
@@ -842,9 +843,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   a file looks the same as its neighbours under one setting.
 - The split divider: the app draws the handle and passes `Diff::split_ratio`. The boundary
   is the original column's right border, at `viewport · ratio` from the body's left edge;
-  the body sits inside the `Diff`'s 1 px border, so with `W` = area width − 2 the line covers
-  `[W·ratio, W·ratio + 1)` in `diff-area` coordinates and the handle is centred there
-  (`DIFF_BORDER`). `W` comes from a `canvas` in `diff-area` that stores its width
+  the `Diff` fills `diff-area` without a frame, so with `W` = area width the line covers
+  `[W·ratio − 1, W·ratio)` in `diff-area` coordinates and the handle is centred there.
+  `W` comes from a `canvas` in `diff-area` that stores its width
   (`split_width`) after layout, the same one-frame lag as the component's own viewport. The
   handle shows only when the file is in two columns (mode Split, text with changes) and `W`
   fits two `SPLIT_MIN_COLUMN`s (160 px). The ratio shown is `fit_split_ratio`: each column at
@@ -959,8 +960,8 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   `remote_markdown` view of `render_text` (links open only for http, https and mailto; images
   are URIs, so a relative picture in the repository does not show). In two columns (the
   `DiffState` mode is Split: an added or deleted file is one column, as in the diff) the left
-  column is `ratio` of the width and the right one starts with a 1 px border inside the same
-  1 px frame the `Diff` has, so the split divider sits on it and drags both. A changed side
+  column is `ratio` of the width and the right one starts with a 1 px border; like the `Diff`,
+  the view has no frame, so the split divider sits on that border and drags both. A changed side
   has a thick bar (danger on the old side, success on the new) and a faint tint; changed words
   are `<mark>`s in the theme's colors at 30 %, written as `#rrggbbaa` when the rows are built,
   and rebuilt on a `Theme` change. One column shows a changed block's old version above the

@@ -68,6 +68,7 @@ mod actions {
 
 const CONTEXT: &str = "UiDiff";
 const FLASH_OPACITY: f32 = 0.35;
+const MIN_NUMBER_CONTRAST: f32 = 1.85;
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -126,7 +127,17 @@ pub enum DiffChangeIndicator {
     #[default]
     Signs,
     Bars,
+    Edge,
     None,
+}
+
+impl DiffChangeIndicator {
+    fn slot_width(self, rem: Pixels) -> Pixels {
+        match self {
+            Self::Signs | Self::Bars => rem,
+            Self::Edge | Self::None => rem * 0.5,
+        }
+    }
 }
 
 type FileRenderer = Rc<dyn Fn(&DiffFile, &mut Window, &mut App) -> AnyElement>;
@@ -353,6 +364,7 @@ fn render_diff(
     let soft_wrap = props.soft_wrap;
     let marker_lane = !props.gutter_markers.is_empty() && props.gutter_marker_content.is_some();
     let lane_width = if marker_lane { row_height } else { px(0.) };
+    let slot_width = props.change_indicator.slot_width(rem);
     let layout = LayoutKey::new(
         rem,
         font_size,
@@ -360,6 +372,7 @@ fn render_diff(
         mode,
         props.line_number,
         marker_lane,
+        slot_width,
         soft_wrap,
         (mode == DiffMode::Split && (soft_wrap || !props.annotations.is_empty()))
             .then_some(props.split_ratio),
@@ -369,11 +382,8 @@ fn render_diff(
     } else {
         state.wrap_layout().char_width
     };
-    let reserved = if mode == DiffMode::Split {
-        gutter_width + lane_width + rem * 2.
-    } else {
-        gutter_width * 2. + lane_width + rem * 2.
-    };
+    let gutters = if mode == DiffMode::Split { 1. } else { 2. };
+    let reserved = gutter_width * gutters + lane_width + rem + slot_width;
     state.set_wrap_layout(state::WrapLayout {
         soft_wrap,
         char_width,
@@ -388,8 +398,7 @@ fn render_diff(
                 state.files(),
                 font_size,
                 &font_family,
-                gutter_width,
-                lane_width,
+                reserved,
                 mode,
                 window,
                 cx,
@@ -424,6 +433,13 @@ fn render_diff(
         removed: cx.theme().danger.opacity(0.65),
         modified: cx.theme().blue.opacity(0.65),
     });
+    let editor = &cx.theme().highlight_theme.style;
+    let text_color = editor.editor_foreground.unwrap_or(cx.theme().foreground);
+    let number_color = editor
+        .editor_line_number
+        .map_or(cx.theme().muted_foreground, |color| {
+            legible_number(color, cx.theme().background, cx)
+        });
     let reduce_motion = cx.reduce_motion();
     let flash = state.line_flash(reduce_motion);
     if flash.is_some() && !reduce_motion && state.flash_fading() {
@@ -446,6 +462,8 @@ fn render_diff(
         font_size,
         row_height,
         gutter_width,
+        text_color,
+        number_color,
         expansion_lines: state.expansion_lines(),
         line_number: props.line_number,
         syntax_highlight: props.syntax_highlight,
@@ -703,7 +721,7 @@ fn render_diff(
                                 px(0.)
                             } else {
                                 let painted = state.geometry().borrow().painted_width();
-                                code_width(painted, gutter_width, lane_width, rem, mode)
+                                code_width(painted, reserved, mode)
                             };
                             if state.record_paint(bounds.size, painted) {
                                 cx.notify();
@@ -728,8 +746,6 @@ fn render_diff(
         .bg(cx.theme().background)
         .text_color(cx.theme().foreground)
         .text_sm()
-        .border_1()
-        .border_color(cx.theme().border)
         .child(body)
         .refine_style(&props.style)
         .into_any_element()
@@ -758,6 +774,8 @@ struct CodePresentation {
     font_size: Pixels,
     row_height: Pixels,
     gutter_width: Pixels,
+    text_color: Hsla,
+    number_color: Hsla,
     expansion_lines: usize,
     line_number: bool,
     syntax_highlight: bool,
@@ -826,18 +844,37 @@ pub(crate) fn composite_over(base: Hsla, overlay: Hsla) -> Hsla {
     })
 }
 
-fn code_width(
-    width: Pixels,
-    gutter_width: Pixels,
-    lane_width: Pixels,
-    rem: Pixels,
-    mode: DiffMode,
-) -> Pixels {
-    if mode == DiffMode::Split {
-        (width + gutter_width + lane_width + rem * 2.) * 2.
+fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let linear = |channel: f32| {
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance = |color: Hsla| {
+        let Rgba { r, g, b, .. } = Rgba::from(color);
+        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn is_legible_number(color: Hsla, background: Hsla) -> bool {
+    contrast(composite_over(background, color), background) >= MIN_NUMBER_CONTRAST
+}
+
+fn legible_number(color: Hsla, background: Hsla, cx: &App) -> Hsla {
+    if is_legible_number(color, background) {
+        color
     } else {
-        width + gutter_width * 2. + lane_width + rem * 2.
+        cx.theme().muted_foreground
     }
+}
+
+fn code_width(width: Pixels, reserved: Pixels, mode: DiffMode) -> Pixels {
+    let columns = if mode == DiffMode::Split { 2. } else { 1. };
+    (width + reserved) * columns
 }
 
 fn measure_char_width(
@@ -868,13 +905,11 @@ fn measure_char_width(
         .width
 }
 
-#[allow(clippy::too_many_arguments)]
 fn measure_code_width(
     files: &[DiffFile],
     font_size: Pixels,
     family: &SharedString,
-    gutter_width: Pixels,
-    lane_width: Pixels,
+    reserved: Pixels,
     mode: DiffMode,
     window: &mut Window,
     cx: &App,
@@ -923,7 +958,7 @@ fn measure_code_width(
                 .width
         })
         .fold(px(0.), Pixels::max);
-    code_width(width, gutter_width, lane_width, window.rem_size(), mode)
+    code_width(width, reserved, mode)
 }
 
 fn render_row(
@@ -1296,6 +1331,7 @@ fn render_gutter(
     file: usize,
     side: DiffSide,
     ix: Option<usize>,
+    color: Hsla,
     code: &CodePresentation,
     s: &Strings,
     cx: &App,
@@ -1331,7 +1367,7 @@ fn render_gutter(
                     .items_center()
                     .justify_end()
                     .text_size(code.font_size)
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(color)
                     .hover(|this| this.text_color(cx.theme().foreground))
                     .role(gpui::accesskit::Role::Button)
                     .aria_label(s.diff_select_line(side_label(s, side), position.line()))
@@ -1472,7 +1508,6 @@ fn render_cell(
             .when(side == DiffSide::Original, |this| {
                 this.border_r_1().border_color(cx.theme().border)
             })
-            .bg(cx.theme().muted.opacity(0.3))
             .child(div().h(code.row_height))
             .into_any_element();
     };
@@ -1826,25 +1861,36 @@ fn code_line(
     let muted_tip = (change == RowChange::Muted)
         .then(|| muted_reason(file, side, ix, code, s))
         .flatten();
+    let on_edge = code.change_indicator == DiffChangeIndicator::Edge;
     let indicator_color = match change {
         RowChange::Changed => status,
+        RowChange::Muted if on_edge => cx.theme().muted_foreground.opacity(0.4),
         RowChange::Muted => cx.theme().muted_foreground.opacity(0.75),
         RowChange::Unchanged => cx.theme().muted_foreground,
     };
+    let slot_width = code.change_indicator.slot_width(window.rem_size());
+    let slot = div().w(slot_width).flex_shrink_0();
     let indicator = match code.change_indicator {
-        DiffChangeIndicator::Signs => div()
-            .w_4()
-            .flex_shrink_0()
-            .text_color(indicator_color)
-            .child(match (changed, side) {
-                (false, _) => " ",
-                (true, DiffSide::Original) => "−",
-                (true, DiffSide::Modified) => "+",
-            }),
-        DiffChangeIndicator::Bars => div().w_4().h_full().flex_shrink_0().when(changed, |this| {
+        DiffChangeIndicator::Signs => {
+            slot.text_color(indicator_color)
+                .child(match (changed, side) {
+                    (false, _) => " ",
+                    (true, DiffSide::Original) => "−",
+                    (true, DiffSide::Modified) => "+",
+                })
+        }
+        DiffChangeIndicator::Bars => slot.h_full().when(changed, |this| {
             this.child(div().w(px(3.)).h_full().bg(indicator_color))
         }),
-        DiffChangeIndicator::None => div().w_2().flex_shrink_0(),
+        DiffChangeIndicator::Edge => slot
+            .absolute()
+            .left_0()
+            .top_0()
+            .bottom_0()
+            .when(changed, |this| {
+                this.child(div().w_1().h_full().bg(indicator_color))
+            }),
+        DiffChangeIndicator::None => slot,
     };
     let indicator = match muted_tip {
         Some(tip) if code.change_indicator != DiffChangeIndicator::None => indicator
@@ -1900,6 +1946,14 @@ fn code_line(
             (None, None) => None,
         }
     };
+    let number_color = if change.is_active() && code.change_background {
+        status
+    } else {
+        code.number_color
+    };
+    let number_color = row_bg.map_or(number_color, |bg| {
+        legible_number(number_color, composite_over(cx.theme().background, bg), cx)
+    });
     let flash = code
         .flash
         .filter(|&(flash_file, flash_side, flash_ix, _)| {
@@ -1949,6 +2003,7 @@ fn code_line(
             }
         })
         .when_some(split_offset, |this, offset| this.relative().left(-offset))
+        .text_color(code.text_color)
         .role(gpui::accesskit::Role::Label)
         .aria_label(source_line.text().clone())
         .aria_description({
@@ -2005,10 +2060,13 @@ fn code_line(
                 gutters
                     .into_iter()
                     .flatten()
-                    .map(|(side, ix)| render_gutter(file, side, ix, code, s, cx)),
+                    .map(|(side, ix)| render_gutter(file, side, ix, number_color, code, s, cx)),
             )
         })
         .children(marker_lane)
+        .when(on_edge, |this| {
+            this.relative().child(div().w(slot_width).flex_shrink_0())
+        })
         .child(indicator)
         .map(|this| {
             if split_offset.is_some() {

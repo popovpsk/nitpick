@@ -278,10 +278,12 @@ the diff viewer component (`ui_components`), packaging (`Cargo.toml` `[package.m
   fetch. The no-sandbox warning is built into
   the group only for a profile without one, from the cached profile, so `render` never
   resolves profiles.
-- Syntax colors replace only `highlight_theme.style.syntax`, keeping the app theme's other
-  highlight fields. `Theme::change` (theme switch, theme files reloaded, startup) restores
+- Syntax colors replace only `highlight_theme.style.syntax`; the other highlight fields are the
+  app theme's own, and empty for a theme without `highlight`, because the diff takes its code
+  and line-number colors from them and the component would keep the previous theme's.
+  `Theme::change` (theme switch, theme files reloaded, startup) restores
   the theme's own palette, so a `Theme` global observer re-applies the chosen one; it writes
-  only when the syntax differs, which also ends the loop its own write starts. A palette is
+  only when the style differs, which also ends the loop its own write starts. A palette is
   used only while its appearance matches the app's (light and dark are chosen separately);
   a name the registry does not have yet (themes load asynchronously at startup) or no longer
   has falls back to the theme's own palette, and a theme without one to gpui-component's

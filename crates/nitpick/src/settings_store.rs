@@ -5,7 +5,9 @@ use std::sync::Arc;
 use forge::{ForgeKind, RequestSort};
 use gpui::{App, Global, px};
 use gpui_component::{
-    Theme, ThemeRegistry, WindowExt as _, highlighter::HighlightTheme, notification::Notification,
+    Theme, ThemeRegistry, WindowExt as _,
+    highlighter::{HighlightTheme, HighlightThemeStyle},
+    notification::Notification,
 };
 use serde::{Deserialize, Serialize};
 
@@ -703,17 +705,24 @@ pub fn apply_syntax_colors(cx: &mut App) {
     } else {
         HighlightTheme::default_light()
     };
-    let syntax = &palette
-        .or(own.highlight.as_ref())
-        .unwrap_or(&fallback.style)
-        .syntax;
-    if &theme.highlight_theme.style.syntax == syntax {
+    let style = highlight_style(own.highlight.as_ref(), palette, &fallback.style);
+    if theme.highlight_theme.style == style {
         return;
     }
     let mut highlight = (*theme.highlight_theme).clone();
-    highlight.style.syntax = syntax.clone();
+    highlight.style = style;
     let highlight = Arc::new(highlight);
     Theme::update(cx, |theme| theme.highlight_theme = highlight);
+}
+
+fn highlight_style(
+    own: Option<&HighlightThemeStyle>,
+    palette: Option<&HighlightThemeStyle>,
+    fallback: &HighlightThemeStyle,
+) -> HighlightThemeStyle {
+    let mut style = own.cloned().unwrap_or_default();
+    style.syntax = palette.or(own).unwrap_or(fallback).syntax.clone();
+    style
 }
 
 #[cfg(test)]

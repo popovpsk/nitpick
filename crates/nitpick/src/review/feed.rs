@@ -22,7 +22,7 @@ use review_core::{
 use ui_components::diff::{DiffFile, DiffLinePosition, DiffSide, SCROLLBAR_TRACK_WIDTH};
 use ui_resources::Icons;
 
-use super::diff_panel::{DIFF_BORDER, status_icon};
+use super::diff_panel::status_icon;
 use super::overview::SectionKey;
 use super::scope::ViewedState;
 use super::{ReviewEvent, ReviewView, model};
@@ -956,15 +956,14 @@ impl ReviewView {
         if !self.all_files_mode(cx) || self.feed.is_loading() || self.feed.entries.is_empty() {
             return;
         }
-        let body_top = viewport_top + DIFF_BORDER;
-        let body_width = (viewport_width - 2.0 * DIFF_BORDER).max(0.0);
-        let body_height = (viewport_height - 2.0 * DIFF_BORDER).max(0.0);
-        if self.feed.viewport_width > 0.0 && (self.feed.viewport_width - body_width).abs() >= 0.5 {
+        if self.feed.viewport_width > 0.0
+            && (self.feed.viewport_width - viewport_width).abs() >= 0.5
+        {
             self.feed.focus.suppress_next_scroll();
         }
-        self.feed.viewport_width = body_width;
+        self.feed.viewport_width = viewport_width;
         let pad_v = 0.25 * rem;
-        self.feed.viewport_height = body_height;
+        self.feed.viewport_height = viewport_height;
         self.feed.scratch_headers.clear();
         {
             let mut recorded = self.feed.frame_headers.borrow_mut();
@@ -975,8 +974,8 @@ impl ReviewView {
                     let pad_bottom = pad_v + 1.0;
                     HeaderRect {
                         index,
-                        top: top - body_top - pad_top,
-                        bottom: bottom - body_top + pad_bottom,
+                        top: top - viewport_top - pad_top,
+                        bottom: bottom - viewport_top + pad_bottom,
                     }
                 }));
         }
@@ -984,7 +983,7 @@ impl ReviewView {
             &self.feed.items,
             &self.feed.scratch_headers,
             FeedViewport {
-                height: body_height,
+                height: viewport_height,
             },
         );
         let next_sticky = self
@@ -1379,9 +1378,9 @@ impl ReviewView {
             div()
                 .id("feed-sticky-clip")
                 .absolute()
-                .top(px(DIFF_BORDER))
-                .left(px(DIFF_BORDER))
-                .right(px(DIFF_BORDER + SCROLLBAR_TRACK_WIDTH))
+                .top_0()
+                .left_0()
+                .right(px(SCROLLBAR_TRACK_WIDTH))
                 .overflow_hidden()
                 .child(
                     div()

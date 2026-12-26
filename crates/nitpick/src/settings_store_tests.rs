@@ -1,10 +1,49 @@
 use forge::ForgeKind;
+use gpui_component::highlighter::HighlightThemeStyle;
 use rstest::rstest;
 
 use super::{
     AgentSettings, CustomAgent, DiffViewMode, ImpactLabel, Settings, SyntaxPalettes, WrapLines,
-    clamp_agent_panel_width, fit_split_ratio,
+    clamp_agent_panel_width, fit_split_ratio, highlight_style,
 };
+
+#[rstest]
+#[case::the_theme_alone(true, false, "own", true)]
+#[case::a_chosen_palette(true, true, "palette", true)]
+#[case::a_theme_without_highlight(false, false, "fallback", false)]
+#[case::a_palette_over_a_theme_without_highlight(false, true, "palette", false)]
+fn a_palette_sets_only_syntax_and_editor_colors_are_the_themes_own_or_none(
+    #[case] has_own: bool,
+    #[case] has_palette: bool,
+    #[case] syntax_from: &str,
+    #[case] keeps_editor_colors: bool,
+) {
+    let style = |editor: &str, keyword: &str| -> HighlightThemeStyle {
+        serde_json::from_value(serde_json::json!({
+            "editor.foreground": editor,
+            "editor.line_number": editor,
+            "syntax": { "keyword": { "color": keyword } },
+        }))
+        .unwrap()
+    };
+    let own = style("#111111", "#222222");
+    let palette = style("#333333", "#444444");
+    let fallback = style("#555555", "#666666");
+    let shown = highlight_style(
+        has_own.then_some(&own),
+        has_palette.then_some(&palette),
+        &fallback,
+    );
+    let source = match syntax_from {
+        "own" => &own,
+        "palette" => &palette,
+        _ => &fallback,
+    };
+    assert_eq!(shown.syntax, source.syntax);
+    let editor = |color| keeps_editor_colors.then_some(color).flatten();
+    assert_eq!(shown.editor_foreground, editor(own.editor_foreground));
+    assert_eq!(shown.editor_line_number, editor(own.editor_line_number));
+}
 
 #[test]
 fn settings_without_syntax_colors_still_load() {
