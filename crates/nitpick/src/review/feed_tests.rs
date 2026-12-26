@@ -1,4 +1,5 @@
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_component::Theme;
 
 use crate::review::fixture::{Fixture, run_frames, settle};
 use crate::review::{ReviewSource, ReviewView};
@@ -36,13 +37,24 @@ fn open<'a>(
 #[gpui::test]
 fn the_pinned_header_follows_a_change_jump_without_input(cx: &mut TestAppContext) {
     let (view, cx) = open(&[60, 120], cx);
+    cx.update(|_, cx| Theme::update(cx, |theme| theme.font_size = px(24.)));
+    run_frames(cx);
     let mut visited = Vec::new();
     for _ in 0..5 {
         view.update(cx, |view, cx| view.step_change(true, cx));
-        run_frames(cx);
+        cx.run_until_parked();
         let file = view.read_with(cx, |view, _| view.current_file.unwrap());
-        let pinned = FILES.map(|(_, header)| cx.debug_bounds(header).is_some());
-        assert_eq!(pinned, [file == 0, file == 1]);
+        let stays = visited.last() == Some(&file);
+        assert!(!stays || cx.debug_bounds(FILES[file].1).is_some());
+        run_frames(cx);
+        let pinned = FILES.map(|(_, header)| cx.debug_bounds(header));
+        assert_eq!(
+            pinned.map(|header| header.is_some()),
+            [file == 0, file == 1]
+        );
+        let height = f32::from(pinned[file].unwrap().size.height);
+        let inset = view.read_with(cx, |view, _| view.feed.sticky_height());
+        assert!((height - inset).abs() < 0.5, "{height} and {inset}");
         visited.push(file);
     }
     assert_eq!(visited, [0, 0, 0, 1, 1]);

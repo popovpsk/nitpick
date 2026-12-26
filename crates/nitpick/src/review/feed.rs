@@ -712,7 +712,7 @@ impl ReviewView {
                 let path = self.feed.entries[ix].path.clone();
                 let file_changed = self.current_file != Some(file);
                 self.feed.focus.pin(ix);
-                self.feed.sticky = None;
+                self.feed.sticky = self.feed.sticky.filter(|sticky| sticky.index == ix);
                 self.feed_set_collapsed(&path, false, cx);
                 self.current_file = Some(file);
                 if file_changed || self.shown_at.is_none() {
@@ -967,6 +967,9 @@ impl ReviewView {
         self.feed.scratch_headers.clear();
         {
             let mut recorded = self.feed.frame_headers.borrow_mut();
+            if let Some((_, top, bottom)) = recorded.first() {
+                self.feed.sticky_height = bottom - top + 2.0 * pad_v + 1.0;
+            }
             self.feed
                 .scratch_headers
                 .extend(recorded.drain(..).map(|(index, top, bottom)| {
@@ -1359,8 +1362,6 @@ impl ReviewView {
         }
         let collapse_path = entry.path.clone();
         let collapse_view = view.clone();
-        let measure_view = view.clone();
-        let at_rest = sticky.top.abs() < 0.5;
         let theme = cx.theme();
         let header_content = feed_header_row(self, view, entry, true, cx);
 
@@ -1403,24 +1404,6 @@ impl ReviewView {
                                         }),
                                 )
                                 .child(div().flex_1().min_w_0().child(header_content)),
-                        )
-                        .child(
-                            canvas(
-                                |_, _, _| {},
-                                move |bounds, _, _, cx| {
-                                    if at_rest {
-                                        let h = f32::from(bounds.size.height);
-                                        measure_view.update(cx, |this, _| {
-                                            if h > 0.0 && (this.feed.sticky_height - h).abs() >= 0.5
-                                            {
-                                                this.feed.sticky_height = h;
-                                            }
-                                        });
-                                    }
-                                },
-                            )
-                            .absolute()
-                            .inset_0(),
                         ),
                 )
                 .into_any_element(),

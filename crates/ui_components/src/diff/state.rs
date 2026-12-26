@@ -47,6 +47,7 @@ pub(crate) struct JumpView {
 struct PendingJump {
     position: DiffLinePosition,
     anchor: ListOffset,
+    at_top: bool,
     keep: bool,
     frames: u8,
 }
@@ -1327,15 +1328,26 @@ impl DiffState {
             return false;
         }
         let height = |ix| self.row_heights.height(ix);
-        let Some(goal) = jump_goal(height, row, view) else {
+        let goal = if jump.at_top {
+            Some(self.jump_inset)
+        } else {
+            jump_goal(height, row, view)
+        };
+        let Some(goal) = goal else {
             return false;
         };
         if let Some(bounds) = self.list.bounds_for_item(row) {
             let y = f32::from(bounds.top() - self.list.viewport_bounds().top());
-            let shown = y >= view.top_inset
-                && y + f32::from(bounds.size.height) <= view.viewport - view.bottom_inset;
-            let line = self.row_height.map_or(1.0, f32::from);
-            if shown && (jump.keep || (y - goal).abs() < line) {
+            let off = (y - goal).abs();
+            let placed = if jump.at_top {
+                off < 1.0
+            } else {
+                let shown = y >= view.top_inset
+                    && y + f32::from(bounds.size.height) <= view.viewport - view.bottom_inset;
+                let line = self.row_height.map_or(1.0, f32::from);
+                shown && (jump.keep || off < line)
+            };
+            if placed {
                 return false;
             }
         }
@@ -1882,13 +1894,24 @@ impl DiffState {
         source_row_for(&self.file_rows, &self.files, &self.file_ixs, position)
     }
 
-    fn reveal_line(&self, position: &DiffLinePosition) {
-        if let Some(item_ix) = self.source_row(position) {
-            self.list.scroll_to(ListOffset {
-                item_ix,
-                offset_in_item: px(0.),
-            });
-        }
+    fn reveal_line(&mut self, position: &DiffLinePosition) {
+        self.pending_jump = None;
+        let Some(row) = self.source_row(position) else {
+            return;
+        };
+        let (item_ix, offset) = place_at(|ix| self.row_heights.height(ix), row, self.jump_inset);
+        let anchor = ListOffset {
+            item_ix,
+            offset_in_item: px(offset),
+        };
+        self.list.scroll_to(anchor);
+        self.pending_jump = Some(PendingJump {
+            position: position.clone(),
+            anchor,
+            at_top: true,
+            keep: false,
+            frames: JUMP_SETTLE_FRAMES,
+        });
     }
 
     fn jump_view(&self) -> JumpView {
@@ -1925,6 +1948,7 @@ impl DiffState {
         self.pending_jump = Some(PendingJump {
             position: position.clone(),
             anchor,
+            at_top: false,
             keep: goal.is_none(),
             frames: JUMP_SETTLE_FRAMES,
         });
