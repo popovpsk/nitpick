@@ -24,9 +24,9 @@ pub use state::{DiffEvent, DiffFileScope, DiffScopeKind, DiffState};
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, App, Axis, Bounds, ClipboardItem, Context, ElementId, Entity, Focusable as _,
-    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, KeyBinding, ListOffset,
-    MouseButton, ParentElement as _, Pixels, RenderOnce, Rgba, SharedString,
+    AnyElement, App, AvailableSpace, Axis, Bounds, ClipboardItem, Context, ElementId, Entity,
+    Focusable as _, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
+    ListOffset, ListState, MouseButton, ParentElement as _, Pixels, RenderOnce, Rgba, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled, TextRun, Window, div, list, point,
     prelude::FluentBuilder as _, px, size,
 };
@@ -483,7 +483,12 @@ fn render_diff(
         state: cx.entity(),
     });
     let rows = state.rows().clone();
+    let held = state.held_row();
     let scrollbar = state.list().clone();
+    let place_held = held.map(|row| {
+        let list = scrollbar.clone();
+        place_row(row, props.jump_inset, rows.clone(), code.clone(), list)
+    });
     let horizontal = state.horizontal_scroll().clone();
     let has_rows = !rows.is_empty();
     let s = strings();
@@ -506,11 +511,12 @@ fn render_diff(
                 .child(ScrollBounce::new(
                     "diff-bounce",
                     &scrollbar,
-                    list(scrollbar.clone(), move |ix, window, cx| {
-                        render_row(&rows[ix], code.clone(), window, cx)
-                    })
-                    .w(content_width)
-                    .h_full(),
+                    div().w(content_width).h_full().children(place_held).child(
+                        list(scrollbar.clone(), move |ix, window, cx| {
+                            render_row(&rows[ix], code.clone(), window, cx)
+                        })
+                        .size_full(),
+                    ),
                 ))
                 .into_any_element(),
             scrollbar.clone(),
@@ -524,6 +530,9 @@ fn render_diff(
                     let state = cx.entity();
                     move |_, window, cx| {
                         let changed = state.update(cx, |state, _| {
+                            if let Some(row) = held {
+                                state.keep_held_line(row);
+                            }
                             let rehinted = state.keep_row_height_hint();
                             let recorded = state.record_row_heights(!rehinted);
                             state.settle_jump() || recorded || rehinted
@@ -748,6 +757,34 @@ fn render_diff(
         .child(body)
         .refine_style(&props.style)
         .into_any_element()
+}
+
+fn place_row(
+    row: usize,
+    inset: Pixels,
+    rows: Rc<Vec<DisplayRow>>,
+    code: Rc<CodePresentation>,
+    list: ListState,
+) -> impl IntoElement {
+    gpui::canvas(
+        move |bounds, window, cx| {
+            let width = AvailableSpace::Definite(bounds.size.width);
+            let height = |ix: usize| {
+                let mut row = render_row(&rows[ix], code.clone(), window, cx);
+                let size = row.layout_as_root(size(width, AvailableSpace::MinContent), window, cx);
+                f32::from(size.height)
+            };
+            let (item_ix, offset) = state::place_at(height, row, f32::from(inset));
+            list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(offset),
+            });
+            list.remeasure_items(item_ix..item_ix + 1);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
 }
 
 fn redraw_next_frame(state: &Entity<DiffState>, window: &Window) {

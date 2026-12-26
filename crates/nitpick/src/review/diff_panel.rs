@@ -969,7 +969,7 @@ impl ReviewView {
             .into_any_element()
     }
 
-    fn render_diff(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_diff(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(review) = self.review.clone() else {
             return div().into_any_element();
         };
@@ -1059,7 +1059,7 @@ impl ReviewView {
         let gutter_markers = self.gutter_cache.markers.clone();
         let overview_markers = self.overview_cache.markers.clone();
         let overview_changes = settings(cx).show_whole_file && !all_files && !whole_file;
-        let sticky_height = self.feed.sticky_height();
+        let sticky_height = self.feed.sticky_height(f32::from(window.rem_size()));
         let shown_blame = (!gutter_markers.is_empty())
             .then(|| self.blame_marks().cloned())
             .flatten();
@@ -1899,7 +1899,7 @@ impl Render for ReviewView {
             .size_full()
             .min_w_0()
             .child(self.render_file_toolbar(cx))
-            .child(self.render_diff(cx))
+            .child(self.render_diff(window, cx))
             .into_any_element();
         let side = settings(cx).tree_side;
         let tree_panel = (self.tree_visible || self.tree_closing)

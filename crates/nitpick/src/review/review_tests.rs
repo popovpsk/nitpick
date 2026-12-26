@@ -928,6 +928,14 @@ fn overview_markers_gate_outbox_and_composer_on_single_commit() {
 }
 
 #[test]
+fn search_hits_are_tinted_more_weakly_in_dark_themes() {
+    for style in [FindHitStyle::regular, FindHitStyle::current] {
+        let [dark, light] = [true, false].map(|dark| style(gpui::yellow(), dark).decoration.a);
+        assert!(dark < light);
+    }
+}
+
+#[test]
 fn find_push_lines_coalesces_decorations_but_emits_per_line_overview_markers() {
     let path: SharedString = "src/lib.rs".into();
     let warning = gpui::yellow();

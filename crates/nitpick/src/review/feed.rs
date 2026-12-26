@@ -29,6 +29,8 @@ use super::{ReviewEvent, ReviewView, model};
 use crate::localization::tr;
 use crate::settings_store::{DiffViewMode, settings, update_settings};
 
+const HEADER_PAD_REMS: f32 = 0.25;
+
 #[derive(Clone, PartialEq, Eq)]
 struct FeedSpec {
     install_generation: u64,
@@ -83,7 +85,7 @@ pub(super) struct FeedState {
     collapsed: HashSet<SharedString>,
     focus: FeedFocus,
     sticky: Option<StickyHeader>,
-    sticky_height: f32,
+    header_rems: f32,
     viewed_short: SharedString,
     viewed_hint_key: Option<String>,
     viewed_hint_label: SharedString,
@@ -110,7 +112,7 @@ impl Default for FeedState {
             collapsed: HashSet::new(),
             focus: FeedFocus::new(),
             sticky: None,
-            sticky_height: 29.0,
+            header_rems: 1.4,
             viewed_short: SharedString::default(),
             viewed_hint_key: None,
             viewed_hint_label: SharedString::default(),
@@ -177,8 +179,8 @@ impl FeedState {
         self.loading
     }
 
-    pub(super) fn sticky_height(&self) -> f32 {
-        self.sticky_height
+    pub(super) fn sticky_height(&self, rem: f32) -> f32 {
+        (self.header_rems + 2.0 * HEADER_PAD_REMS) * rem + 1.0
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -962,13 +964,13 @@ impl ReviewView {
             self.feed.focus.suppress_next_scroll();
         }
         self.feed.viewport_width = viewport_width;
-        let pad_v = 0.25 * rem;
+        let pad_v = HEADER_PAD_REMS * rem;
         self.feed.viewport_height = viewport_height;
         self.feed.scratch_headers.clear();
         {
             let mut recorded = self.feed.frame_headers.borrow_mut();
             if let Some((_, top, bottom)) = recorded.first() {
-                self.feed.sticky_height = bottom - top + 2.0 * pad_v + 1.0;
+                self.feed.header_rems = (bottom - top) / rem;
             }
             self.feed
                 .scratch_headers
@@ -992,7 +994,7 @@ impl ReviewView {
         let next_sticky = self
             .feed
             .focus
-            .sticky_header(&self.feed.items, self.feed.sticky_height);
+            .sticky_header(&self.feed.items, self.feed.sticky_height(rem));
         let sticky_changed = match (self.feed.sticky, next_sticky) {
             (None, None) => false,
             (Some(a), Some(b)) => a.index != b.index || (a.top - b.top).abs() >= 0.5,

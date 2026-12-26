@@ -186,7 +186,7 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 - `fixture.rs` — for tests: a real `ReviewView` on a throwaway repository and an in-memory
   database, drawn in gpui's test window by the frames it asks for (`run_frames`).
 - `feed_tests.rs` — all-files mode on that fixture: the pinned header after a jump to a change,
-  and its height at a larger interface scale.
+  its height at several interface scales, one press per change on the way back.
 - `local_notes_tests.rs` — notes on the same fixture: a saved and an unsaved note through edits
   of the file, reopening the review, editing, deleting.
 - `outgoing.rs` — `Outbox`: comments and drafts on their way to the host. `queue_outgoing`
@@ -936,9 +936,13 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   third of the way down, and flashes it; in all-files mode the feed carries that choice in
   `PendingScroll::Line`'s `LineReveal::Jump`. Change navigation and find keep
   `scroll_to_line` (`LineReveal::Scroll`): their targets are already highlighted. Both keep the
-  target clear of the pinned header, whose height goes to the `Diff` as `jump_inset`; it is
-  taken from the real file headers (`feed_sync_frame`), which are on screen before the pinned
-  one is. A jump within one file leaves the pinned header up, else it would blink.
+  target clear of the pinned header, whose height goes to the `Diff` as `jump_inset`. It is
+  measured on the real file headers (`feed_sync_frame`) and kept in rems, because after a change
+  of the interface scale in the middle of a file only the pinned one is on screen. A jump within
+  one file leaves the pinned header up, else it would blink. `feed_sync_frame` tells a manual
+  scroll by headers that moved between two frames, so a jump that settles over several frames
+  counts as one and "previous" would first return to the same change; `scroll_to_line` is in
+  place in its first frame.
   `AskAgent` puts a link to the selection into the assistant's input; the selection is not
   linked in the single-commit view (`agent/doc.md`). The
   diff area has a context menu with that one item while the assistant is enabled (the selection

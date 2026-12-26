@@ -47,9 +47,14 @@ pub(crate) struct JumpView {
 struct PendingJump {
     position: DiffLinePosition,
     anchor: ListOffset,
-    at_top: bool,
     keep: bool,
     frames: u8,
+}
+
+#[derive(Clone, Debug)]
+struct HeldLine {
+    position: DiffLinePosition,
+    anchor: ListOffset,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -484,6 +489,7 @@ pub struct DiffState {
     rows_settled: bool,
     jump_inset: f32,
     pending_jump: Option<PendingJump>,
+    held_line: Option<HeldLine>,
     hinted_width: Option<Pixels>,
     last_annotations: DiffAnnotations,
     window: Option<WindowId>,
@@ -636,6 +642,7 @@ impl DiffState {
             rows_settled: false,
             jump_inset: 0.0,
             pending_jump: None,
+            held_line: None,
             hinted_width: None,
             last_annotations: DiffAnnotations::default(),
             window: None,
@@ -1080,6 +1087,7 @@ impl DiffState {
         self.flash = None;
         self._flash = Task::ready(());
         self.pending_jump = None;
+        self.held_line = None;
         self.layout = None;
         self.last_annotations = DiffAnnotations::default();
         self.selection.set_local_selection(false, cx);
@@ -1306,6 +1314,30 @@ impl DiffState {
         self.jump_inset = f32::from(inset).max(0.0);
     }
 
+    pub(crate) fn held_row(&mut self) -> Option<usize> {
+        let held = self.held_line.take()?;
+        if self.jump_inset <= 0.0 || self.list.logical_scroll_top() != held.anchor {
+            return None;
+        }
+        let row = self.source_row(&held.position)?;
+        self.held_line = Some(held);
+        Some(row)
+    }
+
+    pub(crate) fn keep_held_line(&mut self, row: usize) {
+        let in_place = self.list.bounds_for_item(row).is_some_and(|bounds| {
+            let y = f32::from(bounds.top() - self.list.viewport_bounds().top());
+            let gap = y - self.jump_inset;
+            gap.abs() < 1.0 || (gap > 0.0 && self.shows_the_end())
+        });
+        let anchor = self.list.logical_scroll_top();
+        self.held_line = self
+            .held_line
+            .take()
+            .filter(|_| in_place)
+            .map(|held| HeldLine { anchor, ..held });
+    }
+
     pub(crate) fn settle_jump(&mut self) -> bool {
         let Some(mut jump) = self.pending_jump.take() else {
             return false;
@@ -1328,26 +1360,15 @@ impl DiffState {
             return false;
         }
         let height = |ix| self.row_heights.height(ix);
-        let goal = if jump.at_top {
-            Some(self.jump_inset)
-        } else {
-            jump_goal(height, row, view)
-        };
-        let Some(goal) = goal else {
+        let Some(goal) = jump_goal(height, row, view) else {
             return false;
         };
         if let Some(bounds) = self.list.bounds_for_item(row) {
             let y = f32::from(bounds.top() - self.list.viewport_bounds().top());
-            let off = (y - goal).abs();
-            let placed = if jump.at_top {
-                off < 1.0
-            } else {
-                let shown = y >= view.top_inset
-                    && y + f32::from(bounds.size.height) <= view.viewport - view.bottom_inset;
-                let line = self.row_height.map_or(1.0, f32::from);
-                shown && (jump.keep || off < line)
-            };
-            if placed {
+            let shown = y >= view.top_inset
+                && y + f32::from(bounds.size.height) <= view.viewport - view.bottom_inset;
+            let line = self.row_height.map_or(1.0, f32::from);
+            if shown && (jump.keep || (y - goal).abs() < line) {
                 return false;
             }
         }
@@ -1834,16 +1855,18 @@ impl DiffState {
         range
     }
 
+    fn shows_the_end(&self) -> bool {
+        let bottom = self.list.viewport_bounds().bottom() + px(0.5);
+        let last = self.list.item_count().checked_sub(1);
+        last.and_then(|last| self.list.bounds_for_item(last))
+            .is_some_and(|last| last.bottom() <= bottom)
+    }
+
     fn move_change(&mut self, forward: bool, cx: &mut Context<Self>) {
         let top = self.list.logical_scroll_top().item_ix;
         let groups = &self.change_rows;
         let target = if forward {
-            let at_end = self
-                .list
-                .item_count()
-                .checked_sub(1)
-                .and_then(|last| self.list.bounds_for_item(last))
-                .is_some_and(|last| last.bottom() <= self.list.viewport_bounds().bottom());
+            let at_end = self.shows_the_end();
             groups
                 .get(groups.partition_point(|ix| *ix <= top))
                 .copied()
@@ -1896,21 +1919,18 @@ impl DiffState {
 
     fn reveal_line(&mut self, position: &DiffLinePosition) {
         self.pending_jump = None;
-        let Some(row) = self.source_row(position) else {
+        self.held_line = None;
+        let Some(item_ix) = self.source_row(position) else {
             return;
         };
-        let (item_ix, offset) = place_at(|ix| self.row_heights.height(ix), row, self.jump_inset);
         let anchor = ListOffset {
             item_ix,
-            offset_in_item: px(offset),
+            offset_in_item: px(0.),
         };
         self.list.scroll_to(anchor);
-        self.pending_jump = Some(PendingJump {
+        self.held_line = Some(HeldLine {
             position: position.clone(),
             anchor,
-            at_top: true,
-            keep: false,
-            frames: JUMP_SETTLE_FRAMES,
         });
     }
 
@@ -1928,6 +1948,7 @@ impl DiffState {
 
     fn reveal_near(&mut self, position: &DiffLinePosition) {
         self.pending_jump = None;
+        self.held_line = None;
         let Some(row) = self.source_row(position) else {
             return;
         };
@@ -1948,7 +1969,6 @@ impl DiffState {
         self.pending_jump = Some(PendingJump {
             position: position.clone(),
             anchor,
-            at_top: false,
             keep: goal.is_none(),
             frames: JUMP_SETTLE_FRAMES,
         });
@@ -2260,7 +2280,11 @@ pub(crate) fn jump_goal(height: impl Fn(usize) -> f32, row: usize, view: JumpVie
     Some(third.max(top_inset).min(fits.max(top_inset)).max(0.0))
 }
 
-pub(crate) fn place_at(height: impl Fn(usize) -> f32, row: usize, goal: f32) -> (usize, f32) {
+pub(crate) fn place_at(
+    mut height: impl FnMut(usize) -> f32,
+    row: usize,
+    goal: f32,
+) -> (usize, f32) {
     if goal <= 0.0 {
         return (row, 0.0);
     }
