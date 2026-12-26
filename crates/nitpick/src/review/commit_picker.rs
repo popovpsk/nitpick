@@ -140,7 +140,7 @@ impl ReviewView {
         self.switch_commit(None, cx);
     }
 
-    fn switch_commit(&mut self, commit: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn switch_commit(&mut self, commit: Option<String>, cx: &mut Context<Self>) {
         if commit == self.commit {
             return;
         }

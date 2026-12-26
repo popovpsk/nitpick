@@ -26,6 +26,7 @@ use crate::localization::tr;
 pub struct LocalNotes {
     stored: Rc<Vec<app_db::StoredNote>>,
     load: Option<Task<()>>,
+    writes: usize,
 }
 
 pub struct OpenNote {
@@ -114,13 +115,15 @@ impl ReviewView {
         let write = write(&db, &repo, &key);
         let read = db.notes(&repo, &key);
         self.local_notes.load = None;
+        self.local_notes.writes += 1;
         self.drafts.busy = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = write.await;
             let notes = read.await;
             let _ = this.update(cx, |this, cx| {
-                this.drafts.busy = false;
+                this.local_notes.writes = this.local_notes.writes.saturating_sub(1);
+                this.drafts.busy = this.local_notes.writes > 0;
                 if let Err(err) = &result {
                     log::warn!("saving the review's notes: {err}");
                     this.notify(
@@ -372,7 +375,7 @@ impl ReviewView {
                     .as_ref()
                     .map_or(note.line, |position| position.line() as u32),
                 side: if note.old_side { Side::Old } else { Side::New },
-                found: draft.placed.is_some(),
+                found: !draft.outdated,
                 code: &note.code,
                 body: &note.body,
             })

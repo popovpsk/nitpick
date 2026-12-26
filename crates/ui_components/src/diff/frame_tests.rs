@@ -357,3 +357,32 @@ fn a_revealed_line_gives_way_to_a_field_that_asks_to_be_seen(cx: &mut TestAppCon
         assert_eq!(scrolled(cx), shown);
     }
 }
+
+#[gpui::test]
+fn a_revealed_line_at_the_end_gives_way_when_a_fold_above_it_expands(cx: &mut TestAppContext) {
+    let old = uneven(200, 0..0, 0);
+    let new = old.replace("line 195\n", "line 195 changed\n");
+    let file = fixture::document(Some(("a.txt", &old)), Some(("a.txt", &new)));
+    let (state, cx) = open(vec![file], DiffMode::Unified, false, cx);
+    state.update(cx, |state, cx| state.set_context_lines(Some(3), cx));
+    cx.simulate_resize(size(px(700.), px(400.)));
+    run_frames(cx);
+
+    let target = DiffLinePosition::new("a.txt", DiffSide::Modified, 195);
+    reveal(&state, &target, cx);
+    run_frames(cx);
+    let fold = state.read_with(cx, |state, _| {
+        state
+            .rows()
+            .iter()
+            .find_map(|row| row.fold_pairs())
+            .expect("unchanged lines above line 195 are folded")
+    });
+    let before = cx.update(|_, cx| state.read(cx).list().logical_scroll_top());
+    state.update(cx, |state, cx| {
+        state.expand_fold(0, fold, super::state::FoldExpansion::All, cx)
+    });
+    run_frames(cx);
+    let after = cx.update(|_, cx| state.read(cx).list().logical_scroll_top());
+    assert_eq!(after, before);
+}

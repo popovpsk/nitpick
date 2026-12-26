@@ -241,3 +241,37 @@ fn a_note_being_written_is_kept_when_its_file_leaves_the_diff(cx: &mut TestAppCo
         assert!(!view.has_unsent_comment(cx));
     });
 }
+
+#[gpui::test]
+fn notes_copied_in_commit_view_are_not_marked_missing(cx: &mut TestAppContext) {
+    let fixture = fixture(cx);
+    git(&fixture.root(), &["checkout", "-b", "feature"]);
+    fixture.write(
+        "a.rs",
+        &COMMITTED.replace("parse(file)", "parse(file).unwrap()"),
+    );
+    git(&fixture.root(), &["add", "a.rs"]);
+    git(&fixture.root(), &["commit", "-m", "change"]);
+    let source = ReviewSource::Branches {
+        target: "main".to_string(),
+        source: "feature".to_string(),
+    };
+    let (view, cx) = fixture.open(source, cx);
+    note(&view, cx, DiffSide::Modified, 3, "Handle the error");
+
+    let sha = view.read_with(cx, |view, _| {
+        view.review.as_ref().unwrap().commits[0].sha.clone()
+    });
+    let before = view.read_with(cx, |view, _| view.install_generation);
+    view.update(cx, |view, cx| view.switch_commit(Some(sha), cx));
+    settle(&view, cx, |view| view.install_generation > before);
+
+    view.read_with(cx, |view, _| {
+        let copied = view.notes_text();
+        assert!(copied.contains("## a.rs:3\n"), "{copied}");
+        assert!(
+            !copied.contains("not found in the current diff"),
+            "{copied}"
+        );
+    });
+}

@@ -1112,6 +1112,7 @@ impl DiffState {
         if self.mode == mode {
             return;
         }
+        self.held_line = None;
         self.mode = mode;
         let top = self.list.logical_scroll_top();
         let at_top = top.item_ix == 0 && top.offset_in_item <= px(0.);
@@ -1130,6 +1131,7 @@ impl DiffState {
         if self.context_lines == lines {
             return;
         }
+        self.held_line = None;
         let had_expanded = self.has_expanded_folds();
         self.context_lines = lines;
         self.expanded.iter_mut().for_each(Vec::clear);
@@ -1141,6 +1143,7 @@ impl DiffState {
     }
 
     pub fn expand_unchanged(&mut self, cx: &mut Context<Self>) {
+        self.held_line = None;
         let had_expanded = self.has_expanded_folds();
         for (expanded, file) in self.expanded.iter_mut().zip(self.files.iter()) {
             expanded.clear();
@@ -1156,6 +1159,7 @@ impl DiffState {
     }
 
     pub fn collapse_unchanged(&mut self, cx: &mut Context<Self>) {
+        self.held_line = None;
         let had_expanded = self.has_expanded_folds();
         self.expanded.iter_mut().for_each(Vec::clear);
         self.rebuild_at_anchor();
@@ -1184,6 +1188,7 @@ impl DiffState {
             };
         }
         if changed {
+            self.held_line = None;
             self.rebuild_at_anchor();
             cx.notify();
         }
@@ -1205,6 +1210,7 @@ impl DiffState {
             self.collapsed.remove(&path)
         };
         if changed {
+            self.held_line = None;
             self.rebuild_at_anchor();
             cx.notify();
         }
@@ -1428,6 +1434,7 @@ impl DiffState {
         else {
             return;
         };
+        self.held_line = None;
         self.list.scroll_to(ListOffset {
             item_ix,
             offset_in_item: px(0.),
@@ -1450,6 +1457,7 @@ impl DiffState {
         expansion: FoldExpansion,
         cx: &mut Context<Self>,
     ) {
+        self.held_line = None;
         let had_expanded = self.has_expanded_folds();
         let revealed = expand_fold_range(pairs, expansion, self.expansion_lines);
         if let Some(expanded) = self.expanded.get_mut(file) {
@@ -1881,6 +1889,7 @@ impl DiffState {
                 .or(groups.last().copied())
         };
         if let Some(ix) = target {
+            self.held_line = None;
             self.list.scroll_to(ListOffset {
                 item_ix: ix,
                 offset_in_item: px(0.),
@@ -2875,7 +2884,7 @@ fn project_file(
                 skipped = true;
                 break;
             }
-            if !starts_file(document, ix) {
+            if ix > 0 || !starts_file(document, ix) {
                 rows.push(DisplayRow::hunk(file, hunk_ix));
             }
             hunk_ix += 1;

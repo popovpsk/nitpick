@@ -182,6 +182,10 @@ fn context_folds_and_source_rows_map_lines_and_expansions() {
     "@@ -1,2 +1,3 @@\n one\n+two\n three\n@@ -40,2 +41,1 @@\n-old\n end\n",
     &[1],
 )]
+#[case::second_hunk_starting_at_old_line_one(
+    "@@ -0,0 +1,2 @@\n+one\n+two\n@@ -1,2 +10,2 @@\n-old\n+new\n end\n",
+    &[1],
+)]
 fn a_hunk_row_appears_only_where_lines_are_missing_above(
     #[case] hunks: &str,
     #[case] expected: &[u32],
