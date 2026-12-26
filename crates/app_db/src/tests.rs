@@ -145,7 +145,7 @@ fn a_version_one_database_upgrades_without_losing_viewed_marks() {
         })
         .unwrap();
     assert_eq!(version, MIGRATIONS.len() as i64);
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
 }
 
 #[test]
@@ -417,4 +417,87 @@ fn deleting_every_overview_leaves_the_viewed_marks() {
     let db = Db::open(&path).unwrap();
     assert_eq!(loaded(&db, "/a", NOW), marks(&[("x.rs", "1..2")]));
     assert_eq!(block_on(db.overview("/a", "worktree")).unwrap(), None);
+}
+
+fn note(path: &str, body: &str) -> Note {
+    Note {
+        path: path.to_string(),
+        old_side: path.ends_with(".old"),
+        line: 7,
+        above: "a\nb".to_string(),
+        code: "c".to_string(),
+        below: String::new(),
+        body: body.to_string(),
+    }
+}
+
+fn noted(db: &Db, repo: &str, review: &str) -> Vec<Note> {
+    let notes = block_on(db.notes(repo, review)).unwrap();
+    notes.into_iter().map(|stored| stored.note).collect()
+}
+
+#[test]
+fn notes_belong_to_one_review_and_survive_reopening() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("nitpick.db");
+    let db = Db::open(&path).unwrap();
+    drop(db.add_note("/a", "worktree", note("x.rs", "one")));
+    drop(db.add_note("/a", "worktree", note("y.old", "two")));
+    drop(db.add_note("/a", "branches:main..b", note("x.rs", "other review")));
+    drop(db.add_note("/b", "worktree", note("x.rs", "other repository")));
+    block_on(db.barrier()).unwrap();
+    drop(db);
+    let db = Db::open(&path).unwrap();
+    assert_eq!(
+        noted(&db, "/a", "worktree"),
+        vec![note("x.rs", "one"), note("y.old", "two")]
+    );
+    assert_eq!(
+        noted(&db, "/a", "branches:main..b"),
+        vec![note("x.rs", "other review")]
+    );
+}
+
+#[test]
+fn a_note_is_edited_and_deleted_by_its_id_which_is_never_reused() {
+    let db = Db::open_in_memory().unwrap();
+    drop(db.add_note("/a", "worktree", note("x.rs", "one")));
+    drop(db.add_note("/a", "worktree", note("x.rs", "two")));
+    let stored = block_on(db.notes("/a", "worktree")).unwrap();
+    let ids: Vec<i64> = stored.iter().map(|stored| stored.id).collect();
+    let edited = StoredNote {
+        id: ids[0],
+        note: note("x.rs", "edited"),
+    };
+    drop(db.edit_note("/a", "worktree", edited.clone()));
+    drop(db.delete_notes(vec![ids[1]]));
+    assert_eq!(noted(&db, "/a", "worktree"), vec![note("x.rs", "edited")]);
+    drop(db.add_note("/a", "worktree", note("x.rs", "three")));
+    let last = block_on(db.notes("/a", "worktree")).unwrap().pop().unwrap();
+    assert!(last.id > ids[1]);
+    drop(db.delete_notes(vec![ids[0], last.id]));
+    drop(db.edit_note("/a", "worktree", edited.clone()));
+    assert_eq!(block_on(db.notes("/a", "worktree")).unwrap(), vec![edited]);
+}
+
+#[test]
+fn a_version_five_database_gets_notes_and_keeps_its_marks() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("nitpick.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    for migration in &MIGRATIONS[..5] {
+        conn.execute_batch(migration).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 5).unwrap();
+    conn.execute(
+        "INSERT INTO viewed (repo, path, fingerprint, viewed_at) VALUES ('/a', 'x.rs', '1..2', ?1)",
+        [NOW],
+    )
+    .unwrap();
+    drop(conn);
+
+    let db = Db::open(&path).unwrap();
+    assert_eq!(loaded(&db, "/a", NOW), marks(&[("x.rs", "1..2")]));
+    drop(db.add_note("/a", "worktree", note("x.rs", "one")));
+    assert_eq!(noted(&db, "/a", "worktree"), vec![note("x.rs", "one")]);
 }

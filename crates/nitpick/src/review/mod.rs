@@ -13,6 +13,7 @@ mod file_search;
 mod find_bar;
 mod find_match;
 mod image_preview;
+mod local_notes;
 mod md_view;
 pub mod model;
 mod note_actions;
@@ -211,6 +212,7 @@ pub struct Composer {
     pub resolve: bool,
     pub send_hint: SharedString,
     pub review_hint: SharedString,
+    note: Option<local_notes::OpenNote>,
     _submit: Subscription,
 }
 
@@ -606,6 +608,7 @@ pub struct ReviewView {
     approval_busy: bool,
     _approval: Task<()>,
     drafts: pending::Drafts,
+    local_notes: local_notes::LocalNotes,
     resolving: HashSet<String>,
     push_watch: push_watch::PushWatch,
     _push_watch: Task<()>,
@@ -801,6 +804,7 @@ impl ReviewView {
             approval_busy: false,
             _approval: Task::ready(()),
             drafts: pending::Drafts::default(),
+            local_notes: local_notes::LocalNotes::default(),
             resolving: HashSet::new(),
             push_watch: push_watch::PushWatch::default(),
             _push_watch: Task::ready(()),
@@ -1146,6 +1150,7 @@ impl ReviewView {
             .await;
             let _ = this.update(cx, |this, cx| this.install(result, ignore_whitespace, cx));
         });
+        self.load_notes(cx);
         cx.notify();
     }
 
@@ -1259,6 +1264,7 @@ impl ReviewView {
                 self.load_state = LoadState::Ready;
                 self.index_discussions();
                 self.index_drafts();
+                self.follow_open_note(cx);
                 self.rebuild_rows();
                 let same_file = previous.and_then(|(path, fingerprint)| {
                     let ix = review.file_index(&path)?;
@@ -3393,11 +3399,12 @@ impl ReviewView {
     }
 
     pub(super) fn can_comment_lines(&self) -> bool {
-        self.request_open()
+        let notes = self.takes_notes();
+        (notes || self.request_open())
             && self
                 .review
                 .as_ref()
-                .is_some_and(|r| r.comments_aligned && r.commit.is_none())
+                .is_some_and(|r| (notes || r.comments_aligned) && r.commit.is_none())
     }
 
     pub(super) fn set_hovered_line(
@@ -3482,14 +3489,30 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.request_open() {
+        let notes = self.takes_notes();
+        if !notes && !self.request_open() {
             return;
         }
         if self.composer_has_text(cx) {
             self.reveal_composer(window, cx);
             return;
         }
-        let placeholder = tr().comment_placeholder.clone();
+        let note = match &target {
+            ComposerTarget::Line(position) if notes => self.open_note(position),
+            _ => None,
+        };
+        if notes && note.is_none() {
+            window.push_notification(
+                Notification::error(tr().comment_line_unavailable.clone()),
+                cx,
+            );
+            return;
+        }
+        let placeholder = if notes {
+            tr().note_placeholder.clone()
+        } else {
+            tr().comment_placeholder.clone()
+        };
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 16)
@@ -3504,7 +3527,7 @@ impl ReviewView {
                 this.submit_primary(window, cx);
             }
         });
-        let suggestion = self.suggestion_for(&target);
+        let suggestion = self.suggestion_for(&target).filter(|_| !notes);
         let editor = {
             let input = input.clone();
             let images = self.images.clone();
@@ -3516,8 +3539,13 @@ impl ReviewView {
             input,
             editor,
             resolve: false,
-            send_hint: tr().send_hint(&enter).into(),
+            send_hint: if notes {
+                tr().note_hint(&enter).into()
+            } else {
+                tr().send_hint(&enter).into()
+            },
             review_hint: tr().review_hint(&enter).into(),
+            note,
             _submit: submit,
         });
         self.rebuild_annotations();
@@ -3554,6 +3582,10 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.takes_notes() {
+            self.save_note(cx);
+            return;
+        }
         if !self.request_open() {
             return;
         }

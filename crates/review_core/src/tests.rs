@@ -697,6 +697,25 @@ fn new_side_lines_are_read_from_a_file_section(
     assert_eq!(new_side_line(section, line), expected);
 }
 
+#[test]
+fn side_lines_number_both_sides_as_the_line_map_does() {
+    for (span, map) in file_spans(PATCH).into_iter().zip(line_maps(PATCH)) {
+        for side in [Side::Old, Side::New] {
+            let lines = side_lines(&PATCH[span.clone()], side);
+            let expected: Vec<u32> = map
+                .rows()
+                .into_iter()
+                .filter_map(|row| match side {
+                    Side::Old => row.old_line(),
+                    Side::New => row.new_line(),
+                })
+                .collect();
+            let numbers: Vec<u32> = lines.iter().map(|&(line, _)| line).collect();
+            assert_eq!(numbers, expected);
+        }
+    }
+}
+
 fn section_labels(sections: &[&FileTree], rows: &[SectionRow]) -> Vec<String> {
     rows.iter()
         .map(|row| match *row {

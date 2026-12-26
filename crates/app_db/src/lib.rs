@@ -73,6 +73,21 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX overviews_age ON overviews (created_at);
 ",
+    "
+    CREATE TABLE notes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo TEXT NOT NULL,
+        review TEXT NOT NULL,
+        path TEXT NOT NULL,
+        old_side INTEGER NOT NULL,
+        line INTEGER NOT NULL,
+        above TEXT NOT NULL,
+        code TEXT NOT NULL,
+        below TEXT NOT NULL,
+        body TEXT NOT NULL
+    );
+    CREATE INDEX notes_review ON notes (repo, review, id);
+",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -110,6 +125,23 @@ pub struct StoredOverview {
     pub created_at: i64,
     pub blocks: bool,
     pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub path: String,
+    pub old_side: bool,
+    pub line: u32,
+    pub above: String,
+    pub code: String,
+    pub below: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredNote {
+    pub id: i64,
+    pub note: Note,
 }
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
@@ -414,6 +446,97 @@ impl Db {
                 "DELETE FROM overviews WHERE created_at < ?1",
                 [now - OVERVIEW_RETENTION_SECS],
             )?)
+        })
+    }
+
+    pub fn add_note(
+        &self,
+        repo: &str,
+        review: &str,
+        note: Note,
+    ) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        self.put_note(repo, review, None, note)
+    }
+
+    pub fn edit_note(
+        &self,
+        repo: &str,
+        review: &str,
+        edited: StoredNote,
+    ) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        self.put_note(repo, review, Some(edited.id), edited.note)
+    }
+
+    fn put_note(
+        &self,
+        repo: &str,
+        review: &str,
+        id: Option<i64>,
+        note: Note,
+    ) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        let (repo, review) = (repo.to_string(), review.to_string());
+        self.call(move |conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO notes
+                 (id, repo, review, path, old_side, line, above, code, below, body)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    id,
+                    repo,
+                    review,
+                    note.path,
+                    i64::from(note.old_side),
+                    note.line,
+                    note.above,
+                    note.code,
+                    note.below,
+                    note.body
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn notes(
+        &self,
+        repo: &str,
+        review: &str,
+    ) -> impl Future<Output = Result<Vec<StoredNote>>> + Send + 'static + use<> {
+        let (repo, review) = (repo.to_string(), review.to_string());
+        self.call(move |conn| {
+            let mut query = conn.prepare(
+                "SELECT id, path, old_side, line, above, code, below, body FROM notes
+                 WHERE repo = ?1 AND review = ?2 ORDER BY id",
+            )?;
+            let rows = query.query_map([&repo, &review], |row| {
+                Ok(StoredNote {
+                    id: row.get(0)?,
+                    note: Note {
+                        path: row.get(1)?,
+                        old_side: row.get::<_, i64>(2)? != 0,
+                        line: row.get(3)?,
+                        above: row.get(4)?,
+                        code: row.get(5)?,
+                        below: row.get(6)?,
+                        body: row.get(7)?,
+                    },
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    pub fn delete_notes(
+        &self,
+        ids: Vec<i64>,
+    ) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
+        self.call(move |conn| {
+            let tx = conn.transaction()?;
+            for id in ids {
+                tx.execute("DELETE FROM notes WHERE id = ?1", [id])?;
+            }
+            tx.commit()?;
+            Ok(())
         })
     }
 

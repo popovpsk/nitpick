@@ -478,6 +478,7 @@ pub(super) fn render_composer(view: &Entity<ReviewView>, cx: &App) -> AnyElement
     let Some(composer) = this.composer.as_ref() else {
         return div().into_any_element();
     };
+    let note = this.takes_notes();
     let to_review = this.can_draft(&composer.target);
     let resolvable = this.can_resolve_on_submit(&composer.target);
     let started = this.drafts.has_review();
@@ -492,10 +493,11 @@ pub(super) fn render_composer(view: &Entity<ReviewView>, cx: &App) -> AnyElement
     } else {
         composer.send_hint.clone()
     };
-    let primary_label = match (to_review, started) {
-        (false, _) => s.comment.clone(),
-        (true, false) => s.start_review.clone(),
-        (true, true) => s.add_to_review.clone(),
+    let (primary_icon, primary_label) = match (to_review, started) {
+        _ if note => (Icon::new(IconName::Check), s.note_save.clone()),
+        (false, _) => (Icon::new(Icons::Send), s.comment.clone()),
+        (true, false) => (Icon::new(Icons::ClipboardCheck), s.start_review.clone()),
+        (true, true) => (Icon::new(Icons::ClipboardCheck), s.add_to_review.clone()),
     };
     v_flex()
         .max_w(px(820.))
@@ -559,12 +561,9 @@ pub(super) fn render_composer(view: &Entity<ReviewView>, cx: &App) -> AnyElement
                     Button::new("composer-submit")
                         .primary()
                         .small()
-                        .icon(Icon::new(if to_review {
-                            Icons::ClipboardCheck
-                        } else {
-                            Icons::Send
-                        }))
+                        .icon(primary_icon)
                         .label(primary_label)
+                        .disabled(note && this.drafts.busy)
                         .on_click(move |_, window, cx| {
                             primary_view.update(cx, |this, cx| this.submit_primary(window, cx))
                         }),

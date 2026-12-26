@@ -174,6 +174,11 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   `request_cancel_composer`, `confirm_discard_comment`).
 - `pending_tests.rs` — Enter in the discard dialog, in gpui's test window: it goes to the
   focused button, which is Cancel when the dialog opens, so it never discards by itself.
+- `local_notes.rs` — notes on a review without a host (`LocalNotes`, `takes_notes`): loading and
+  writing them through `app_db`, placing them on lines (`index_notes`), the notes sheet
+  (`render_notes_sheet`: copy all, delete all) and the copied text (`notes_text`).
+- `local_notes_tests.rs` — a real `ReviewView` on a throwaway repository and an in-memory database:
+  a saved and an unsaved note through edits of the file, reopening the review, editing, deleting.
 - `outgoing.rs` — `Outbox`: comments and drafts on their way to the host. `queue_outgoing`
   (what a submit hands over instead of waiting), the one-at-a-time sender (`pump_outgoing`),
   `finish_outgoing`, Retry / Edit / Discard of one that failed, `render_outgoing` (the card
@@ -760,6 +765,25 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   the header label and the composer's key hints are built when their data changes, not per
   frame. The composer's footer wraps: in a narrow card (the sheet) the key hint keeps one line
   and the buttons move below it instead of squeezing it to a letter-wide column.
+- Local notes (`local_notes.rs`): a branch comparison and the uncommitted changes have no host, so
+  the composer there (`takes_notes`) saves a note to `app_db` instead of sending a comment; a merge
+  request never takes notes, open or not. A note is a `DraftView`: the drafts' card, sheet row,
+  edit, delete, go-to, file index and overview marker serve both, and only the write side and the
+  labels differ (`index_drafts`, `save_draft_edit`, `delete_draft` and `submit_composer` branch on
+  `takes_notes`). `drafts.list[i]` is `local_notes.stored[i]`. A context line is noted by its new
+  number, whichever side was clicked, so the copied line number is one the agent can open. Every
+  install places the notes again by their text (`review_core::NoteAnchor`); one whose line changed
+  is outdated: listed with its old line and code, not drawn. In commit mode nothing is placed, and
+  nothing is outdated either. `comments_aligned` does not matter here: notes use the shown patch.
+  A note still being written holds the anchor of the line it was opened on (`Composer::note`) and
+  is saved with it, whatever the diff shows by then; an install moves the composer after its line
+  (`follow_open_note`), leaves it at the old number when that line was rewritten, and when the
+  diff no longer has the place, saves the text as an outdated note with a notice, since a composer
+  that is not drawn can be neither saved nor cancelled.
+  Each write reads the list back in the same task, and the composer closes only once the write
+  succeeded, so a failed write keeps the text; `drafts.busy` keeps writes one at a time. Another
+  window on the same review shows a new note at its next load. The header's "Notes · N" button
+  shows only while there are notes.
 - New pushes (`push_watch.rs`): while a merge request's window is active, at most every
   5 minutes (a 30 s tick checks the time, and window activation checks at once) one request
   fetch compares the head with the loaded one; nothing is fetched in an inactive window. A
@@ -1101,6 +1125,10 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
 
 - Batched review as GitLab does it, drafts kept on the host, on both GitLab and GitHub; no
   multi-line comments for now.
+- Notes exist only where there is no host (owner): a merge request already has private drafts, and
+  a third choice in its composer would make the reviewer decide each time where a text goes. They
+  are meant to be copied in one go to the agent that wrote the code; the app itself sends them
+  nowhere.
 - New pushes are polled, at most every 5 minutes and only in an active window; a banner,
   not an automatic reload.
 - Comments sheet order is the user's choice (newest first, oldest first, by file),

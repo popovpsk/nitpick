@@ -248,6 +248,15 @@ impl ReviewView {
                 .tooltip(s.review_tooltip.clone())
                 .on_click(cx.listener(|this, _, window, cx| this.open_review_sheet(window, cx)))
         });
+        let notes_button = (self.takes_notes() && !self.drafts.list.is_empty()).then(|| {
+            Button::new("local-notes")
+                .outline()
+                .small()
+                .icon(Icon::new(Icons::MessageSquareText))
+                .label(self.drafts.button_label.clone())
+                .tooltip(s.notes_tooltip.clone())
+                .on_click(cx.listener(|this, _, window, cx| this.open_notes_sheet(window, cx)))
+        });
         let comments_button = self.mr.as_ref().map(|_| {
             let count = self.comments_count();
             Button::new("general-comments")
@@ -292,6 +301,7 @@ impl ReviewView {
                 },
             )
             .children(review_button)
+            .children(notes_button)
             .children(approve_button)
             .child(
                 Button::new("refresh-review")

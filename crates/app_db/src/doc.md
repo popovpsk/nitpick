@@ -2,7 +2,7 @@
 
 The app's SQLite database (`nitpick.db` in the data folder) and the only crate that touches
 it: viewed marks per repository, the review assistant's resumable session ids, the last
-overview of each review, and the avatar cache. One thread owns the connection; every call queues a job on it and returns a
+overview of each review, the notes on local reviews, and the avatar cache. One thread owns the connection; every call queues a job on it and returns a
 future for the answer, so callers on any thread never block and jobs run in the order they
 were called. GPUI-free.
 
@@ -16,14 +16,16 @@ written (`nitpick` `review/viewed.rs`), the assistant's conversation logic
 
 - `lib.rs` — `Db` (`open`, `open_in_memory`; `load_viewed`, `set_viewed`, `agent_session`,
   `set_agent_session`, `update_agent_session`, `clear_agent_session`, `prune_agent`,
-  `put_overview`, `overview`, `prune_overviews`, `avatar`, `put_avatar`, `prune_avatars`,
-  `barrier`), `ViewedMark`, `AgentSession`, `StoredOverview`, `Error`, the migrations.
+  `put_overview`, `overview`, `prune_overviews`, `add_note`, `notes`, `edit_note`,
+  `delete_notes`, `avatar`, `put_avatar`, `prune_avatars`,
+  `barrier`), `ViewedMark`, `AgentSession`, `StoredOverview`, `Note`, `StoredNote`, `Error`, the
+  migrations.
 - `tests.rs` — marks per repository, call order, expiry, avatars, reopening, a newer schema,
   two openers creating the file at once, the upgrade from schema 1 and from schema 2 (messages
   dropped, sessions kept), session replacement, updates naming the session, key-scoped and
   id-scoped clears, assistant pruning, the upgrade from schema 4 (overviews added, marks and
-  sessions kept), one overview per review, overview pruning, and deleting every overview
-  leaving the marks.
+  sessions kept), one overview per review, overview pruning, deleting every overview
+  leaving the marks, notes per review, note ids, and the upgrade from schema 5.
 
 ## Spec
 
@@ -68,6 +70,11 @@ written (`nitpick` `review/viewed.rs`), the assistant's conversation logic
   `viewed` that nothing in `viewed` refers to: deleting every overview loses only the block
   mode. `prune_overviews` drops rows older than `OVERVIEW_RETENTION_SECS` (180 days) by
   `created_at`, once at startup like `prune_agent`.
+- `notes` (id, repo, review → path, old_side, line, above, code, below, body): the user's notes on
+  a review without a host. `review` is the same key as `overviews`'. `above`, `code` and `below`
+  are the anchor (`review_core::NoteAnchor`; neighbours joined with `\n`). Ids are
+  `AUTOINCREMENT`, so a window still showing a deleted note never edits a newer one; its `edit_note` writes the
+  whole row, so the text saved there brings the note back instead of being lost.
 
 ## Decisions
 
@@ -82,3 +89,5 @@ written (`nitpick` `review/viewed.rs`), the assistant's conversation logic
   the id to continue it from and the review's last overview, an artifact of the review rather
   than of a thread.
   The earlier `agent_messages` table is dropped by a migration, its rows are not carried over.
+- Notes are never pruned by age: unlike the rest of the database they are the user's own text and
+  exist nowhere else.

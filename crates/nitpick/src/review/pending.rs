@@ -126,20 +126,28 @@ impl ReviewView {
                     Err(err) => log::warn!("pending review: {err}"),
                 }
                 this.index_drafts();
-                let edited = this.drafts.edit.as_ref().map(|edit| edit.id.clone());
-                if edited.is_some_and(|id| !this.drafts.list.iter().any(|d| d.id == id)) {
-                    this.drafts.edit = None;
-                }
+                this.drop_stale_draft_edit();
                 this.rebuild_annotations();
                 cx.notify();
             });
         });
     }
 
+    pub(super) fn drop_stale_draft_edit(&mut self) {
+        let edited = self.drafts.edit.as_ref().map(|edit| edit.id.clone());
+        if edited.is_some_and(|id| !self.drafts.list.iter().any(|d| d.id == id)) {
+            self.drafts.edit = None;
+        }
+    }
+
     pub(super) fn index_drafts(&mut self) {
-        self.drafts.by_file.clear();
-        self.drafts.replies.clear();
+        if self.takes_notes() {
+            self.index_notes();
+            return;
+        }
         let Some(pending) = self.drafts.pending.clone() else {
+            self.drafts.by_file.clear();
+            self.drafts.replies.clear();
             self.drafts.list = Rc::default();
             self.drafts.sheet = Rc::default();
             return;
@@ -150,15 +158,6 @@ impl ReviewView {
             .review
             .as_ref()
             .is_some_and(|r| r.comments_aligned && r.commit.is_none());
-        let mut rank = Vec::new();
-        if let Some(review) = self.review.as_ref() {
-            rank = vec![usize::MAX; review.files.len()];
-            for (pos, &file) in review.tree.file_order().iter().enumerate() {
-                if let Some(slot) = rank.get_mut(file) {
-                    *slot = pos;
-                }
-            }
-        }
         let mut list = Vec::with_capacity(pending.drafts.len());
         let mut keys = Vec::with_capacity(pending.drafts.len());
         for (ix, draft) in pending.drafts.iter().enumerate() {
@@ -191,20 +190,7 @@ impl ReviewView {
                 && draft.position.is_some()
                 && placed.is_none()
                 && can_place;
-            if let Some(position) = &placed {
-                self.drafts
-                    .by_file
-                    .entry(position.path().clone())
-                    .or_default()
-                    .push(ix);
-            }
-            if let Some(id) = &draft.reply_to {
-                self.drafts.replies.entry(id.clone()).or_default().push(ix);
-            }
-            let order = file
-                .and_then(|f| rank.get(f).copied())
-                .unwrap_or(usize::MAX);
-            keys.push((path.is_some(), order, path.clone(), line.unwrap_or(0), ix));
+            keys.push((file, path.clone(), line.unwrap_or(0), ix));
             list.push(DraftView {
                 id: draft.id.clone(),
                 body: draft.body.clone().into(),
@@ -217,6 +203,47 @@ impl ReviewView {
                 outdated,
             });
         }
+        self.set_draft_list(list, keys, &s.review_button);
+    }
+
+    pub(super) fn set_draft_list(
+        &mut self,
+        list: Vec<DraftView>,
+        keys: Vec<(Option<usize>, Option<SharedString>, u32, usize)>,
+        title: &str,
+    ) {
+        self.drafts.by_file.clear();
+        self.drafts.replies.clear();
+        for (ix, draft) in list.iter().enumerate() {
+            if let Some(position) = &draft.placed {
+                self.drafts
+                    .by_file
+                    .entry(position.path().clone())
+                    .or_default()
+                    .push(ix);
+            }
+            if let Some(id) = &draft.reply_to {
+                self.drafts.replies.entry(id.clone()).or_default().push(ix);
+            }
+        }
+        let mut rank = Vec::new();
+        if let Some(review) = self.review.as_ref() {
+            rank = vec![usize::MAX; review.files.len()];
+            for (pos, &file) in review.tree.file_order().iter().enumerate() {
+                if let Some(slot) = rank.get_mut(file) {
+                    *slot = pos;
+                }
+            }
+        }
+        let mut keys: Vec<_> = keys
+            .into_iter()
+            .map(|(file, path, line, ix)| {
+                let order = file
+                    .and_then(|f| rank.get(f).copied())
+                    .unwrap_or(usize::MAX);
+                (path.is_some(), order, path, line, ix)
+            })
+            .collect();
         keys.sort();
         let mut previous: Option<&Option<SharedString>> = None;
         let sheet = keys
@@ -230,12 +257,12 @@ impl ReviewView {
                 }
             })
             .collect();
-        self.drafts.button_label = format!("{} · {}", s.review_button, list.len()).into();
+        self.drafts.button_label = format!("{title} · {}", list.len()).into();
         self.drafts.list = Rc::new(list);
         self.drafts.sheet = Rc::new(sheet);
     }
 
-    fn draft_file(&self, path: &str) -> Option<usize> {
+    pub(super) fn draft_file(&self, path: &str) -> Option<usize> {
         self.review
             .as_ref()?
             .files
@@ -388,7 +415,12 @@ impl ReviewView {
             }
         }
         input.update(cx, |state, cx| state.focus(window, cx));
-        window.push_notification(Notification::info(tr().finish_comment_first.clone()), cx);
+        let message = if self.takes_notes() {
+            tr().note_finish_first.clone()
+        } else {
+            tr().finish_comment_first.clone()
+        };
+        window.push_notification(Notification::info(message), cx);
         cx.notify();
     }
 
@@ -446,6 +478,10 @@ impl ReviewView {
     }
 
     pub fn save_draft_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.takes_notes() {
+            self.save_note_edit(cx);
+            return;
+        }
         let (Some(edit), Some(ctx)) = (self.drafts.edit.as_ref(), self.mr.clone()) else {
             return;
         };
@@ -498,6 +534,10 @@ impl ReviewView {
     }
 
     fn delete_draft(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.takes_notes() {
+            self.delete_local_note(&id, cx);
+            return;
+        }
         let Some(ctx) = self.mr.clone() else {
             return;
         };
@@ -727,13 +767,19 @@ pub fn confirm_discard_comment(
 
 fn confirm_delete_draft(view: &Entity<ReviewView>, id: String, window: &mut Window, cx: &mut App) {
     let view = view.clone();
+    let note = view.read(cx).takes_notes();
     window.open_alert_dialog(cx, move |alert, _, _| {
         let s = tr();
         let view = view.clone();
         let id = id.clone();
+        let (title, description) = if note {
+            (&s.note_delete_title, &s.note_delete_desc)
+        } else {
+            (&s.delete_draft_title, &s.delete_draft_desc)
+        };
         alert
-            .title(s.delete_draft_title.clone())
-            .description(s.delete_draft_desc.clone())
+            .title(title.clone())
+            .description(description.clone())
             .ok_text(s.delete_comment.clone())
             .ok_variant(ButtonVariant::Danger)
             .show_cancel(true)
@@ -771,10 +817,15 @@ pub fn render_draft(view: &Entity<ReviewView>, ix: usize, cx: &App) -> AnyElemen
         return div().into_any_element();
     };
     let editing = this.drafts.edit_editor(&draft.id);
+    let tag = if this.takes_notes() {
+        s.note_tag.clone()
+    } else {
+        s.draft_tag.clone()
+    };
     let header = h_flex()
         .gap_2()
         .items_center()
-        .child(Tag::info().xsmall().child(s.draft_tag.clone()))
+        .child(Tag::info().xsmall().child(tag))
         .child(div().flex_1())
         .when(editing.is_none(), |el| {
             el.child(draft_actions(view, ix, draft, this.drafts.busy))
@@ -890,7 +941,11 @@ fn draft_body(
         .into_any_element()
 }
 
-fn render_sheet_draft(view: &Entity<ReviewView>, row: SheetRow, cx: &App) -> Option<AnyElement> {
+pub(super) fn render_sheet_draft(
+    view: &Entity<ReviewView>,
+    row: SheetRow,
+    cx: &App,
+) -> Option<AnyElement> {
     let s = tr();
     let theme = cx.theme();
     let this = view.read(cx);

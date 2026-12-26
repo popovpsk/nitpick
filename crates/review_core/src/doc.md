@@ -6,8 +6,9 @@ old/new line pair GitLab positions need, where blame chips go, the `diff:` links
 assistant writes and the app follows, the fuzzy matcher every picker filters with, the syntax
 language of paths the diff component does not recognise, the check an SVG passes before
 the image preview renders it, the text edits behind the comment editor's formatting buttons,
-the block diff of a Markdown file's rendered view, and the assistant overview's line grammar
-with its layout over the patch's runs of changed lines. GPUI-free and git-free; only the store
+the block diff of a Markdown file's rendered view, the anchor that keeps a local note on its
+line, and the assistant overview's line grammar with its layout over the patch's runs of
+changed lines. GPUI-free and git-free; only the store
 does file I/O.
 
 Not here: producing the file list or the patch (`git_repo`), talking to GitLab or GitHub (`forge`),
@@ -47,7 +48,12 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   line of each such block; `near_change(line, context)` → whether a line would be inside a
   hunk of a diff with that many context lines (changed lines always are);
   `new_side_line(section, line)` → the text of a new-side line in one file's section (a
-  context or added line; `None` for a line the section does not show).
+  context or added line; `None` for a line the section does not show); `side_lines(section, side)`
+  → every line of one side the section shows, with its number.
+- `note.rs` — `NoteAnchor` (`capture` a line with its neighbours, `locate` it in a later version
+  of the file), `format_notes` (`CopiedNote`s as the text the user pastes to an agent).
+- `note_tests.rs` — where a note goes after edits around and on its line, clipping, the copied
+  text.
 - `blame.rs` — `marker_lines` (the lines a blame chip goes on), `initials` of an author
   name, `tint_index` (a stable palette slot for a commit id).
 - `blame_tests.rs` — marker placement, initials, tint stability.
@@ -175,6 +181,13 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   `+`, `-` or `\`. Both yield one entry per `diff --git` header, as
   `ui_components::diff::DiffFile::parse` yields one file; the caller checks that the
   `line_maps` and `file_spans` counts match and that each section parses to one file.
+- A note's line is found by its text, not its number (`NoteAnchor::locate`): among the lines equal
+  to it (trimmed, cut to 400 chars so a minified line is not stored whole) the one sharing the
+  most neighbours wins, then the nearest to the old number. Up to 3 lines each side are
+  neighbours, compared as a set so an inserted line does not break them, and only those with a
+  letter or digit count, since a `}` is next to everything. Unless more than half of them are
+  still there the note has no line: repeated blocks (`if err != nil`) share a neighbour or two,
+  and a wrong line would put the note on code it was not about.
 - `shown_block_starts` mirrors `ui_components::diff`'s default folding (`visible_pairs` in
   `ui_components/src/diff/state.rs`, private): a change shows `context` unchanged lines on each side, a
   removal on the other side counts as a change between two lines of this side, folds

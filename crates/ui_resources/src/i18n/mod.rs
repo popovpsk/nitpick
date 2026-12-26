@@ -238,6 +238,22 @@ pub struct Strings {
     pub keep_editing: SharedString,
     pub send_hint_t: SharedString,
     pub review_hint_t: SharedString,
+    pub note_tag: SharedString,
+    pub note_placeholder: SharedString,
+    pub note_save: SharedString,
+    pub note_hint_t: SharedString,
+    pub note_finish_first: SharedString,
+    pub note_kept: SharedString,
+    pub note_delete_title: SharedString,
+    pub note_delete_desc: SharedString,
+    pub note_failed: SharedString,
+    pub notes_title: SharedString,
+    pub notes_tooltip: SharedString,
+    pub notes_copy: SharedString,
+    pub notes_copy_tip: SharedString,
+    pub notes_copied: SharedString,
+    pub notes_delete_all: SharedString,
+    pub notes_delete_all_title: SharedString,
     pub pushed_banner: SharedString,
     pub pushed_banner_desc: SharedString,
     pub resolve_failed: SharedString,
@@ -756,6 +772,10 @@ impl Strings {
 
     pub fn review_hint(&self, keys: &str) -> String {
         fill(&self.review_hint_t, &[keys])
+    }
+
+    pub fn note_hint(&self, keys: &str) -> String {
+        fill(&self.note_hint_t, &[keys])
     }
 
     pub fn code_text_size_desc(&self, keys: &str) -> String {
@@ -1342,6 +1362,7 @@ mod tests {
                 &s.file_outside_checkout_t,
                 &s.send_hint_t,
                 &s.review_hint_t,
+                &s.note_hint_t,
                 &s.code_text_size_desc_t,
                 &s.approved_by_t,
                 &s.assistant_custom_invalid_t,

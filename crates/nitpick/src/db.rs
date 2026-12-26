@@ -21,6 +21,11 @@ pub fn init(cx: &mut App) {
     }
 }
 
+#[cfg(test)]
+pub fn init_with(db: app_db::Db, cx: &mut App) {
+    cx.set_global(AppDb(db));
+}
+
 pub fn db(cx: &App) -> Option<app_db::Db> {
     cx.try_global::<AppDb>().map(|global| global.0.clone())
 }

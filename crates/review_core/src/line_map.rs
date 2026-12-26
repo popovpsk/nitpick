@@ -373,34 +373,60 @@ pub fn line_maps(patch: &str) -> Vec<LineMap> {
 }
 
 pub fn new_side_line(section: &str, wanted: u32) -> Option<&str> {
+    let mut found = None;
+    walk_side(section, Side::New, |line, text| {
+        if line == wanted {
+            found = Some(text);
+        }
+        found.is_some()
+    });
+    found
+}
+
+pub fn side_lines(section: &str, side: Side) -> Vec<(u32, &str)> {
+    let mut lines = Vec::new();
+    walk_side(section, side, |line, text| {
+        lines.push((line, text));
+        false
+    });
+    lines
+}
+
+fn walk_side<'a>(section: &'a str, side: Side, mut visit: impl FnMut(u32, &'a str) -> bool) {
+    let mut old_line = 0u32;
     let mut new_line = 0u32;
     let mut old_left = 0u32;
     let mut new_left = 0u32;
     for line in section.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
         if old_left > 0 || new_left > 0 {
-            match line.as_bytes().first() {
-                Some(b'+') if new_left > 0 => {
-                    if new_line == wanted {
-                        return Some(&line[1..]);
-                    }
-                    new_line += 1;
-                    new_left -= 1;
-                }
-                Some(b'-') if old_left > 0 => old_left -= 1,
-                Some(b'\\') => {}
-                Some(b' ') | None if old_left > 0 && new_left > 0 => {
-                    if new_line == wanted {
-                        return Some(line.get(1..).unwrap_or(""));
-                    }
-                    new_line += 1;
-                    old_left -= 1;
-                    new_left -= 1;
-                }
+            let (on_old, on_new) = match line.as_bytes().first() {
+                Some(b'+') if new_left > 0 => (false, true),
+                Some(b'-') if old_left > 0 => (true, false),
+                Some(b'\\') => (false, false),
+                Some(b' ') | None if old_left > 0 && new_left > 0 => (true, true),
                 _ => {
                     old_left = 0;
                     new_left = 0;
+                    (false, false)
                 }
+            };
+            let number = match side {
+                Side::Old => on_old.then_some(old_line),
+                Side::New => on_new.then_some(new_line),
+            };
+            if let Some(number) = number
+                && visit(number, line.get(1..).unwrap_or(""))
+            {
+                return;
+            }
+            if on_old {
+                old_line += 1;
+                old_left -= 1;
+            }
+            if on_new {
+                new_line += 1;
+                new_left -= 1;
             }
             if old_left > 0
                 || new_left > 0
@@ -411,14 +437,14 @@ pub fn new_side_line(section: &str, wanted: u32) -> Option<&str> {
             }
         }
         if line.starts_with("@@ ")
-            && let Some(((_, old_count), (start, new_count))) = parse_hunk_header(line)
+            && let Some(((old_start, old_count), (new_start, new_count))) = parse_hunk_header(line)
         {
-            new_line = start.max(1);
+            old_line = old_start.max(1);
+            new_line = new_start.max(1);
             old_left = old_count;
             new_left = new_count;
         }
     }
-    None
 }
 
 fn start_change(
