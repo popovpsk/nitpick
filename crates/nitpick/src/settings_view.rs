@@ -1862,6 +1862,16 @@ fn agent_page(
         )
         .item(
             SettingItem::new(
+                s.assistant_module_needs.clone(),
+                SettingField::switch(
+                    |cx| overview_module_on(cx, Module::Needs),
+                    |value, cx| set_overview_module(cx, Module::Needs, value),
+                ),
+            )
+            .description(s.assistant_module_needs_desc.clone()),
+        )
+        .item(
+            SettingItem::new(
                 s.assistant_module_hidden.clone(),
                 SettingField::switch(
                     |cx| overview_module_on(cx, Module::Hidden),

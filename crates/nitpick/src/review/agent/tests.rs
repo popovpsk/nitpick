@@ -1990,6 +1990,7 @@ fn the_card_shows_impacts_and_lists_deleted_files_before_the_rest() {
                     evidence: String::new(),
                 },
             ],
+            needs: Vec::new(),
             files: 2,
             added: 10,
             removed: 1,
@@ -2047,6 +2048,30 @@ fn the_card_shows_impacts_and_lists_deleted_files_before_the_rest() {
             (s.overview_rest.clone(), None, false)
         ]
     );
+}
+
+#[test]
+fn a_draft_row_names_only_the_blocks_it_can_need() {
+    let draft = review_core::overview::parse(
+        "@block A\nneeds: 1 itself\n@block B\nneeds: 1 `parse()`\nneeds: 3 later\n@block C\nneeds: 2, 1 both\n",
+        &Format::default(),
+        false,
+    )
+    .expect("a draft with blocks");
+    let view = card::from_draft(
+        &draft,
+        &crate::settings_store::AgentSettings::default().impact_styles(),
+    );
+    let labels: Vec<Option<&str>> = view
+        .rows
+        .iter()
+        .map(|row| row.needs_label.as_deref())
+        .collect();
+    assert_eq!(
+        labels,
+        vec![None, Some("\u{2190} 1"), Some("\u{2190} 1, 2")]
+    );
+    assert_eq!(view.rows[1].needs[0].what.as_ref(), "`parse()`");
 }
 
 #[rstest]

@@ -147,6 +147,8 @@ pub struct Settings {
     pub tree_blocks: bool,
     #[serde(default = "default_true")]
     pub show_tree_blocks: bool,
+    #[serde(default = "default_true")]
+    pub tree_links: bool,
     #[serde(default)]
     pub show_hidden_files: bool,
     #[serde(default = "default_true")]
@@ -378,6 +380,7 @@ impl Default for Settings {
             tree_mode: TreeMode::Tree,
             tree_blocks: false,
             show_tree_blocks: true,
+            tree_links: true,
             show_hidden_files: false,
             compact_folders: true,
             ui_scale: default_ui_scale(),

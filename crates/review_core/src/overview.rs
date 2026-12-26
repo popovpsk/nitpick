@@ -1,6 +1,7 @@
 use crate::diff_link::{self, DiffLink};
 use crate::hidden::{self, HideRules};
 use crate::line_map::{Change, Side};
+use crate::rail::Links;
 
 pub const BLOCK_LINES: u32 = 180;
 pub const BLOCK_FILES: usize = 6;
@@ -20,22 +21,24 @@ const FOLDER: u8 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Module {
     Impact,
+    Needs,
     Hidden,
 }
 
 impl Module {
-    pub const ALL: [Module; 2] = [Module::Impact, Module::Hidden];
+    pub const ALL: [Module; 3] = [Module::Impact, Module::Needs, Module::Hidden];
 
     pub fn id(self) -> &'static str {
         match self {
             Module::Impact => "impact",
+            Module::Needs => "needs",
             Module::Hidden => "hidden",
         }
     }
 
     pub fn tag(self) -> Option<&'static str> {
         match self {
-            Module::Impact => None,
+            Module::Impact | Module::Needs => None,
             Module::Hidden => Some("hidden"),
         }
     }
@@ -175,7 +178,7 @@ impl Format {
     pub fn has(&self, module: Module) -> bool {
         match module {
             Module::Impact => self.impacts(),
-            Module::Hidden => self.modules.contains(&module),
+            Module::Needs | Module::Hidden => self.modules.contains(&module),
         }
     }
 
@@ -229,11 +232,24 @@ impl Link {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Need {
+    pub number: usize,
+    pub what: String,
+}
+
+impl Need {
+    fn usable(&self, block: usize) -> bool {
+        (1..=block).contains(&self.number) && !self.what.trim().is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub depth: Depth,
     pub title: Option<String>,
     pub why: String,
     pub impacts: Vec<Impact>,
+    pub needs: Vec<Need>,
     pub links: Vec<Link>,
 }
 
@@ -263,6 +279,31 @@ impl Overview {
     pub fn has_blocks(&self) -> bool {
         self.substantive_blocks() >= 2
     }
+
+    pub fn links(&self) -> Links {
+        let all: Vec<usize> = (0..self.blocks.len()).collect();
+        self.links_among(&all)
+    }
+
+    pub fn links_among(&self, shown: &[usize]) -> Links {
+        Links::new(
+            shown
+                .iter()
+                .map(|&block| {
+                    self.blocks
+                        .get(block)
+                        .into_iter()
+                        .flat_map(|given| &given.needs)
+                        .filter(|need| need.usable(block))
+                        .filter_map(|need| {
+                            let at = shown.iter().position(|&ix| ix + 1 == need.number)?;
+                            Some((at, need.what.clone()))
+                        })
+                        .collect()
+                })
+                .collect(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,6 +324,7 @@ enum Open {
 enum Wrap {
     No,
     Evidence,
+    Needs(usize),
     Drop,
 }
 
@@ -310,6 +352,7 @@ pub fn parse(text: &str, format: &Format, complete: bool) -> Option<Overview> {
         text.rfind('\n').map_or("", |at| &text[..at])
     };
     let impacts_on = format.impacts();
+    let needs_on = format.has(Module::Needs);
     let mut overview = Overview::default();
     let mut open = Open::Nothing;
     let mut promoted: Vec<usize> = Vec::new();
@@ -340,7 +383,7 @@ pub fn parse(text: &str, format: &Format, complete: bool) -> Option<Overview> {
                         }
                         None => Open::Nothing,
                     },
-                    Module::Impact => Open::Nothing,
+                    Module::Impact | Module::Needs => Open::Nothing,
                 },
                 Tag::Module(_) => Open::Nothing,
             };
@@ -371,7 +414,35 @@ pub fn parse(text: &str, format: &Format, complete: bool) -> Option<Overview> {
                 }
                 continue;
             }
-            Some(None) if impacts_on => continue,
+            Some(None) if impacts_on => {
+                if let Open::Block { wrap, .. } = &mut open {
+                    *wrap = Wrap::No;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        match needs_of(line) {
+            Some(Some(needs)) => {
+                if let Open::Block { wrap, .. } = &mut open {
+                    let bare = needs.iter().all(|need| need.what.is_empty());
+                    *wrap = match overview.blocks.last_mut() {
+                        Some(block) if needs_on => match add_needs(&mut block.needs, needs) {
+                            _ if bare && block.why.is_empty() => Wrap::No,
+                            0 => Wrap::Drop,
+                            stored => Wrap::Needs(stored),
+                        },
+                        _ => Wrap::Drop,
+                    };
+                }
+                continue;
+            }
+            Some(None) if needs_on => {
+                if let Open::Block { wrap, .. } = &mut open {
+                    *wrap = Wrap::No;
+                }
+                continue;
+            }
             _ => {}
         }
         match &mut open {
@@ -399,6 +470,10 @@ pub fn parse(text: &str, format: &Format, complete: bool) -> Option<Overview> {
                 } else if *wrap == Wrap::Evidence {
                     if let Some(last) = block.impacts.last_mut() {
                         append(&mut last.evidence, line);
+                    }
+                } else if let Wrap::Needs(stored) = *wrap {
+                    for need in block.needs.iter_mut().rev().take(stored) {
+                        append(&mut need.what, line);
                     }
                 } else if *wrap == Wrap::No && !*linked {
                     append(&mut block.why, line);
@@ -433,23 +508,106 @@ pub fn parse(text: &str, format: &Format, complete: bool) -> Option<Overview> {
     (overview.gist.is_some() || !overview.blocks.is_empty()).then_some(overview)
 }
 
-fn impact_of(line: &str, format: &Format) -> Option<Option<Impact>> {
-    let marks = ['*', '`', '_'];
-    let line = strip_list_marker(line).trim_start_matches(marks);
+const MARKS: [char; 3] = ['*', '`', '_'];
+
+fn field_of<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
+    let line = strip_list_marker(line).trim_start_matches(MARKS);
     let (at, line) = match line.strip_prefix('@') {
         Some(line) => (true, line),
         None => (false, line),
     };
-    let after = strip_prefix_ignore_case(line, "impact")?.trim_start_matches(marks);
+    let after = strip_prefix_ignore_case(line, keyword)?.trim_start_matches(MARKS);
     let rest = match after.trim_start().strip_prefix(':') {
         Some(rest) => rest,
         None if at && after.starts_with(char::is_whitespace) => after,
         None => return None,
     };
-    let rest = rest
-        .trim_start_matches(marks)
-        .trim_start()
-        .trim_start_matches(marks);
+    Some(
+        rest.trim_start_matches(MARKS)
+            .trim_start()
+            .trim_start_matches(MARKS),
+    )
+}
+
+fn trim_separators(text: &str) -> &str {
+    text.trim_start_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '—' | '–' | '-' | ':' | '|' | '·' | ',')
+    })
+    .trim()
+}
+
+pub fn has_needs(text: &str) -> bool {
+    text.lines()
+        .any(|line| matches!(needs_of(line.trim()), Some(Some(_))))
+}
+
+fn needs_of(line: &str) -> Option<Option<Vec<Need>>> {
+    let mut rest = field_of(line, "needs")?;
+    let mut numbers: Vec<usize> = Vec::new();
+    while let Some((number, after)) = block_number(rest) {
+        numbers.push(number);
+        rest = after;
+        let next = rest.trim_start();
+        let listed = next.strip_prefix([',', '&']);
+        let last = listed.unwrap_or(next).trim_start();
+        let next = strip_prefix_ignore_case(last, "and ").or(listed);
+        match next {
+            Some(next) if block_number(next).is_some() => rest = next,
+            _ => break,
+        }
+    }
+    if numbers.is_empty() {
+        return Some(None);
+    }
+    let what = trim_separators(rest.trim_start_matches('.'));
+    Some(Some(
+        numbers
+            .into_iter()
+            .map(|number| Need {
+                number,
+                what: what.to_owned(),
+            })
+            .collect(),
+    ))
+}
+
+fn block_number(text: &str) -> Option<(usize, &str)> {
+    let opening =
+        |c: char| c.is_whitespace() || MARKS.contains(&c) || matches!(c, '@' | '#' | '[' | '(');
+    let text = text.trim_start_matches(opening);
+    let text = ["blocks ", "block "]
+        .iter()
+        .find_map(|word| strip_prefix_ignore_case(text, word))
+        .unwrap_or(text)
+        .trim_start_matches(opening);
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let (number, rest) = text.split_at(digits);
+    let word = rest.strip_prefix(['-', '–', '.']).unwrap_or(rest);
+    if word.starts_with(|c: char| c.is_alphanumeric()) {
+        return None;
+    }
+    let rest = rest.trim_start_matches(|c: char| MARKS.contains(&c) || matches!(c, ')' | ']'));
+    Some((number.parse().ok()?, rest))
+}
+
+fn add_needs(needs: &mut Vec<Need>, found: Vec<Need>) -> usize {
+    needs.retain(|known| {
+        !known.what.is_empty()
+            || !found
+                .iter()
+                .any(|need| need.number == known.number && !need.what.is_empty())
+    });
+    let before = needs.len();
+    for need in found {
+        if !needs.iter().any(|known| known.number == need.number) {
+            needs.push(need);
+        }
+    }
+    needs.len() - before
+}
+
+fn impact_of(line: &str, format: &Format) -> Option<Option<Impact>> {
+    let rest = field_of(line, "impact")?;
     let end = rest
         .find(|c: char| !c.is_ascii_alphanumeric())
         .unwrap_or(rest.len());
@@ -457,20 +615,15 @@ fn impact_of(line: &str, format: &Format) -> Option<Option<Impact>> {
         return Some(None);
     };
     let after_kind = &rest[end..];
-    let closed = after_kind.trim_start_matches(marks);
+    let closed = after_kind.trim_start_matches(MARKS);
     let after_kind = if closed.is_empty() || closed.starts_with(char::is_whitespace) {
         closed
     } else {
         after_kind
     };
-    let evidence = after_kind
-        .trim_start_matches(|c: char| {
-            c.is_whitespace() || matches!(c, '—' | '–' | '-' | ':' | '|' | '·' | ',')
-        })
-        .trim();
     Some(Some(Impact {
         kind,
-        evidence: evidence.to_owned(),
+        evidence: trim_separators(after_kind).to_owned(),
     }))
 }
 
@@ -536,6 +689,7 @@ fn block_header(rest: &str) -> Block {
         title: (!title.is_empty()).then(|| title.to_owned()),
         why: String::new(),
         impacts: Vec::new(),
+        needs: Vec::new(),
         links: Vec::new(),
     }
 }
@@ -682,6 +836,7 @@ pub struct Audit {
     pub layout: Layout,
     pub empty_blocks: Vec<usize>,
     pub unmatched_links: Vec<Link>,
+    pub dropped_needs: Vec<(usize, Need)>,
 }
 
 pub fn match_files<'a>(
@@ -851,10 +1006,26 @@ pub fn audit(overview: &Overview, files: &[FileInput]) -> Audit {
             .map(|(ix, _)| ix)
             .collect(),
     };
+    let dropped_needs = layout
+        .blocks
+        .iter()
+        .flat_map(|placed| {
+            let block = placed.block;
+            overview.blocks[block]
+                .needs
+                .iter()
+                .map(move |need| (block, need))
+        })
+        .filter(|(block, need)| {
+            !need.usable(*block) || empty_blocks.iter().any(|&ix| ix + 1 == need.number)
+        })
+        .map(|(block, need)| (block, need.clone()))
+        .collect();
     Audit {
         layout,
         empty_blocks,
         unmatched_links,
+        dropped_needs,
     }
 }
 

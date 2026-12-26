@@ -168,6 +168,7 @@ struct TreeView {
     shape: TreeShape,
     show_hidden: bool,
     blocks: bool,
+    links: bool,
 }
 
 #[derive(Clone)]
@@ -1073,6 +1074,7 @@ impl ReviewView {
             },
             show_hidden: current.show_hidden_files,
             blocks: current.blocks_enabled(),
+            links: current.blocks_enabled() && current.tree_links,
         }
     }
 
@@ -1531,11 +1533,17 @@ impl ReviewView {
         self.sync_overview_format(cx);
         let patterns_changed = settings(cx).hidden_files != self.hide_patterns.0
             || settings(cx).repo_hidden(self.repo.root()) != self.hide_patterns.1.as_slice();
-        if !patterns_changed && Self::tree_view(cx) != self.tree_view {
+        let view = Self::tree_view(cx);
+        if !patterns_changed && view != self.tree_view {
+            let same_rows = view
+                == TreeView {
+                    links: view.links,
+                    ..self.tree_view
+                };
             self.rebuild_tree(cx);
             self.sync_scope(cx);
             self.rebuild_rows();
-            if let Some(row) = self.selected_row {
+            if !same_rows && let Some(row) = self.selected_row {
                 self.reveal_tree_row(row, gpui::ScrollStrategy::Center, cx);
             }
             cx.emit(ReviewEvent::Changed);
@@ -3672,6 +3680,7 @@ impl ReviewView {
                 cx.background_executor().timer(TREE_SLIDE).await;
                 let _ = this.update(cx, |this, cx| {
                     this.tree_closing = false;
+                    this.overview.hovered = None;
                     cx.notify();
                 });
             })

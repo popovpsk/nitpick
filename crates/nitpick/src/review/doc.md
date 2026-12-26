@@ -529,7 +529,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   a bottom border and a vertical divider, keeping the header border flush with the diff toolbar —
   plus `ToggleBlocks` with no default key; the "Show Groups tab" switch (default on) in the view
   options popover controls the tab strip while `agent.enabled` without clearing `tree_blocks`, and
-  when off it reveals a `Files` / `Groups` `ButtonGroup` below it in the popover; turning
+  when off it reveals a `Files` / `Groups` `ButtonGroup` below it in the popover; while the tab or
+  block mode is on, "Show links between groups" (`tree_links`, default on) follows, disabled when
+  the `needs` module is off, since no overview has links then; turning
   `agent.enabled` off clears `tree_blocks`, and open windows leave block mode immediately; global
   like `tree_mode` and orthogonal to tree/list) shows the tree as sections
   when the stored overview has blocks (`blocks` stored with it), its layout has a block, and no
@@ -548,8 +550,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   of it. Rows come from `review_core::section_rows`: a header (`TreeRow::heading`: the number
   in a small badge, the title wrapped to at most two lines, under it the impact chips (each
   label's tag in its color, from the `ImpactStyles` the layout was made with), the file
-  count and the block's `+`/`−` in the success and danger colors, wrapping when the panel is
-  narrow; the depth, title, reason and impacts with their evidence in the header's tooltip
+  count, the block's `+`/`−` in the success and danger colors and `← 1, 2`, the numbers of the
+  blocks it needs, wrapping when the panel is
+  narrow; the depth, title, reason, needs with what is used and impacts with their evidence in the header's tooltip
   (`block_tooltip`: at most `TIP_WIDTH_REMS` wide and wrapped, the
   title, reason and impact evidence passed through `shallow_or_code` and rendered as Markdown,
   since the model writes code spans; impacts are separated from the reason by a top border with
@@ -583,6 +586,21 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   too (collapse all folds only the blocks themselves). Inside a block a file row is viewed when the block's runs of that file are
   (`entry_viewed`, `section_viewed`), so a split file shows its own progress in each block, and a
   folder's progress counts those rows.
+- Rail (`tree_panel.rs`: `rail_header`, `rail_pass`; the geometry is `review_core::rail`): one
+  line in the left gutter joins a block with the blocks it needs, above it, and the blocks that
+  need it, below it. The block is `rail_focus`: the one under the pointer, else the current one.
+  `ReviewOverview::links` is indexed by section and built with the sections, so drawing a row
+  only looks positions up; the gutter is there whenever the overview has a link, so moving the
+  pointer never shifts the rows. With `tree_links` off (`TreeView::links`) they are not built, so
+  the tree shows no line, gutter, `← 1, 2` or needs in the tooltip; the assistant card still does.
+  The switch keeps the rows, so it does not scroll to the selected one as the other tree switches do. The needs side, the block's dot and those number badges are
+  blue, the users side is muted. `hovered` is a row, not a section: moving down
+  enters the next row before it leaves the old one, so only the row that is still hovered may clear it;
+  the tree body clears it too, since a row scrolled away never reports the pointer leaving, and so
+  does closing the tree (`toggle_tree`). A
+  header's separator is a child under the rail with a transparent border keeping its pixel,
+  because GPUI paints an element's own border over its children and would cut the line; and the row of the current file takes its left border off the line's offset,
+  because GPUI places an absolute child inside the border.
 - Current block (`ReviewOverview::current`): a file opened from a block row, the card or
   navigation sets it; a file opened any other way (`diff:` link, ⌘P, the hidden list, a
   thread) keeps the current block when it holds the file, else takes the first block that does
@@ -1128,6 +1146,9 @@ wraps `gitlab` and `github`; nothing here names those crates), running the assis
   assistant is enabled, even with the Groups tab hidden.
 - Opening a file from a block shows only the block's runs, with "Whole file" one click away
   (owner's call); the toggle is a window-wide view state like "Unviewed".
+- The links between groups are one line for one group at a time, not a graph of all of them
+  (owner): it has to stay quiet, and a second map next to the list would be one more thing to
+  hold in mind.
 - Block mode in the MVP: a split file's comment count and find tint are the file's in every
   block.
 - A `diff:` link never edits what the user sees beyond the file and the scroll position: it

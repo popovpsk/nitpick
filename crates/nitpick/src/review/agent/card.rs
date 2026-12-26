@@ -21,8 +21,8 @@ use super::messages::{Kind, guard_links};
 use crate::impact_labels::ImpactStyles;
 use crate::localization::tr;
 use crate::review::overview::{
-    CardRest, ImpactTag, OverviewCard, block_title, changed_labels, depth_label, impact_chip,
-    impact_evidence, impact_tags,
+    CardRest, ImpactTag, NeedTag, OverviewCard, block_title, changed_labels, depth_label,
+    impact_chip, impact_evidence, impact_tags, need_tags, needs_label, needs_list, numbered,
 };
 use crate::settings_store::{HideScope, add_hide_pattern};
 
@@ -51,12 +51,22 @@ pub(super) struct CardRow {
     pub title: SharedString,
     pub why: Option<Clipped>,
     pub impacts: Vec<ImpactTag>,
+    pub needs: Vec<NeedTag>,
+    pub needs_label: Option<SharedString>,
     pub files: Option<SharedString>,
     pub added: Option<SharedString>,
     pub removed: Option<SharedString>,
     pub quiet: bool,
     pub progress: Option<SharedString>,
     pub complete: bool,
+}
+
+impl CardRow {
+    fn needing(mut self, needs: &[(usize, String)]) -> Self {
+        self.needs = need_tags(needs);
+        self.needs_label = needs_label(needs);
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +112,8 @@ fn block_row(
         title: title.into(),
         why: (!why.is_empty()).then(|| Clipped::new(why, overview::WHY_CHARS)),
         impacts,
+        needs: Vec::new(),
+        needs_label: None,
         files: None,
         added: None,
         removed: None,
@@ -120,6 +132,8 @@ fn group_row(title: SharedString, group: &CardRest) -> CardRow {
         title,
         why: None,
         impacts: Vec::new(),
+        needs: Vec::new(),
+        needs_label: None,
         files: Some(tr().overview_files(group.files).into()),
         added: None,
         removed: None,
@@ -148,7 +162,8 @@ pub(super) fn from_card(card: &OverviewCard, styles: &ImpactStyles) -> CardView 
                 &block.why,
                 &block.impacts,
                 styles,
-            );
+            )
+            .needing(&block.needs);
             row.files = Some(tr().overview_files(block.files).into());
             (row.added, row.removed) = changed_labels(block.added, block.removed);
             (row.progress, row.complete) = progress(block.viewed, block.files);
@@ -191,6 +206,7 @@ pub(super) fn from_card(card: &OverviewCard, styles: &ImpactStyles) -> CardView 
 
 pub(super) fn from_draft(draft: &Overview, styles: &ImpactStyles) -> CardView {
     let s = tr();
+    let links = draft.links();
     let hidden: Vec<HiddenRow> = draft
         .hidden
         .iter()
@@ -222,6 +238,7 @@ pub(super) fn from_draft(draft: &Overview, styles: &ImpactStyles) -> CardView {
                     &block.impacts,
                     styles,
                 )
+                .needing(&numbered(links.needs(ix)))
             })
             .collect(),
         hidden_label: s.overview_hidden(hidden.len()).into(),
@@ -391,7 +408,9 @@ impl AgentPanel {
             theme.foreground
         };
         let meta_color = theme.muted_foreground;
-        let details = row.why.is_some() || row.impacts.iter().any(|tag| tag.evidence.is_some());
+        let details = row.why.is_some()
+            || !row.needs.is_empty()
+            || row.impacts.iter().any(|tag| tag.evidence.is_some());
         let chevron = if details {
             div().flex_none().h(rems(1.25)).flex().items_center().child(
                 Icon::new(if open {
@@ -439,6 +458,7 @@ impl AgentPanel {
                         .clone()
                         .map(|removed| div().text_color(theme.danger).child(removed)),
                 )
+                .children(row.needs_label.clone())
                 .children(row.progress.clone())
         });
         let hover = theme.list_hover;
@@ -534,8 +554,9 @@ impl AgentPanel {
                 })
         });
         let evidence = open && row.impacts.iter().any(|tag| tag.evidence.is_some());
+        let needs = open && !row.needs.is_empty();
         let has_why = why.is_some();
-        let reason = (has_why || evidence).then(|| {
+        let reason = (has_why || needs || evidence).then(|| {
             let border = theme.border;
             v_flex()
                 .w_full()
@@ -551,12 +572,20 @@ impl AgentPanel {
                         .child(depth)
                 }))
                 .children(why)
+                .when(needs, |el| {
+                    el.child(
+                        needs_list("overview-row-needs", ix, &row.needs, cx)
+                            .when(has_why, |el| el.pt_1p5().border_t_1().border_color(border)),
+                    )
+                })
                 .when(evidence, |el| {
                     el.child(
                         v_flex()
                             .w_full()
                             .gap_1p5()
-                            .when(has_why, |el| el.pt_1p5().border_t_1().border_color(border))
+                            .when(has_why || needs, |el| {
+                                el.pt_1p5().border_t_1().border_color(border)
+                            })
                             .children(
                                 row.impacts
                                     .iter()

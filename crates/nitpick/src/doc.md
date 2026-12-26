@@ -39,7 +39,7 @@ the diff viewer component (`ui_components`), packaging (`Cargo.toml` `[package.m
   tree's path), `HideScope`, `add_hide_pattern`; `collapse_viewed_folders`, `tree_comments`, `strike_viewed`,
   `tree_blocks` and `show_tree_blocks` (default true; the tree's block mode and Files/Blocks tab
   bar, beside `tree_mode`, gated through `blocks_tab_visible()` and `blocks_enabled()` while
-  `agent.enabled` is on); diff display (`DiffViewMode`, `collapse_viewed_files`, `show_whole_file`,
+  `agent.enabled` is on) and `tree_links` (default true; the links between groups in the tree); diff display (`DiffViewMode`, `collapse_viewed_files`, `show_whole_file`,
   `show_moved_code` (default true), `fold_scope_names` (default true: fold bars name the
   enclosing function), `fold_expand_lines` (the fold arrows' step, default 20, clamped to
   `FOLD_EXPAND_LINES_RANGE` 1–1000 on load, and a hand-edited value that is not a number falls
@@ -233,7 +233,7 @@ the diff viewer component (`ui_components`), packaging (`Cargo.toml` `[package.m
 
 - Assistant page, four groups, five while the impact module is on (they expand in the sidebar
   like the other pages' groups): General (the enabled and auto-overview switches), Overview
-  parts (a switch per overview module, today "Impact labels" and "Hidden-file candidates",
+  parts (a switch per overview module, today "Impact labels", "Links between groups" and "Hidden-file candidates",
   written to `agent.disabled_overview_modules`; the gist and the blocks are not modules and are
   not listed), Impact labels (`settings_view_labels.rs`, shown only while that module is on),
   Agents (the profile dropdown, command,

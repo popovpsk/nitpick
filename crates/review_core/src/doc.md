@@ -126,14 +126,22 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   `ImpactKind` (the built-in labels), `CustomLabel`, `Format` (the enabled modules, built-in
   labels and custom labels the prompt asks for and `parse` reads, the `dormant` ids of custom
   labels that are configured but off, and `prompted` without them), `label_id_valid` /
-  `label_id_reserved`, `Impact`, `Link::format`, `is_ok` (`@ok` confirmation check), `parse` (text → `Overview`: `gist`, the whole change's
+  `label_id_reserved`, `Impact`, `Need` (a block this one builds on, by its number, and what it
+  uses), `has_needs` (whether a stored text has a needs line the parser would read), `Overview::links` / `links_among` (the usable needs as `rail::Links`, over all blocks or
+  only the shown ones), `Link::format`, `is_ok` (`@ok` confirmation check), `parse` (text → `Overview`: `gist`, the whole change's
   `impacts`, `Block`s with their impacts and `Link`s, `HiddenCandidate`s), `resolve` and `audit` (an
   `Overview` over `FileInput`s → `Layout` / `Audit`: `PlacedBlock`s, the deleted files no block claims,
-  the rest as `Placement`s, omitted empty blocks and unmatched links), `match_files` (the path rule `diff:` links and blocks share),
+  the rest as `Placement`s, omitted empty blocks, unmatched links and dropped needs), `match_files` (the path rule `diff:` links and blocks share),
   `fits_one_block` (the no-blocks threshold), `check_hidden` (whether a candidate's pattern
   may be offered), `clip`, the block size hint and the threshold.
-- `overview_tests.rs` — the example, introductions and fences, lenient headers, `diff:` and
-  `impact:` lines, custom and disabled labels, label ids, streaming, Russian text, clipping,
+- `rail.rs` — the line that joins a block with the blocks it needs and the blocks that need it:
+  `Links` (by position in the shown list: `needs`, `users`, a block's `role` for a focus),
+  `header` (a block header's `Segment`: the line above and below its node, and the node) and
+  `under` (the line past the rows of a block).
+- `rail_tests.rs` — the segments around a focus, a focus at either end or alone, no gap between
+  neighbouring blocks, needs sorted, unique and pointing back.
+- `overview_tests.rs` — the example, introductions and fences, lenient headers, `diff:`,
+  `impact:` and `needs:` lines, custom and disabled labels, label ids, streaming, Russian text, clipping,
   modules, the markdown fallback;
   precedence, touching runs from both sides, old paths, folders, hidden and deleted files,
   sizes, every run placed once on several patches, the threshold, hidden-pattern checks.
@@ -315,7 +323,15 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   outside a `@hidden` entry, are the whole change's (`Overview::impacts`, for an overview
   without blocks); later ones outside a block are dropped. A glance block with an impact line
   of a known kind becomes skim whether the module is on or not, so a block with consequences
-  never starts folded and `has_blocks` does not depend on the module. While streaming
+  never starts folded and `has_blocks` does not depend on the module. A `needs:` line (read as
+  leniently as an `impact:` one, anywhere in a block) starts with a block number, or several
+  joined by a comma, `&` or "and" that share the reason; the number counts the answer's
+  `@block` entries from 1. A number glued to a word ("3-way", "2.5") is not one. The
+  first line for a number wins, unless it has no reason, and the lines after it continue the
+  reason; after a bare number they are the block's reason when it has none yet. With the module on, a `needs:` line without a number ("needs: none") is dropped but
+  the lines after it are kept, since they may be the block's reason; with it off, only lines with a number are, so a reason that starts with "Needs:" stays text. Every
+  number is kept at parse, since a streaming answer does not have its later blocks yet. While
+  streaming
   (`complete` false) the text after the last line break is not read. No `@gist` and no
   `@block` means the answer is Markdown (`None`). Nothing is clipped here: `clip` (chars, `…`)
   is for the renderer, with `GIST_CHARS`, `TITLE_CHARS`, `WHY_CHARS`.
@@ -332,12 +348,18 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   `Layout::deleted`, other atoms nobody claims are the rest; hidden files are not laid out
   (listed in `Layout::hidden`). `audit` returns the same `Layout` together with `empty_blocks`
   (blocks that received no atoms) and deduplicated `unmatched_links` (links whose targets or
-  ranges matched no tracked atom); `is_ok` matches a single non-empty, non-fence `@ok` line. A block keeps only files it got atoms of, a block without atoms
+  ranges matched no tracked atom) and `dropped_needs` of the laid-out blocks (not an earlier
+  block, an empty one, or no reason), which are exactly the ones `links_among` the laid-out
+  blocks leaves out; `is_ok` matches a single non-empty, non-fence `@ok` line. A block keeps only files it got atoms of, a block without atoms
   is left out, so every run of every tracked file is in exactly one block, the deleted list or
   the rest. A `PlacedBlock`'s `added` and `removed` count its atoms' lines (a run's added and
   removed lines; a whole-file atom: the file's `+`/`-`). There is no size limit on a block:
   grouping by meaning comes first, and `BLOCK_LINES` / `BLOCK_FILES` are only the hint the
   prompt gives.
+- Rail: a need always points to an earlier block, so what a block needs lies above it and what
+  uses it below, and one vertical line shows any graph without crossings: the needs side runs
+  from the first need to the focus, the users side from the focus to the last user. Blocks in
+  between without a link are passed by. A block without needs and users has no line at all.
 - `fits_one_block`: at most `BLOCK_FILES_LIMIT` files and `BLOCK_LINES_LIMIT` changed lines
   (the size hint plus 25%); `Overview::has_blocks` needs two careful or skim blocks.
 - `check_hidden` refuses a pattern that starts with `!` or holds a `{` (an alternation could add
@@ -395,5 +417,8 @@ drawing the tree or deciding when to save (`nitpick/src/review/doc.md`), the pic
   maintained; dependencies are not a kind. They are labels with evidence, not a 1–5 score.
 - Labels are configurable (owner): each built-in label can be turned off, and a user adds
   labels of their own with an id, a color, a tag and a hint for the prompt.
+- A need carries its reason, and one without a reason is not shown: the model claims the link and
+  a line looks like a fact, so the reviewer must be able to check it. Needs are shown as written,
+  without a transitive reduction, since each has a reason of its own.
 - Wholly deleted files nobody puts in a block go to a list of their own (owner): reviewers
   rarely read them.

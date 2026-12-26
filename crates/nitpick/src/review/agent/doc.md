@@ -391,11 +391,11 @@ means and keeps the attachments (selections and comment threads) of the next que
   reasons are rendered as Markdown, as the model writes code spans in them. A chevron that folds the card to the gist, block rows
   (left disclosure chevron matching the tree, the number in a small badge, the title wrapped to at
   most two lines, under it the impact chips
-  (`impact_chip`: the label's tag in its color, from the panel's `ImpactStyles`), the file count and the block's `+`/`−`,
-  viewed progress or a check, and a hover `ArrowUpRight` button on the right to open the group; no
+  (`impact_chip`: the label's tag in its color, from the panel's `ImpactStyles`), the file count, the block's `+`/`−`
+  and `← 1, 2` for the blocks it needs, viewed progress or a check, and a hover `ArrowUpRight` button on the right to open the group; no
   tooltip on card rows to avoid duplicating the inline disclosure; a glance block's title is muted),
-  clicking the row toggles its inline depth, reason (300 characters, a click shows the rest) and
-  impact evidence (140 characters), "Deleted files" and "Everything else" with their file counts and progress,
+  clicking the row toggles its inline depth, reason (300 characters, a click shows the rest),
+  needs and impact evidence (140 characters each), "Deleted files" and "Everything else" with their file counts and progress,
   the whole change's impacts under the gist (an overview without blocks writes them there),
   and the hidden-file candidates folded under their count: path, evidence,
   pattern, and "Hide N files in this repository"

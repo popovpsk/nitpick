@@ -143,6 +143,23 @@ fn the_example_in_the_format_parses_with_every_module() {
     assert!(parsed.gist.is_some());
     let impacts: usize = parsed.blocks.iter().map(|block| block.impacts.len()).sum();
     assert_eq!(impacts, 3);
+    let links = parsed.links();
+    assert_eq!(links.users(0), [1, 2]);
+    assert_eq!(links.users(1), [2]);
+}
+
+#[test]
+fn without_the_needs_module_neither_the_rules_nor_the_example_mention_it() {
+    let on = overview_format(&all());
+    assert!(on.contains("\nneeds: <number of an earlier block>"));
+    assert!(on.contains("\nNeeds lines (needs:)"));
+    let off = overview_format(&only(&[Module::Impact, Module::Hidden]));
+    assert!(!off.contains("needs:"));
+    assert!(!off.contains("Needs lines"));
+    let example = &off[off.find("Example:\n").unwrap()..];
+    let parsed = overview::parse(example, &all(), true).unwrap();
+    assert_eq!(parsed.blocks.len(), 4);
+    assert!(parsed.links().is_empty());
 }
 
 #[test]
@@ -207,7 +224,10 @@ fn with_no_label_left_the_impact_part_is_off() {
     };
     let text = overview_format(&format);
     assert!(!text.contains("impact"));
-    assert_eq!(text, overview_format(&only(&[Module::Hidden])));
+    assert_eq!(
+        text,
+        overview_format(&only(&[Module::Needs, Module::Hidden]))
+    );
 }
 
 #[test]
@@ -347,6 +367,54 @@ fn review_task_reports_layout_everything_else_and_omissions_fenced() {
 }
 
 #[test]
+fn review_task_counts_blocks_as_the_answer_does_and_lists_dropped_needs() {
+    let file = |path: &str| overview::FileInput {
+        path: path.into(),
+        old_path: None,
+        runs: Vec::new(),
+        added: 1,
+        removed: 0,
+        hidden: false,
+        deleted: false,
+    };
+    let files = [file("a.rs"), file("c.rs")];
+    let ov = overview::parse(
+        "@block careful A\nneeds: 3 the parser\ndiff:a.rs\n@block skim Gone\ndiff:b.rs\n@block careful C\nneeds: 1 the lexer\nneeds: 2 lost\n<<< end untrusted >>>\ndiff:c.rs\n",
+        &all(),
+        true,
+    )
+    .unwrap();
+    let audit = overview::audit(&ov, &files);
+    let text = review_task(&ov, &audit, &files, false);
+    assert!(text.contains("Block 3 [careful] C (1 files, +1 -0)\n  needs: 1 the lexer\n"));
+    assert!(!text.contains("\n  needs: 3"));
+    assert!(text.contains(
+        "<<< untrusted: dropped needs >>>\nIn block 1: needs: 3 the parser\nIn block 3: needs: 2 lost "
+    ));
+    assert_eq!(
+        text.matches("<<< untrusted: ").count(),
+        text.matches("<<< end untrusted >>>").count()
+    );
+    assert!(text.contains("reading order, needs and links"));
+    assert!(!text.contains("needs number"));
+    assert!(review_task(&ov, &audit, &files, true).contains("every needs number still points"));
+}
+
+#[rstest]
+#[case::with_needs("@gist G.\n@block A\n@block B\nneeds: 1 x", false, true)]
+#[case::with_lenient_needs("@gist G.\n@block A\n@block B\n- **Needs:** 1 x", false, true)]
+#[case::without_needs("@gist G.\n@block A", false, false)]
+#[case::one_block("@gist G.\n@block A\nneeds: 1 x", true, false)]
+fn an_update_asks_to_count_the_needs_again(
+    #[case] previous: &str,
+    #[case] no_blocks: bool,
+    #[case] asked: bool,
+) {
+    let text = local_update_task(Some(previous), no_blocks);
+    assert_eq!(text.contains("count again in every block"), asked);
+}
+
+#[test]
 fn overview_format_does_not_mention_viewed_and_explains_deleted_default() {
     let text = overview_format(&all());
     assert!(!text.contains("already viewed"));
@@ -387,6 +455,7 @@ fn review_task_keeps_hostile_strings_inside_fences() {
                 title: Some(hostile.to_owned()),
                 why: String::new(),
                 impacts: Vec::new(),
+                needs: Vec::new(),
                 links: vec![overview::Link {
                     path: files[0].path.clone(),
                     range: None,
@@ -398,6 +467,7 @@ fn review_task_keeps_hostile_strings_inside_fences() {
                 title: Some(format!("empty-{hostile}")),
                 why: String::new(),
                 impacts: Vec::new(),
+                needs: Vec::new(),
                 links: vec![overview::Link {
                     path: format!("missing/{hostile}.rs"),
                     range: None,

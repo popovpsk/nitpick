@@ -460,6 +460,7 @@ fn format_notes(text: &str, review: &LoadedReview) -> Check {
     if seen.len() != atoms {
         return Err(format!("{} of {atoms} runs placed", seen.len()));
     }
+    let parsed_links = parsed.links();
     let links: usize = parsed.blocks.iter().map(|block| block.links.len()).sum();
     let impacts: Vec<&str> = parsed
         .impacts
@@ -488,6 +489,17 @@ fn format_notes(text: &str, review: &LoadedReview) -> Check {
             } else {
                 impacts.join(", ")
             }
+        ),
+        format!(
+            "needs: {} written, {} usable",
+            parsed
+                .blocks
+                .iter()
+                .map(|block| block.needs.len())
+                .sum::<usize>(),
+            (0..parsed.blocks.len())
+                .map(|ix| parsed_links.needs(ix).len())
+                .sum::<usize>()
         ),
         format!(
             "laid out: {} blocks with files, the largest {largest} lines, {} deleted files on \

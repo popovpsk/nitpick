@@ -2,6 +2,7 @@ use std::fmt::Write as _;
 
 use review_core::overview::{
     Audit, BLOCK_FILES, BLOCK_LINES, FileInput, Format, ImpactKind, Module, Overview, Placement,
+    has_needs,
 };
 use review_core::{Change, DiffLink, Side, diff_link};
 
@@ -127,6 +128,22 @@ depend on each other, put the ones with impact lines first. In an overview witho
 write them right after @gist.
 ";
 
+const NEEDS_GRAMMAR: &str = "\
+needs: <number of an earlier block> <what this block uses from it>
+";
+
+const NEEDS_RULES: &str = "\
+Needs lines (needs:) connect a block to the earlier blocks it is built on, so the reviewer sees what
+to read before it and which blocks stand on their own. The number counts the @block entries of your
+answer from 1: write the plain number, without a word before it. One line per block it needs, naming in a few words what is used: a type, a function, a
+format, a rule; names from the code go in backticks. Write one only when the code of this block
+really calls, implements, reads or tests something the other block changes; a shared topic or folder
+is not a need. Name only what the block uses directly, not what comes along through another block.
+Many blocks have none, few have more than two; leave the line out rather than guess. A block that
+needs a later one means the order is wrong: move the blocks. When you update an overview, recount the
+numbers and add the lines that are missing.
+";
+
 const EXAMPLE: &str = "\
 Example:
 
@@ -142,11 +159,14 @@ diff:src/auth/claims.rs#R1-R60
 Decides who gets in; handlers trust it.
 impact: api requests without a bearer token are rejected unless the legacy flag is on
 impact: infra new legacy_cookies flag, off by default
+needs: 1 reads `Claims` and the token lifetime
 diff:src/auth/middleware.rs
 diff:src/auth/claims.rs#R61-R120
 
 @block skim Token tests
 Describe the behaviour of the two blocks above.
+needs: 1 checks how a token expires
+needs: 2 checks which requests are rejected
 diff:tests/token.rs
 
 @block glance Rename Session → AuthSession
@@ -210,6 +230,10 @@ and make only the edits the new changes need:
 - Add a new block only for a genuinely new idea, and remove a block only if its changes are gone.
 - Reorganize the whole set of blocks only if the change itself was fundamentally reworked.";
 
+const PREVIOUS_NEEDS: &str = "\
+- Needs lines stay with their block, but their numbers follow the new order: when a block is added,
+  removed or moved, count again in every block after it.";
+
 const PREVIOUS_NO_BLOCKS: &str = "\
 The previous overview follows. Update @gist (and any top-level entries) for the current change \
 without writing @block entries.";
@@ -262,6 +286,9 @@ pub fn overview_format(format: &Format) -> String {
             kinds.join("|")
         ));
     }
+    if format.has(Module::Needs) {
+        out.push_str(NEEDS_GRAMMAR);
+    }
     out.push_str(LINK_GRAMMAR);
     for grammar in enabled().filter_map(module_grammar) {
         out.push('\n');
@@ -283,6 +310,7 @@ pub fn overview_format(format: &Format) -> String {
         out.push('\n');
         match module {
             Module::Impact => out.push_str(&impact_rules(format)),
+            Module::Needs => out.push_str(NEEDS_RULES),
             Module::Hidden => out.push_str(HIDDEN_RULES),
         }
     }
@@ -296,7 +324,7 @@ pub fn overview_format(format: &Format) -> String {
                         .iter()
                         .any(|kind| rest.split(' ').next() == Some(kind.keyword()))
             }
-            None => true,
+            None => format.has(Module::Needs) || !line.starts_with("needs: "),
         };
         if kept {
             out.push_str(line);
@@ -340,14 +368,14 @@ fn builtin_hint(kind: ImpactKind) -> &'static str {
 
 fn module_grammar(module: Module) -> Option<&'static str> {
     match module {
-        Module::Impact => None,
+        Module::Impact | Module::Needs => None,
         Module::Hidden => Some(HIDDEN_GRAMMAR),
     }
 }
 
 fn module_example(module: Module) -> Option<&'static str> {
     match module {
-        Module::Impact => None,
+        Module::Impact | Module::Needs => None,
         Module::Hidden => Some(HIDDEN_EXAMPLE),
     }
 }
@@ -437,6 +465,10 @@ fn update_text(
             PREVIOUS
         });
         out.push('\n');
+        if !no_blocks && has_needs(previous) {
+            out.push_str(PREVIOUS_NEEDS);
+            out.push('\n');
+        }
         out.push_str(&brief::block(
             "previous overview",
             &brief::multi_line(previous),
@@ -459,26 +491,36 @@ pub fn review_task(
     if let Some(gist) = &overview.gist {
         let _ = writeln!(layout_body, "Gist: {}", brief::single_line(gist));
     }
-    for (ix, placed) in audit.layout.blocks.iter().enumerate() {
+    for placed in &audit.layout.blocks {
         let Some(block) = overview.blocks.get(placed.block) else {
             continue;
         };
+        let number = placed.block + 1;
         let title = block
             .title
             .as_deref()
             .map(brief::single_line)
             .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| format!("Block {}", ix + 1));
+            .unwrap_or_else(|| format!("Block {number}"));
         let _ = writeln!(
             layout_body,
-            "Block {} [{}] {} ({} files, +{} -{})",
-            ix + 1,
+            "Block {number} [{}] {} ({} files, +{} -{})",
             block.depth.keyword(),
             title,
             placed.files.len(),
             placed.added,
             placed.removed,
         );
+        for need in &block.needs {
+            if !audit.dropped_needs.contains(&(placed.block, need.clone())) {
+                let _ = writeln!(
+                    layout_body,
+                    "  needs: {} {}",
+                    need.number,
+                    brief::single_line(&need.what)
+                );
+            }
+        }
         for placement in placed.files.iter().take(brief::MAX_FILES) {
             write_placement(&mut layout_body, "  ", placement, files, false);
         }
@@ -549,15 +591,40 @@ pub fn review_task(
             );
         }
     }
-    out.push_str(
+    if !audit.dropped_needs.is_empty() {
+        out.push_str(
+            "Needs that will not be shown, because the number is not an earlier block of your \
+             answer with changes of its own or the line does not say what is used (when a block \
+             needs a later one, reorder them):\n",
+        );
+        let mut body = String::new();
+        for (block, need) in audit.dropped_needs.iter().take(brief::MAX_FILES) {
+            let _ = writeln!(
+                body,
+                "In block {}: needs: {} {}",
+                block + 1,
+                need.number,
+                brief::single_line(&need.what)
+            );
+        }
+        out.push_str(&brief::block("dropped needs", &body));
+    }
+    let has_needs = overview.blocks.iter().any(|block| !block.needs.is_empty());
+    out.push_str(if has_needs {
+        "Check whether the grouping, block sizes, reading order, needs and links make sense for \
+         the reviewer."
+    } else {
         "Check whether the grouping, block sizes, reading order and links make sense for the \
-         reviewer.",
-    );
+         reviewer."
+    });
     if is_update {
         out.push_str(
             " Since this is an update, also check that unchanged blocks kept their titles and \
              order.",
         );
+        if has_needs {
+            out.push_str(" Check that every needs number still points to the block it was about.");
+        }
     }
     out.push_str(
         " If the overview looks good as-is, reply with @ok alone. If you want to adjust anything, \

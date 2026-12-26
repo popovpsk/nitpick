@@ -5,7 +5,7 @@ use rstest::rstest;
 use crate::line_map::{Change, LineKind, Side, Span, line_maps};
 use crate::overview::*;
 
-const ALL: &[Module] = &[Module::Impact, Module::Hidden];
+const ALL: &[Module] = &[Module::Impact, Module::Needs, Module::Hidden];
 
 const EXAMPLE: &str = "\
 @gist Moves sessions from cookies to JWT; the old path stays behind a flag.
@@ -20,11 +20,14 @@ diff:src/auth/claims.rs#R1-R60
 Decides who gets in; handlers trust it.
 impact: api requests without a bearer token are rejected unless the legacy flag is on
 impact: infra new legacy_cookies flag, off by default
+needs: 1 reads the claims and the lifetime
 diff:src/auth/middleware.rs
 diff:src/auth/claims.rs#R61-R120
 
 @block skim Token tests
 Describe the behaviour of the two blocks above.
+needs: 1 checks how a token expires
+needs: 2 checks which requests are rejected
 diff:tests/token.rs
 
 @block glance Rename Session → AuthSession
@@ -462,6 +465,199 @@ fn an_impact_outside_a_block_after_the_blocks_began_is_dropped() {
     assert_eq!(overview.hidden[0].evidence, "Generated.");
 }
 
+fn need(number: usize, what: &str) -> Need {
+    Need {
+        number,
+        what: what.to_owned(),
+    }
+}
+
+#[test]
+fn the_example_connects_its_blocks() {
+    let overview = parsed(EXAMPLE);
+    assert!(overview.blocks[0].needs.is_empty());
+    assert_eq!(
+        overview.blocks[1].needs,
+        vec![need(1, "reads the claims and the lifetime")]
+    );
+    assert_eq!(overview.blocks[1].impacts.len(), 2);
+    assert_eq!(overview.blocks[2].needs.len(), 2);
+    assert_eq!(
+        overview.blocks[2].why,
+        "Describe the behaviour of the two blocks above."
+    );
+    let links = overview.links();
+    assert_eq!(links.users(0), [1, 2]);
+    assert_eq!(links.users(1), [2]);
+    assert!(links.needs(3).is_empty());
+}
+
+#[rstest]
+#[case::plain("needs: 1 the `Token` type", vec![need(1, "the `Token` type")])]
+#[case::code_first("needs: 1 `Token` type", vec![need(1, "`Token` type")])]
+#[case::list_and_bold("- **needs:** 1 — the Token type", vec![need(1, "the Token type")])]
+#[case::bold_number("needs: **1** the Token type", vec![need(1, "the Token type")])]
+#[case::hash("Needs: #1: the Token type", vec![need(1, "the Token type")])]
+#[case::word("needs: block 1 the Token type", vec![need(1, "the Token type")])]
+#[case::brackets("needs: [1] the Token type", vec![need(1, "the Token type")])]
+#[case::as_a_tag("@needs 1 the Token type", vec![need(1, "the Token type")])]
+#[case::several("needs: 1, 2 both types", vec![need(1, "both types"), need(2, "both types")])]
+#[case::several_words("needs: 1 and 2 both types", vec![need(1, "both types"), need(2, "both types")])]
+#[case::word_in_brackets("needs: [block 1] the Token type", vec![need(1, "the Token type")])]
+#[case::word_for_several("needs: blocks 1 and 2 both types", vec![need(1, "both types"), need(2, "both types")])]
+#[case::a_tag_as_the_word("needs: @block 1 the Token type", vec![need(1, "the Token type")])]
+#[case::comma_and("needs: 1, 2, and 3 types", vec![need(1, "types"), need(2, "types"), need(3, "types")])]
+#[case::several_bold("needs: **1**, **2** both types", vec![need(1, "both types"), need(2, "both types")])]
+#[case::several_without_spaces("needs: 1,2 both types", vec![need(1, "both types"), need(2, "both types")])]
+#[case::counted_word_in_the_reason("needs: 1 and 2-way sync", vec![need(1, "and 2-way sync")])]
+#[case::and_in_the_reason("needs: 1 and its tests", vec![need(1, "and its tests")])]
+#[case::comma_and_in_the_reason("needs: 1, and its tests", vec![need(1, "and its tests")])]
+#[case::comma_in_the_reason("needs: 1, the Token type", vec![need(1, "the Token type")])]
+#[case::number_in_the_reason("needs: 1 2 new fields", vec![need(1, "2 new fields")])]
+#[case::no_reason("needs: 1", vec![need(1, "")])]
+fn needs_lines_are_read_leniently(#[case] line: &str, #[case] expected: Vec<Need>) {
+    let overview = parsed(&format!("@block careful A\nWhy.\n{line}\ndiff:a.rs\n"));
+    assert_eq!(overview.blocks[0].needs, expected);
+    assert_eq!(overview.blocks[0].why, "Why.");
+}
+
+#[rstest]
+#[case::none("needs: none")]
+#[case::empty("needs:")]
+#[case::title("needs: New token type")]
+#[case::not_a_number("needs: 3rd party crate")]
+#[case::counted_word("needs: 3-way merge helper")]
+#[case::version("needs: 2.5 of the protocol")]
+#[case::huge("needs: 99999999999999999999999 x")]
+fn a_needs_line_without_a_block_number_is_dropped(#[case] line: &str) {
+    let overview = parsed(&format!("@block careful A\nWhy.\n{line}\ndiff:a.rs\n"));
+    assert!(overview.blocks[0].needs.is_empty());
+    assert_eq!(overview.blocks[0].why, "Why.");
+}
+
+#[rstest]
+#[case::first("")]
+#[case::after_an_impact("impact: api changes the response\n")]
+#[case::after_a_need("needs: 1 x\n")]
+#[case::after_a_repeated_need("needs: 1 x\nneeds: 1 y\n")]
+fn a_reason_after_an_empty_needs_line_is_kept(#[case] before: &str) {
+    let overview = parsed(&format!(
+        "@block careful A\n{before}needs: none\nHolds the claims.\ndiff:a.rs\n"
+    ));
+    let block = &overview.blocks[0];
+    assert_eq!(block.why, "Holds the claims.");
+    assert!(
+        block
+            .impacts
+            .iter()
+            .all(|i| i.evidence == "changes the response")
+    );
+    assert!(block.needs.iter().all(|need| need.what == "x"));
+}
+
+#[test]
+fn a_reason_after_an_empty_impact_line_does_not_join_the_need() {
+    let overview = parsed(
+        "@block careful A\nneeds: 1 the claims\nimpact: none\nHolds the state.\ndiff:a.rs\n",
+    );
+    assert_eq!(overview.blocks[0].why, "Holds the state.");
+    assert_eq!(overview.blocks[0].needs, vec![need(1, "the claims")]);
+}
+
+#[rstest]
+#[case::the_block_has_no_reason_yet("", "Holds the state.", "")]
+#[case::the_block_has_its_reason("Why.\n", "Why.", "Holds the state.")]
+fn the_line_after_a_bare_number_goes_where_a_reason_is_missing(
+    #[case] before: &str,
+    #[case] why: &str,
+    #[case] what: &str,
+) {
+    let overview = parsed(&format!(
+        "@block careful A\n{before}needs: 1\nHolds the state.\ndiff:a.rs\n"
+    ));
+    assert_eq!(overview.blocks[0].why, why);
+    assert_eq!(overview.blocks[0].needs, vec![need(1, what)]);
+}
+
+#[rstest]
+#[case::plain("@block A\nneeds: 1 x", true)]
+#[case::list_and_bold("@block A\n - **Needs:** 1 x", true)]
+#[case::none("@block A\nneeds: none", false)]
+#[case::prose("Needs a careful look.", false)]
+fn a_text_with_needs_is_found_as_leniently_as_it_is_read(#[case] text: &str, #[case] found: bool) {
+    assert_eq!(has_needs(text), found);
+}
+
+#[test]
+fn a_later_line_gives_the_reason_a_bare_number_lacks() {
+    let overview = parsed(
+        "@block careful A\nneeds: 1, 2\nneeds: 1 the claims\nand the lifetime\nneeds: 1 again\ndiff:a.rs\n",
+    );
+    assert_eq!(
+        overview.blocks[0].needs,
+        vec![need(2, ""), need(1, "the claims and the lifetime")]
+    );
+}
+
+#[test]
+fn a_reason_that_starts_with_needs_stays_a_reason() {
+    let line = "Needs a careful look: 1 lock guards both maps.";
+    let overview = parsed(&format!("@block careful A\n{line}\ndiff:a.rs\n"));
+    assert!(overview.blocks[0].needs.is_empty());
+    assert_eq!(overview.blocks[0].why, line);
+}
+
+#[test]
+fn a_wrapped_needs_line_continues_every_need_of_the_line() {
+    let overview = parsed(
+        "@block careful A\nneeds: 1 one\nneeds: 2, 3 the claims\nand the lifetime\nneeds: 3 again\nmore\ndiff:a.rs\nneeds: 4 after the links\n",
+    );
+    assert_eq!(
+        overview.blocks[0].needs,
+        vec![
+            need(1, "one"),
+            need(2, "the claims and the lifetime"),
+            need(3, "the claims and the lifetime"),
+            need(4, "after the links"),
+        ]
+    );
+    assert_eq!(overview.blocks[0].why, "");
+}
+
+#[test]
+fn with_the_needs_module_off_the_lines_go_with_their_wrap() {
+    let text = "@block careful A\nWhy.\nneeds: 1 the claims\nand the lifetime\ndiff:a.rs\n";
+    let off = parse(text, &with(&[Module::Impact]), true).unwrap();
+    assert!(off.blocks[0].needs.is_empty());
+    assert_eq!(off.blocks[0].why, "Why.");
+}
+
+#[test]
+fn only_needs_of_an_earlier_shown_block_with_a_reason_become_links() {
+    let overview = parsed(
+        "@block careful A\nneeds: 1 itself\nneeds: 2 later\ndiff:a.rs\n@block careful B\nneeds: 1\ndiff:gone.rs\n@block careful C\nneeds: 0 none\nneeds: 1 a\nneeds: 2 b\nneeds: 9 far\ndiff:c.rs\n",
+    );
+    let links = overview.links();
+    assert!(links.needs(0).is_empty());
+    assert!(links.needs(1).is_empty());
+    assert_eq!(links.needs(2), [(0, "a".to_owned()), (1, "b".to_owned())]);
+    let files = [input("a.rs", vec![]), input("c.rs", vec![])];
+    let audit = audit(&overview, &files);
+    assert_eq!(audit.empty_blocks, vec![1]);
+    let shown: Vec<usize> = audit.layout.blocks.iter().map(|b| b.block).collect();
+    assert_eq!(overview.links_among(&shown).needs(1), [(0, "a".to_owned())]);
+    assert_eq!(
+        audit.dropped_needs,
+        vec![
+            (0, need(1, "itself")),
+            (0, need(2, "later")),
+            (2, need(0, "none")),
+            (2, need(2, "b")),
+            (2, need(9, "far")),
+        ]
+    );
+}
+
 #[test]
 fn a_custom_label_is_read_like_a_builtin_one() {
     let format = Format {
@@ -596,19 +792,16 @@ fn a_hidden_entry_without_a_pattern_hides_the_exact_path() {
 
 #[test]
 fn modules_are_enabled_unless_listed() {
-    assert_eq!(Module::enabled(&[]), vec![Module::Impact, Module::Hidden]);
+    assert_eq!(Module::enabled(&[]), ALL);
     assert_eq!(
         Module::enabled(&["hidden".to_owned()]),
-        vec![Module::Impact]
+        vec![Module::Impact, Module::Needs]
     );
     assert_eq!(
         Module::enabled(&["hidden".to_owned(), " impact ".to_owned()]),
-        Vec::<Module>::new()
+        vec![Module::Needs]
     );
-    assert_eq!(
-        Module::enabled(&["future".to_owned()]),
-        vec![Module::Impact, Module::Hidden]
-    );
+    assert_eq!(Module::enabled(&["future".to_owned()]), ALL);
 }
 
 fn run(old: (u32, u32), new: (u32, u32)) -> Change {
@@ -646,6 +839,7 @@ fn block(depth: Depth, links: Vec<Link>) -> Block {
         title: None,
         why: String::new(),
         impacts: Vec::new(),
+        needs: Vec::new(),
         links,
     }
 }

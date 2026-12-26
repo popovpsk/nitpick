@@ -7,11 +7,14 @@ use gpui::{
     AnyView, App, AppContext as _, Context, Div, ElementId, ParentElement as _, SharedString,
     Styled as _, Task, Window, div, prelude::FluentBuilder as _, rems,
 };
-use gpui_component::{ActiveTheme as _, StyledExt as _, text::TextView, tooltip::Tooltip, v_flex};
+use gpui_component::{
+    ActiveTheme as _, StyledExt as _, h_flex, text::TextView, tooltip::Tooltip, v_flex,
+};
 use review_core::overview::{
     self, Depth, FileInput, Format, HiddenCheck, Impact, Layout, Overview, PlacedBlock, Placement,
     check_hidden,
 };
+use review_core::rail::Links;
 use review_core::{FileStatus, FileTree, Progress, section_entries};
 
 use super::model::ReviewFile;
@@ -36,6 +39,7 @@ pub(in crate::review) struct CardBlock {
     pub title: Option<String>,
     pub why: String,
     pub impacts: Vec<Impact>,
+    pub needs: Vec<(usize, String)>,
     pub files: usize,
     pub added: u32,
     pub removed: u32,
@@ -101,10 +105,17 @@ pub struct ImpactTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NeedTag {
+    pub number: SharedString,
+    pub what: SharedString,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockTip {
     pub depth: SharedString,
     pub title: Option<SharedString>,
     pub why: Option<SharedString>,
+    pub needs: Vec<NeedTag>,
     pub impacts: Vec<ImpactTag>,
 }
 
@@ -114,6 +125,7 @@ pub struct BlockHeading {
     pub title: SharedString,
     pub tip: Rc<BlockTip>,
     pub impacts: Vec<ImpactTag>,
+    pub needs: Option<SharedString>,
     pub files: SharedString,
     pub added: Option<SharedString>,
     pub removed: Option<SharedString>,
@@ -155,6 +167,8 @@ pub(super) struct ReviewOverview {
     pub fold_folders_pending: bool,
     pub prior_collapse: Option<PriorCollapse>,
     pub sections: Vec<Section>,
+    pub links: Links,
+    pub hovered: Option<usize>,
     pub entries: Vec<(usize, usize)>,
     pub collapsed: HashSet<SectionKey>,
     pub auto_collapsed: HashSet<SectionKey>,
@@ -233,12 +247,85 @@ pub(super) fn changed_labels(
     )
 }
 
+pub(in crate::review) fn numbered(needs: &[(usize, String)]) -> Vec<(usize, String)> {
+    needs
+        .iter()
+        .map(|(at, what)| (at + 1, what.clone()))
+        .collect()
+}
+
+pub(in crate::review) fn needs_label(needs: &[(usize, String)]) -> Option<SharedString> {
+    if needs.is_empty() {
+        return None;
+    }
+    let numbers: Vec<String> = needs.iter().map(|(number, _)| number.to_string()).collect();
+    Some(format!("\u{2190} {}", numbers.join(", ")).into())
+}
+
+pub(in crate::review) fn need_tags(needs: &[(usize, String)]) -> Vec<NeedTag> {
+    needs
+        .iter()
+        .map(|(number, what)| {
+            let clipped = overview::clip(what, overview::EVIDENCE_CHARS).0;
+            NeedTag {
+                number: number.to_string().into(),
+                what: review_core::md_diff::shallow_or_code(&clipped).into(),
+            }
+        })
+        .collect()
+}
+
+pub(in crate::review) fn needs_list(
+    name: &'static str,
+    row: usize,
+    needs: &[NeedTag],
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    v_flex()
+        .w_full()
+        .gap_1()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(div().font_medium().child(tr().overview_needs.clone()))
+        .children(needs.iter().enumerate().map(|(ix, need)| {
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap_1p5()
+                .child(
+                    div()
+                        .flex_none()
+                        .min_w(rems(1.))
+                        .px_0p5()
+                        .rounded(theme.radius)
+                        .bg(theme.blue.opacity(0.12))
+                        .text_color(theme.blue)
+                        .text_center()
+                        .child(need.number.clone()),
+                )
+                .child(
+                    div().flex_1().min_w_0().child(agent::guard_links(
+                        TextView::markdown(
+                            ElementId::NamedInteger(
+                                name.into(),
+                                ((row as u64) << 32) | (ix as u64),
+                            ),
+                            need.what.clone(),
+                        )
+                        .selectable(false),
+                    )),
+                )
+        }))
+}
+
 const TIP_WIDTH_REMS: f32 = 24.;
 
 pub(in crate::review) fn block_tip(
     label: SharedString,
     title: Option<&str>,
     why: &str,
+    needs: Vec<NeedTag>,
     impacts: Vec<ImpactTag>,
 ) -> Rc<BlockTip> {
     let shallow = review_core::md_diff::shallow_or_code;
@@ -246,6 +333,7 @@ pub(in crate::review) fn block_tip(
         depth: label,
         title: title.map(|title| SharedString::from(shallow(&format!("**{}**", title.trim())))),
         why: (!why.trim().is_empty()).then(|| SharedString::from(shallow(why))),
+        needs,
         impacts,
     })
 }
@@ -282,6 +370,15 @@ pub(in crate::review) fn block_tooltip(
                 el.child(div().text_sm().child(agent::guard_links(
                     TextView::markdown("block-tip-why", why).selectable(false),
                 )))
+            })
+            .when(!tip.needs.is_empty(), |el| {
+                el.child(
+                    needs_list("block-tip-needs", 0, &tip.needs, cx)
+                        .pt_2()
+                        .mt_0p5()
+                        .border_t_1()
+                        .border_color(theme.border),
+                )
             })
             .when(!tip.impacts.is_empty(), |el| {
                 el.child(
@@ -838,6 +935,7 @@ impl ReviewView {
 
     pub(super) fn rebuild_sections(&mut self, cx: &App) {
         self.overview.sections.clear();
+        self.overview.links = Links::default();
         self.overview.entries.clear();
         self.nav_generation += 1;
         if !settings(cx).blocks_enabled() || self.blocks_available() != BlocksAvailable::Yes {
@@ -881,6 +979,16 @@ impl ReviewView {
                 tree: Arc::new(tree),
                 runs,
             });
+        }
+        if self.tree_view.links {
+            let shown: Vec<usize> = sections
+                .iter()
+                .filter_map(|section| match section.key {
+                    SectionKey::Block(block) => Some(block),
+                    SectionKey::Deleted | SectionKey::Rest => None,
+                })
+                .collect();
+            self.overview.links = parsed.links_among(&shown);
         }
         let deleted: HashMap<usize, Vec<usize>> = layout
             .deleted
@@ -1123,7 +1231,34 @@ impl ReviewView {
             })
     }
 
+    pub(super) fn rail_focus(&self) -> Option<usize> {
+        self.overview
+            .hovered
+            .and_then(|row| self.rows.get(row))
+            .map(|row| row.section)
+            .or_else(|| self.current_section())
+    }
+
+    pub(super) fn hover_row(&mut self, row: usize, hovered: bool, cx: &mut Context<Self>) {
+        let before = self.rail_focus();
+        if hovered {
+            self.overview.hovered = Some(row);
+        } else if self.overview.hovered == Some(row) {
+            self.overview.hovered = None;
+        }
+        if self.rail_focus() != before {
+            cx.notify();
+        }
+    }
+
     pub(super) fn heading(&self, section: usize) -> Option<BlockHeading> {
+        let needs: Vec<(usize, String)> = self
+            .overview
+            .links
+            .needs(section)
+            .iter()
+            .filter_map(|(at, what)| Some((self.overview.sections.get(*at)?.number, what.clone())))
+            .collect();
         let section = self.overview.sections.get(section)?;
         let s = tr();
         let title = section_title(section);
@@ -1143,9 +1278,11 @@ impl ReviewView {
                 label,
                 section.depth.is_some().then_some(title.as_str()),
                 &section.why,
+                need_tags(&needs),
                 impacts.clone(),
             ),
             impacts,
+            needs: needs_label(&needs),
             title: title.into(),
             files: s.overview_files(section.files).into(),
             added,
@@ -1444,6 +1581,8 @@ impl ReviewView {
             self.scope_state(placement.file, runs) == ViewedState::Viewed
         };
         let (blocks, deleted, rest) = if self.overview.blocks && !layout.blocks.is_empty() {
+            let shown: Vec<usize> = layout.blocks.iter().map(|placed| placed.block).collect();
+            let links = parsed.links_among(&shown);
             let blocks = layout
                 .blocks
                 .iter()
@@ -1457,6 +1596,7 @@ impl ReviewView {
                         title: block.title.clone(),
                         why: block.why.clone(),
                         impacts: block.impacts.clone(),
+                        needs: numbered(links.needs(ix)),
                         files: placed.files.len(),
                         added: placed.added,
                         removed: placed.removed,

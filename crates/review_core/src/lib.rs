@@ -9,6 +9,7 @@ pub mod markdown_edit;
 pub mod md_diff;
 pub mod moved;
 pub mod overview;
+pub mod rail;
 pub mod svg;
 pub mod timestamp;
 pub mod tree;
@@ -47,6 +48,8 @@ mod md_diff_tests;
 mod moved_tests;
 #[cfg(test)]
 mod overview_tests;
+#[cfg(test)]
+mod rail_tests;
 #[cfg(test)]
 mod svg_tests;
 #[cfg(test)]

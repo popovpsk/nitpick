@@ -1,9 +1,10 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, Context, Entity, HighlightStyle, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledText, Window, div, list, prelude::FluentBuilder as _, px, relative, rems, uniform_list,
+    Anchor, AnyElement, App, Context, Div, Entity, HighlightStyle, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledText, Window, div, list, prelude::FluentBuilder as _, px, relative, rems,
+    uniform_list,
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
@@ -16,6 +17,8 @@ use gpui_component::{
     switch::Switch,
     v_flex,
 };
+use review_core::overview::Module;
+use review_core::rail::{Role, Segment};
 use review_core::{FileStatus, hidden};
 use ui_resources::Icons;
 
@@ -49,6 +52,9 @@ fn view_options_panel(
     let agent_enabled = current.agent.enabled;
     let show_blocks = current.show_tree_blocks;
     let blocks = current.blocks_enabled();
+    let links = current.tree_links;
+    let links_written =
+        Module::enabled(&current.agent.disabled_overview_modules).contains(&Module::Needs);
     let theme = cx.theme();
     let popover = cx.entity();
     let rows = hidden.len();
@@ -65,7 +71,7 @@ fn view_options_panel(
             .child(control)
     };
     v_flex()
-        .w(px(340.))
+        .w(rems(21.25))
         .gap_2()
         .child(option(
             s.tree_view_label.clone(),
@@ -172,6 +178,20 @@ fn view_options_panel(
                         .on_click(move |clicks: &Vec<usize>, _, cx| {
                             let enabled = clicks.first() == Some(&1);
                             blocks_view.update(cx, |this, cx| this.set_blocks(enabled, cx));
+                        })
+                        .into_any_element(),
+                ))
+            })
+            .when(show_blocks || blocks, |el| {
+                el.child(option(
+                    s.tree_links.clone(),
+                    Switch::new("tree-links")
+                        .small()
+                        .checked(links && links_written)
+                        .disabled(!links_written)
+                        .on_click(|checked, _, cx| {
+                            let checked = *checked;
+                            update_settings(cx, move |s| s.tree_links = checked)
                         })
                         .into_any_element(),
                 ))
@@ -342,6 +362,101 @@ fn hide_menu(
         )
 }
 const INDENT: f32 = 14.;
+const CURRENT_BORDER: f32 = 2.;
+const RAIL_GUTTER: f32 = 11.;
+const RAIL_X: f32 = 8.;
+const RAIL_ARM: f32 = 8.;
+const RAIL_DOT: f32 = 7.;
+const RAIL_NODE: f32 = 1.;
+
+fn rail_color(role: Role, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match role {
+        Role::Focus | Role::Need => theme.blue.opacity(0.8),
+        Role::User => theme.muted_foreground.opacity(0.5),
+    }
+}
+
+fn heading_separator(cx: &App) -> Div {
+    div()
+        .absolute()
+        .top(px(-1.))
+        .left_0()
+        .right_0()
+        .h(px(1.))
+        .bg(cx.theme().border)
+}
+
+fn rail_pass(role: Role, border: f32, cx: &App) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(RAIL_X - border))
+        .w(px(1.))
+        .bg(rail_color(role, cx))
+}
+
+fn rail_header(segment: Segment, bordered: bool, cx: &App) -> Div {
+    let Segment { above, below, node } = segment;
+    let arm = node.filter(|role| *role != Role::Focus);
+    let straight = |role: Role| div().absolute().w(px(1.)).bg(rail_color(role, cx));
+    let elbow = |role: Role| {
+        div()
+            .absolute()
+            .w(px(RAIL_ARM))
+            .border_color(rail_color(role, cx))
+            .border_l_1()
+    };
+    let above = above.map(|role| {
+        if arm.is_some() && below.is_none() {
+            elbow(role).border_b_1().rounded_bl(px(6.))
+        } else {
+            straight(role)
+        }
+        .top_0()
+        .h(rems(RAIL_NODE))
+    });
+    let below = below.map(|role| {
+        if arm.is_some() && above.is_none() {
+            elbow(role).border_t_1().rounded_tl(px(6.))
+        } else {
+            straight(role)
+        }
+        .top(rems(RAIL_NODE))
+        .bottom_0()
+    });
+    let arm = arm.filter(|_| above.is_some() && below.is_some());
+    div()
+        .absolute()
+        .top(px(if bordered { -1. } else { 0. }))
+        .bottom_0()
+        .left(px(RAIL_X))
+        .w(px(RAIL_ARM))
+        .children(above)
+        .children(below)
+        .children(arm.map(|role| {
+            div()
+                .absolute()
+                .top(rems(RAIL_NODE))
+                .left(px(1.))
+                .w(px(RAIL_ARM - 1.))
+                .h(px(1.))
+                .bg(rail_color(role, cx))
+        }))
+        .when(node == Some(Role::Focus), |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .top(rems(RAIL_NODE))
+                    .mt(px(-RAIL_DOT / 2.))
+                    .left(px(-(RAIL_DOT - 1.) / 2.))
+                    .size(px(RAIL_DOT))
+                    .rounded_full()
+                    .bg(cx.theme().blue),
+            )
+        })
+}
 
 impl ReviewView {
     pub(super) fn render_tree(
@@ -857,6 +972,11 @@ impl ReviewView {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.focus_tree(window, cx)),
             )
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !hovered && let Some(row) = this.overview.hovered {
+                    this.hover_row(row, false, cx);
+                }
+            }))
             .child(list);
         v_flex()
             .id("review-tree-panel")
@@ -929,6 +1049,15 @@ impl ReviewView {
             theme.sidebar_foreground
         };
         let meta_color = theme.muted_foreground;
+        let linked = !self.overview.links.is_empty();
+        let segment = self
+            .rail_focus()
+            .map(|focus| self.overview.links.header(focus, section))
+            .unwrap_or_default();
+        let (badge_bg, badge_color) = match segment.node {
+            Some(Role::Focus | Role::Need) => (theme.blue.opacity(0.14), theme.blue),
+            Some(Role::User) | None => (theme.secondary, theme.secondary_foreground),
+        };
         let badge = match &heading.number {
             Some(number) => div()
                 .flex_none()
@@ -939,9 +1068,9 @@ impl ReviewView {
                 .items_center()
                 .justify_center()
                 .rounded(theme.radius)
-                .bg(theme.secondary)
+                .bg(badge_bg)
                 .text_xs()
-                .text_color(theme.secondary_foreground)
+                .text_color(badge_color)
                 .child(number.clone()),
             None => div().flex_none().w(rems(1.25)),
         };
@@ -981,17 +1110,29 @@ impl ReviewView {
         h_flex()
             .id(("tree-row", ix))
             .group("tree-row")
+            .relative()
             .w_full()
             .items_start()
-            .pl(px(6.))
+            .pl(px(6. + if linked { RAIL_GUTTER } else { 0. }))
             .pr_1()
             .pt_1p5()
             .pb_1()
             .gap_1p5()
-            .when(ix > 0, |el| el.border_t_1().border_color(theme.border))
+            .when(ix > 0, |el| {
+                el.border_t_1()
+                    .border_color(theme.transparent)
+                    .child(heading_separator(cx))
+            })
             .cursor_pointer()
             .when_some(background, |el, bg| el.bg(bg))
             .hover(move |style| style.bg(hover))
+            .when(linked, |el| {
+                el.child(rail_header(segment, ix > 0, cx)).on_hover(
+                    cx.listener(move |this, hovered: &bool, _, cx| {
+                        this.hover_row(ix, *hovered, cx)
+                    }),
+                )
+            })
             .child(
                 div().flex_none().h(rems(1.25)).flex().items_center().child(
                     Icon::new(if row.expanded {
@@ -1036,7 +1177,8 @@ impl ReviewView {
                                     .removed
                                     .clone()
                                     .map(|removed| div().text_color(theme.danger).child(removed)),
-                            ),
+                            )
+                            .children(heading.needs.clone()),
                     ),
             )
             .child(right)
@@ -1151,6 +1293,13 @@ impl ReviewView {
         let view = cx.entity();
         let node = row.node;
         let section = row.section;
+        let marked = is_current && !selected;
+        let linked = self.block_mode() && !self.overview.links.is_empty();
+        let rail = self
+            .rail_focus()
+            .filter(|_| linked)
+            .and_then(|focus| self.overview.links.under(focus, section))
+            .map(|role| rail_pass(role, if marked { CURRENT_BORDER } else { 0. }, cx));
         let toggle_tooltip = if complete {
             tr().mark_unviewed.clone()
         } else {
@@ -1159,9 +1308,12 @@ impl ReviewView {
         h_flex()
             .id(("tree-row", ix))
             .group("tree-row")
+            .relative()
             .h(rems(ROW_HEIGHT))
             .w_full()
-            .pl(px(6. + row.depth as f32 * INDENT))
+            .pl(px(6.
+                + if linked { RAIL_GUTTER } else { 0. }
+                + row.depth as f32 * INDENT))
             .pr_1()
             .gap_1()
             .items_center()
@@ -1169,10 +1321,18 @@ impl ReviewView {
             .text_color(text_color)
             .cursor_pointer()
             .when_some(background, |el, bg| el.bg(bg))
-            .when(is_current && !selected, |el| {
-                el.border_l_2().border_color(theme.primary)
+            .when(marked, |el| {
+                el.border_l(px(CURRENT_BORDER)).border_color(theme.primary)
             })
             .hover(move |style| style.bg(hover))
+            .children(rail)
+            .when(linked, |el| {
+                el.on_hover(
+                    cx.listener(move |this, hovered: &bool, _, cx| {
+                        this.hover_row(ix, *hovered, cx)
+                    }),
+                )
+            })
             .child(chevron)
             .child(icon.small())
             .child(

@@ -262,7 +262,7 @@ sessions without the login shell.
   hidden files skipped, wholly deleted files falling back to the app's collapsed list unless
   including one helps understand a block, no findings; `[nitpick:review]` follow-up with `@ok` or
   a complete revision), each enabled module's grammar line
-  (the `impact:` line sits inside the block grammar, a module with entries of its own after
+  (the `impact:` and `needs:` lines sit inside the block grammar, a module with entries of its own after
   it), rules and part of the example (in `Module::ALL` order), and the example. Keywords are
   English; titles, reasons and evidence are in the answer language, which the language line
   already asks for. The impact part is there only when `Format::impacts` holds: its grammar
@@ -272,7 +272,10 @@ sessions without the login shell.
   its final period, so a hint never ends the instructions early), and the example keeps only the
   `impact:` lines of enabled built-in kinds. The rules ask for a line only when the change
   shows it, only of the listed kinds, at most two per block, never on a glance block, blocks
-  with impacts first among independent ones, and after `@gist` when there are no blocks. A
+  with impacts first among independent ones, and after `@gist` when there are no blocks. The
+  needs rules ask for a line only for a direct use of an earlier block, with what is used and
+  the names from the code in backticks, since the app renders it as Markdown and a bare
+  `registry_*` would lose characters, and for new numbers when an update moves the blocks. A
   disabled module or label is absent from the text, so a toggle or a hint edit changes the
   fingerprint and reaches a resumed session as updated instructions. Every profile gets the
   same text.
@@ -280,10 +283,14 @@ sessions without the login shell.
   `[nitpick:overview]`, `[nitpick:overview no-blocks]`, `[nitpick:update]`
   (the moved-head sentence names both ids when they are ids; optional fenced delta file list for
   files changed within the review since the last overview; with a previous overview, its text
-  follows inside an untrusted fence with edit-in-place consistency rules, or a `@gist`-only
+  follows inside an untrusted fence with edit-in-place consistency rules (plus one to count the
+  needs again when that text has any), or a `@gist`-only
   update note when `no_blocks` holds; `no_blocks` adds "this change fits in one block: do not
   write @block entries") or `[nitpick:review]` (the laid-out blocks, any "Everything else"
-  files/hunks framed neutrally, omitted empty blocks and unmatched links, all fenced as untrusted,
+  files/hunks framed neutrally, omitted empty blocks, unmatched links and dropped needs, all fenced
+  as untrusted; blocks are numbered by their place in the answer, as `needs:` counts them, not by
+  their place in the layout, and needs are printed as the grammar writes them, since the model
+  copies the form it sees,
   asking for `@ok` alone or a complete revised overview). What changes from turn to turn
   is in the request, never in the instructions.
 - `updated_instructions` puts the whole instruction text, marked as replacing the earlier one,
